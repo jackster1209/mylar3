@@ -40,8 +40,14 @@ def pack_state(last_issue=50):
 
 
 @pytest.mark.unit
-def test_selected_download_narrows_advertised_pack_range():
+def test_selected_download_narrows_advertised_pack_range(monkeypatch):
     comicinfo, packinfo = pack_state()
+    comicinfo[0]['nzbid'] = 'justice-league-pack'
+    monkeypatch.setattr(
+        mylar,
+        'PACK_ISSUEIDS_DONT_QUEUE',
+        {str(issue): 'justice-league-pack' for issue in range(51)},
+    )
     download = {
         'issues': None,
         'series': 'Justice League 000 – 036 Free Download',
@@ -54,6 +60,9 @@ def test_selected_download_narrows_advertised_pack_range():
         issue['int_iss'] for issue in packinfo['pack_issuelist']['issues']
     ] == [issue * 1000 for issue in range(37)]
     assert comicinfo[0]['pack_numbers'] == '#0 - 36'
+    assert set(mylar.PACK_ISSUEIDS_DONT_QUEUE) == {
+        str(issue) for issue in range(37)
+    }
 
 
 @pytest.mark.unit
@@ -126,6 +135,14 @@ def test_year_range_is_not_treated_as_issue_range():
             None,
             False,
         ),
+        (
+            'Black Hammer #1 – 13 + TPB + Extras (2016-2018)',
+            'Black Hammer',
+            '#1 - 13',
+            '2016-2018',
+            None,
+            False,
+        ),
     ],
 )
 def test_real_getcomics_pack_formats(
@@ -145,6 +162,15 @@ def test_pack_parser_ignores_titles_without_issue_ranges():
     assert getcomics._parse_issue_pack_title(
         'No Numeric Year Here (Collection)'
     ) is None
+
+
+@pytest.mark.unit
+def test_collection_mixed_issue_pack_is_not_misclassified_as_tpb():
+    parsed = getcomics._parse_issue_pack_title(
+        'Black Hammer #1 – 13 + TPB + Extras (2016-2018)'
+    )
+
+    assert parsed['gc_booktype'] == 'issue'
 
 
 @pytest.mark.unit

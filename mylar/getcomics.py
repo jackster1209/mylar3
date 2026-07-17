@@ -96,6 +96,11 @@ def _parse_issue_pack_title(title):
         r'\b(TPB|HC|GN|omnibus|collection)\b', normalized, flags=re.IGNORECASE
     )
     gc_booktype = booktype_match.group(1).upper() if booktype_match else 'issue'
+    extras_suffix = normalized[match.end():]
+    if re.search(
+        r'\+\s*(?:TPBs?|HCs?|GNs?|extras?)\b', extras_suffix, re.IGNORECASE
+    ):
+        gc_booktype = 'issue'
     if gc_booktype in ('OMNIBUS', 'COLLECTION'):
         gc_booktype = 'TPB'
 
@@ -154,11 +159,20 @@ def _reconcile_pack_download(download, comicinfo, packinfo):
         return False
 
     actual_issue_ints = {issue * 1000 for issue in actual_range}
+    candidate_issues = pack_issuelist.get('issues', [])
     filtered_issues = [
         issue
-        for issue in pack_issuelist.get('issues', [])
+        for issue in candidate_issues
         if issue.get('int_iss') in actual_issue_ints
     ]
+    selected_issueids = {issue.get('issueid') for issue in filtered_issues}
+    candidate_nzbid = comicinfo[0].get('nzbid') if comicinfo else None
+    for issue in candidate_issues:
+        issueid = issue.get('issueid')
+        if issueid in selected_issueids:
+            continue
+        if mylar.PACK_ISSUEIDS_DONT_QUEUE.get(issueid) == candidate_nzbid:
+            mylar.PACK_ISSUEIDS_DONT_QUEUE.pop(issueid, None)
     actual_numbers = '#%s - %s' % (actual_range[0], actual_range[-1])
     pack_issuelist['issue_range'] = actual_range
     pack_issuelist['issues'] = filtered_issues
