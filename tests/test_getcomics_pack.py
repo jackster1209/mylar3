@@ -1,4 +1,5 @@
 import pytest
+from bs4 import BeautifulSoup
 from types import SimpleNamespace
 
 import mylar
@@ -283,3 +284,31 @@ def test_getcomics_pack_volume_does_not_relax_unrelated_series_matching():
     assert search_filer.search_check._ddl_pack_series(
         entry, "Jupiter's Legacy 2"
     ) == 'Jupiter'
+
+
+@pytest.mark.unit
+def test_legacy_regular_issues_list_yields_bounded_pack_links():
+    soup = BeautifulSoup(
+        '''
+        <h3>Regular Issues</h3>
+        <ul>
+          <li>Black Hammer #1 - 8 (2016-2017) (436 MB):
+            <a href="https://getcomics.org/dls/first">Main Server</a>
+            <a href="https://example.test/mega">Mega</a>
+          </li>
+          <li>Black Hammer #9 - 13 (2017) (428 MB):
+            <a href="https://getcomics.org/dls/second">Main Server</a>
+          </li>
+          <li>Black Hammer Giant-Sized Annual (2017) (97 MB):
+            <a href="https://getcomics.org/dls/annual">Main Server</a>
+          </li>
+        </ul>
+        ''',
+        'html.parser',
+    )
+
+    links = getcomics._parse_legacy_issue_pack_links(soup)
+
+    assert [link['issues'] for link in links] == ['#1 - 8', '#9 - 13']
+    assert links[0]['links'].endswith('/first')
+    assert links[0]['site'] == 'download now'

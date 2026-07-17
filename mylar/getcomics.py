@@ -209,6 +209,56 @@ def _select_pack_download(downloads, issue_number):
     return matches[0] if len(matches) == 1 else None
 
 
+def _parse_legacy_issue_pack_links(soup):
+    """Parse issue sub-packs listed under a ``Regular Issues`` heading."""
+    heading = next(
+        (
+            node
+            for node in soup.find_all('h3')
+            if 'regular issues' in node.get_text(' ', strip=True).lower()
+        ),
+        None,
+    )
+    issue_list = heading.find_next_sibling('ul') if heading is not None else None
+    if issue_list is None:
+        return []
+
+    links = []
+    for item in issue_list.find_all('li', recursive=False):
+        label = item.get_text(' ', strip=True)
+        issue_range = _issue_range_from_release(label)
+        if issue_range is None:
+            continue
+
+        main_link = next(
+            (
+                anchor
+                for anchor in item.find_all('a', href=True)
+                if 'main server' in anchor.get_text(' ', strip=True).lower()
+            ),
+            None,
+        )
+        if main_link is None:
+            continue
+
+        year_match = re.search(
+            r'\(((?:19|20)\d{2}(?:\s*-\s*(?:19|20)\d{2})?)\)', label
+        )
+        size_match = re.search(r'\(([\d.]+\s*(?:MB|GB))\)', label, re.IGNORECASE)
+        links.append(
+            {
+                'series': label.split(' (', 1)[0].strip(),
+                'site': 'download now',
+                'year': year_match.group(1) if year_match else None,
+                'issues': '#%s - %s' % (issue_range[0], issue_range[-1]),
+                'size': size_match.group(1) if size_match else None,
+                'links': main_link['href'],
+                'pack': True,
+            }
+        )
+    return links
+
+
 def _prefer_pack_search(is_info):
     """Prefer pack discovery when enabled globally or for this watched series."""
     return bool(
@@ -879,6 +929,14 @@ class GC(object):
             count_bees +=1
 
         #logger.fdebug('final valid_links: %s' % (valid_links))
+        if pack is True and not any(
+            section.get('links') for section in valid_links.values()
+        ):
+            legacy_links = _parse_legacy_issue_pack_links(soup)
+            if legacy_links:
+                valid_links.setdefault('normal', {'series': series})
+                valid_links['normal']['links'] = legacy_links
+
         tmp_links = []
         tmp_sites = []
         site_position = {}
