@@ -62,6 +62,52 @@ def _manual_issue_lookup(myDB, issueid):
     return annual, 'yes' if annual is not None else 'no'
 
 
+def _issue_number_matches(issue, issue_number):
+    """Match a parsed filename number to canonical or alternate numbering."""
+    try:
+        wanted = helpers.issue_number_parser(issue_number).asInt
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+    for field in ('Issue_Number', 'AltIssueNumber'):
+        try:
+            candidate = issue[field]
+        except (KeyError, IndexError, TypeError):
+            continue
+        if candidate in (None, '', 'None'):
+            continue
+        try:
+            if helpers.issue_number_parser(candidate).asInt == wanted:
+                return True
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return False
+
+
+def _issues_for_number(myDB, comicid, issue_number):
+    """Return issues matching either Mylar or publisher-facing numbering."""
+    issue_int = helpers.issue_number_parser(issue_number).asInt
+    matches = list(
+        myDB.select(
+            'SELECT * from issues WHERE ComicID=? AND Int_IssueNumber=?',
+            [comicid, issue_int],
+        )
+    )
+    seen = {issue['IssueID'] for issue in matches}
+    alternates = myDB.select(
+        "SELECT * from issues WHERE ComicID=? AND AltIssueNumber IS NOT NULL "
+        "AND AltIssueNumber != '' AND AltIssueNumber != 'None'",
+        [comicid],
+    )
+    for issue in alternates:
+        if issue['IssueID'] not in seen and _issue_number_matches(
+            issue, issue_number
+        ):
+            matches.append(issue)
+            seen.add(issue['IssueID'])
+    return matches
+
+
 class PostProcessor(object):
     """
     A class which will process a media file according to the post processing settings in the config.
@@ -845,14 +891,17 @@ class PostProcessor(object):
                                 ]
                             )
                         ):
-                            dbcheck = myDB.selectone('SELECT Status FROM issues WHERE ComicID=? and Int_IssueNumber=?', [wv['ComicID'], tmp_iss]).fetchone()
+                            dbmatches = _issues_for_number(
+                                myDB, wv['ComicID'], fl['issue_number']
+                            )
+                            dbcheck = dbmatches[0] if dbmatches else None
                             if not dbcheck and mylar.CONFIG.ANNUALS_ON:
                                 dbcheck = myDB.selectone('SELECT Status FROM annuals WHERE ComicID=? and Int_IssueNumber=?', [wv['ComicID'], tmp_iss]).fetchone()
                             if dbcheck:
-                                if any([dbcheck[0] == 'Wanted', dbcheck[0] == 'Snatched']):
-                                    logger.fdebug('Series is 100%s complete, but specific issue %s matched up to a %s status. Let\'s Go!' % ('%', tmp_iss, dbcheck[0]))
+                                if any([dbcheck['Status'] == 'Wanted', dbcheck['Status'] == 'Snatched']):
+                                    logger.fdebug('Series is 100%s complete, but specific issue %s matched up to a %s status. Let\'s Go!' % ('%', tmp_iss, dbcheck['Status']))
                                 else:
-                                    logger.fdebug('Series is 100%s complete, however status is not Wanted (or Snatched), but %s. Set to Wanted for this to post-process on the next run.' % ('%', dbcheck[0]))
+                                    logger.fdebug('Series is 100%s complete, however status is not Wanted (or Snatched), but %s. Set to Wanted for this to post-process on the next run.' % ('%', dbcheck['Status']))
                                     continue
                             else:
                                 logger.warn('%s [%s] is either Paused or in an Ended status with 100%s completion. Ignoring for match.' % (wv['ComicName'], wv['ComicYear'], '%'))
@@ -1044,7 +1093,9 @@ class PostProcessor(object):
                                 annchk = "no"
                                 if temploc is not None:
                                     fcdigit = helpers.issue_number_parser(temploc).asInt
-                                    issuechk = myDB.select("SELECT * from issues WHERE ComicID=? AND Int_IssueNumber=?", [cs['ComicID'], fcdigit])
+                                    issuechk = _issues_for_number(
+                                        myDB, cs['ComicID'], temploc
+                                    )
                                 else:
                                     fcdigit = None
                                     issuechk = myDB.select("SELECT * from issues WHERE ComicID=?", [cs['ComicID']])
@@ -1077,14 +1128,16 @@ class PostProcessor(object):
                                 if annchk == 'yes':
                                     issuechk = myDB.select("SELECT * from annuals WHERE ComicID=? AND Int_IssueNumber=? AND NOT Deleted", [cs['ComicID'], fcdigit])
                                 else:
-                                    issuechk = myDB.select("SELECT * from issues WHERE ComicID=? AND Int_IssueNumber=?", [cs['ComicID'], fcdigit])
+                                    issuechk = _issues_for_number(
+                                        myDB, cs['ComicID'], temploc
+                                    )
                                 if not issuechk:
                                     logger.fdebug('%s No corresponding issue #%s found for %s even after refreshing. It might not have the information available as of yet...' % (module, temploc, cs['ComicID']))
                                     continue
 
                             for isc in issuechk:
                                 if (any([temploc is not None, temploc != 999999999999999]) and 
-                                        all([annchk =='no', helpers.issue_number_parser(temploc).asInt != helpers.issue_number_parser(isc['Issue_Number']).asInt]) or 
+                                        all([annchk =='no', not _issue_number_matches(isc, temploc)]) or
                                         all([annchk == 'yes', helpers.issue_number_parser(re.sub('annual', '', temploc.lower()).strip()).asInt != helpers.issue_number_parser(isc['Issue_Number']).asInt])):
                                     logger.fdebug('issues dont match. Skipping')
                                     continue

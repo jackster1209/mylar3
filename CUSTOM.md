@@ -22,6 +22,8 @@ branch.
 - GetComics titles normalize Unicode dashes and safely parse issue ranges such
   as `#0–37 + Annual`, `000-040+`, and `Vol. 1 #1–16`. Malformed results are
   skipped individually instead of aborting the entire search.
+- Publisher-facing alternate issue numbers are honored during both search and
+  post-processing, while Mylar keeps its canonical issue number in the library.
 - The custom image is published only after the complete regression suite passes.
 
 ## Image
