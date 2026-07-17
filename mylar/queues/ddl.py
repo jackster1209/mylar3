@@ -142,21 +142,62 @@ def ddl_downloader(queue):
                             link_type_failure[item['id']] = [item['link_type']]
                         logger.fdebug('[%s] link_type_failure: %s' % (item['id'], link_type_failure))
                         ggc = getcomics.GC(comicid=item['comicid'], issueid=item['issueid'], oneoff=item['oneoff'])
-                        ggc.parse_downloadresults(item['id'], item['mainlink'], item['comicinfo'], item['packinfo'], link_type_failure[item['id']])
+                        retry_result = ggc.parse_downloadresults(
+                            item['id'],
+                            item['mainlink'],
+                            item['comicinfo'],
+                            item['packinfo'],
+                            link_type_failure[item['id']],
+                        )
+                        if (
+                            retry_result
+                            and retry_result.get('links_exhausted') is not None
+                        ):
+                            _finalize_exhausted_getcomics(
+                                myDB,
+                                item,
+                                ctrlval,
+                                link_type_failure,
+                            )
                     else:
-                        logger.info('[REDO] Exhausted all available links [%s] for issueid %s and was not able to download anything' % (link_type_failure[item['id']], item['issueid']))
-                        nval = {'status':  'Failed',
-                                'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}
-                        myDB.upsert('ddl_info', nval, ctrlval)
-                        helpers.reverse_the_pack_snatch(item['id'], item['comicid'])
-                        link_type_failure.pop(item['id'])
-                        ddl_cleanup(item['id'])
+                        _finalize_exhausted_getcomics(
+                            myDB,
+                            item,
+                            ctrlval,
+                            link_type_failure,
+                        )
                 else:
                     logger.info('[Status: %s] Failed to download item from %s : %s ' % (ddzstat['success'], item['site'], ddzstat))
                     myDB.action('DELETE FROM ddl_info where id=?', [item['id']])
                     mylar.search.FailedMark(item['issueid'], item['comicid'], item['id'], ddzstat['filename'], item['site'])
         else:
             time.sleep(5)
+
+
+def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
+    """Return an exhausted GetComics item to a searchable state."""
+    failures = link_type_failure.get(item['id'], [])
+    logger.info(
+        '[REDO] Exhausted all available links [%s] for issueid %s and was not '
+        'able to download anything',
+        failures,
+        item['issueid'],
+    )
+    myDB.upsert(
+        'ddl_info',
+        {
+            'status': 'Failed',
+            'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
+        },
+        ctrlval,
+    )
+    helpers.reverse_the_pack_snatch(item['id'], item['comicid'])
+    link_type_failure.pop(item['id'], None)
+    try:
+        mylar.DDL_QUEUED.remove(item['id'])
+    except ValueError:
+        pass
+    ddl_cleanup(item['id'])
 
 
 def ddl_cleanup(record_id):
