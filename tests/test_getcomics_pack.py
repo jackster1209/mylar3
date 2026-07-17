@@ -149,6 +149,11 @@ def test_collection_queue_ids_are_scoped_to_watched_series():
         getcomics._ddl_queue_id('198527', 'fcbd-spiderman', False)
     )
     assert getcomics._ddl_queue_id('page', 'comic', False, 2) == 'page-comic-2'
+    assert getcomics._ddl_queue_id('page-comic', 'comic', False) == 'page-comic'
+    assert getcomics._ddl_queue_id('page-comic-2', 'comic', False, 2) == (
+        'page-comic-2'
+    )
+    assert getcomics._ddl_queue_id('page', '2', False, 2) == 'page-2-2'
 
 
 def test_only_numbered_title_only_fallback_has_page_limit():

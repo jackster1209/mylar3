@@ -562,9 +562,18 @@ def _prefer_pack_search(is_info):
 def _ddl_queue_id(release_id, comicid, is_pack, position=None):
     """Keep watched issues from colliding when one page serves many books."""
     queue_id = str(release_id)
+    already_scoped = False
     if comicid:
-        queue_id = '%s-%s' % (queue_id, comicid)
-    if position is not None:
+        comic_scope = '-%s' % comicid
+        already_scoped = (
+            queue_id.endswith(comic_scope)
+            or '%s-' % comic_scope in queue_id
+        )
+        if not already_scoped:
+            queue_id = '%s%s' % (queue_id, comic_scope)
+    if position is not None and not (
+        already_scoped and queue_id.endswith('-%s' % position)
+    ):
         queue_id = '%s-%s' % (queue_id, position)
     return queue_id
 
