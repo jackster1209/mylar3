@@ -108,6 +108,27 @@ def _issues_for_number(myDB, comicid, issue_number):
     return matches
 
 
+def _cleanup_completed_ddl_pack(pack_path, ddl_location):
+    """Remove a fully-accounted-for extracted DDL pack from the cache."""
+    if not pack_path or not ddl_location:
+        return False
+    pack_path = os.path.realpath(pack_path)
+    ddl_location = os.path.realpath(ddl_location)
+    try:
+        inside_cache = os.path.commonpath([pack_path, ddl_location]) == ddl_location
+    except ValueError:
+        return False
+    if (
+        not inside_cache
+        or pack_path == ddl_location
+        or '[__' not in os.path.basename(pack_path)
+        or not os.path.isdir(pack_path)
+    ):
+        return False
+    shutil.rmtree(pack_path)
+    return True
+
+
 class PostProcessor(object):
     """
     A class which will process a media file according to the post processing settings in the config.
@@ -2419,6 +2440,29 @@ class PostProcessor(object):
                     d_line['event'] = m_event
 
                 mylar.GLOBAL_MESSAGES = d_line
+
+                if all(
+                    [
+                        self.ddl is True,
+                        self.failed_files == 0,
+                        len(manual_list) > 1,
+                    ]
+                ):
+                    try:
+                        cleaned = _cleanup_completed_ddl_pack(
+                            self.nzb_folder, mylar.CONFIG.DDL_LOCATION
+                        )
+                    except OSError as error:
+                        logger.warn(
+                            '%s Unable to remove completed DDL pack cache %s: %s'
+                            % (module, self.nzb_folder, error)
+                        )
+                    else:
+                        if cleaned:
+                            logger.info(
+                                '%s Removed completed DDL pack cache: %s'
+                                % (module, self.nzb_folder)
+                            )
 
                 if mylar.APILOCK is True:
                     mylar.APILOCK = False
