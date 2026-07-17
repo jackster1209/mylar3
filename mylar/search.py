@@ -2301,6 +2301,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                 if mylar.SEARCHLOCK is True:
                     mylar.SEARCHLOCK = False
         else:
+            booktype = None
             try:
                 mylar.SEARCHLOCK = True
                 result = myDB.selectone(
@@ -2399,6 +2400,12 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                     comic = myDB.selectone(
                         'SELECT * FROM comics where ComicID=?', [ComicID]
                     ).fetchone()
+                    if comic is None:
+                        logger.warn(
+                            '[SEARCH-QUEUE] IssueID %s has no associated watched '
+                            'comic. Skipping this stale queue item.' % issueid
+                        )
+                        return
                     if smode == 'want_ann':
                         ComicName = result['ReleaseComicName']
                         Comicname_filesafe = None

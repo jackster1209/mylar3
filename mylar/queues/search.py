@@ -60,7 +60,14 @@ def search_queue(queue):
                             manual = item['manual']
                         except Exception:
                             manual = False
-                        mylar.search.searchforissue(item['issueid'], manual=manual)
+                        try:
+                            mylar.search.searchforissue(item['issueid'], manual=manual)
+                        except Exception:
+                            logger.exception(
+                                '[SEARCH-QUEUE] Search failed for IssueID %s; '
+                                'continuing with the remaining queue.',
+                                item['issueid'],
+                            )
                     time.sleep(5)
 
             if mylar.SEARCHLOCK is True:
