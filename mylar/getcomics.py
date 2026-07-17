@@ -468,6 +468,15 @@ def _prefer_pack_search(is_info):
     )
 
 
+def _ddl_queue_id(release_id, comicid, is_pack, position=None):
+    """Keep different watched series from colliding on one collection page."""
+    if is_pack and comicid:
+        return '%s-%s' % (release_id, comicid)
+    if position is not None:
+        return '%s-%s' % (release_id, position)
+    return release_id
+
+
 class GC(object):
 
     def cookie_receipt(self, main_url=None):
@@ -1562,10 +1571,13 @@ class GC(object):
 
         cnt = 1
         for x in links:
-            if len(links) == 1:
-                mod_id = id
-            else:
-                mod_id = id + '-' + str(cnt)
+            queue_comicid = self.comicid or comicinfo[0].get('ComicID')
+            mod_id = _ddl_queue_id(
+                id,
+                queue_comicid,
+                x['pack'],
+                cnt if len(links) > 1 else None,
+            )
 
             lt_site = x['site'].lower()
             if any([lt_site == 'main server', lt_site == 'download now']):

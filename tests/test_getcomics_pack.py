@@ -120,6 +120,13 @@ def test_direct_download_ranges_are_bounded_and_contiguous():
     ]
 
 
+@pytest.mark.unit
+def test_collection_queue_ids_are_scoped_to_watched_series():
+    assert getcomics._ddl_queue_id('7609', '70918', True) == '7609-70918'
+    assert getcomics._ddl_queue_id('7609', '4613', True) == '7609-4613'
+    assert getcomics._ddl_queue_id('7609', '70918', False) == '7609'
+
+
 @pytest.mark.parametrize(
     'title,series,issues,year,volume,annuals',
     [
