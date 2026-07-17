@@ -12,10 +12,14 @@ branch.
 - Pack titles with an explicit volume must match the watched series volume.
 - Pack year ranges must overlap the publication dates of the watched issues that
   the pack claims to contain.
+- The final GetComics download label must prove its issue range. A narrower
+  archive is reconciled before statuses change; ambiguous or out-of-range packs
+  are rejected.
 
 ## Image
 
-GitHub Actions builds the `custom` branch as an LSIO-compatible image:
+GitHub Actions builds the `custom` branch as an ARM64 LSIO-compatible image for
+the current Mac deployment:
 
 ```text
 ghcr.io/feedthejim/mylar3:custom
@@ -35,5 +39,5 @@ docker build -f Dockerfile.local -t mylar3-custom:local .
 Run the focused regression suite with:
 
 ```bash
-pytest -c tests/pytest.ini tests/test_search_filer.py
+.venv/bin/python -m pytest -q tests/test_getcomics_pack.py tests/test_search_filer.py
 ```
