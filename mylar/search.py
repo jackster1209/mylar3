@@ -874,8 +874,8 @@ def NZB_SEARCH(
                'provider_stat': provider_stat,
                'allow_packs': (
                    mylar.CONFIG.ALLOW_PACKS
+                   or pack_search_requested
                    or manual is True
-                   or (oneoff is True and pack_search_requested)
                ) if nzbprov == 'DDL(GetComics)' else allow_packs,
                'foundc': foundc}
 
