@@ -573,3 +573,31 @@ def test_legacy_collection_refuses_ambiguous_item_match():
     )
 
     assert getcomics._select_legacy_collection_item(soup, 'Batman') == []
+
+
+@pytest.mark.unit
+def test_persisted_collection_retry_recovers_comic_context_from_db():
+    class Cursor:
+        def fetchone(self):
+            return {
+                'ComicName': 'Free Comic Book Day 2021: Avengers/Hulk',
+                'ComicYear': '2021',
+            }
+
+    class Database:
+        def selectone(self, query, args):
+            assert args == ['138340']
+            return Cursor()
+
+    assert getcomics._requested_comic_context(
+        None, '138340', Database()
+    ) == ('Free Comic Book Day 2021: Avengers/Hulk', '2021')
+
+
+@pytest.mark.unit
+def test_fresh_collection_retry_prefers_in_memory_comic_context():
+    assert getcomics._requested_comic_context(
+        [{'ComicName': 'Spider-Man/Venom', 'ComicYear': '2021'}],
+        'ignored',
+        None,
+    ) == ('Spider-Man/Venom', '2021')

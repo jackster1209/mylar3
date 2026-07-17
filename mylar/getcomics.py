@@ -533,6 +533,24 @@ def _select_legacy_collection_item(soup, series_name, year=None):
     return matches[0][1]
 
 
+def _requested_comic_context(comicinfo, comicid, dbconn):
+    """Recover watched-series context for fresh and persisted queue items."""
+    try:
+        requested_series = comicinfo[0].get('ComicName')
+        requested_year = comicinfo[0].get('ComicYear')
+    except (IndexError, TypeError, AttributeError):
+        requested_series = requested_year = None
+    if requested_series or not comicid:
+        return requested_series, requested_year
+
+    row = dbconn.selectone(
+        'SELECT ComicName, ComicYear FROM comics WHERE ComicID=?', [comicid]
+    ).fetchone()
+    if row is None:
+        return None, None
+    return row['ComicName'], row['ComicYear']
+
+
 def _prefer_pack_search(is_info):
     """Prefer pack discovery when enabled globally or for this watched series."""
     return bool(
@@ -1238,11 +1256,9 @@ class GC(object):
 
         #logger.fdebug('final valid_links: %s' % (valid_links))
         if pack is not True:
-            try:
-                requested_series = comicinfo[0].get('ComicName')
-                requested_year = comicinfo[0].get('ComicYear')
-            except (IndexError, TypeError, AttributeError):
-                requested_series = requested_year = None
+            requested_series, requested_year = _requested_comic_context(
+                comicinfo, self.comicid, myDB
+            )
             selected_collection_links = _select_legacy_collection_item(
                 soup, requested_series, requested_year
             )
