@@ -460,6 +460,70 @@ def _parse_legacy_collection_contents(soup):
     return links
 
 
+def _collection_title_tokens(value):
+    """Return the identifying words from a collection item title."""
+    normalized = _normalize_getcomics_text(value).lower()
+    normalized = re.sub(r'\b(?:19|20)\d{2}\b', ' ', normalized)
+    words = re.findall(r'[a-z0-9]+', normalized)
+    ignored = {
+        'free', 'comic', 'book', 'day', 'fcbd', 'special', 'edition',
+        'the', 'and', 'issue', 'vol', 'volume',
+    }
+    return {word for word in words if word not in ignored}
+
+
+def _select_legacy_collection_item(soup, series_name, year=None):
+    """Select an individually linked comic from a legacy collection page."""
+    requested = _collection_title_tokens(series_name)
+    if not requested:
+        return []
+
+    matches = []
+    for item in soup.find_all('li'):
+        label = item.get_text(' ', strip=True).split(':', 1)[0].strip()
+        candidate = _collection_title_tokens(label)
+        if not candidate or not requested.issubset(candidate):
+            continue
+
+        size_match = re.search(r'\(([\d.]+\s*(?:MB|GB))\)', label, re.IGNORECASE)
+        links = []
+        for anchor in item.find_all('a', href=True):
+            marker = '%s %s' % (
+                anchor.get('title', ''), anchor.get_text(' ', strip=True)
+            )
+            marker = marker.lower()
+            if 'main server' in marker or 'download now' in marker:
+                site = 'download now'
+            elif 'pixeldrain' in marker:
+                site = 'pixeldrain'
+            elif 'mediafire' in marker:
+                site = 'mediafire'
+            elif 'mega' in marker:
+                site = 'mega'
+            else:
+                continue
+            links.append(
+                {
+                    'series': label,
+                    'site': site,
+                    'year': year,
+                    'issues': None,
+                    'size': size_match.group(1) if size_match else None,
+                    'links': anchor['href'],
+                    'pack': False,
+                }
+            )
+        if links:
+            matches.append((len(candidate - requested), links))
+
+    if not matches:
+        return []
+    matches.sort(key=lambda match: match[0])
+    if len(matches) > 1 and matches[0][0] == matches[1][0]:
+        return []
+    return matches[0][1]
+
+
 def _prefer_pack_search(is_info):
     """Prefer pack discovery when enabled globally or for this watched series."""
     return bool(
@@ -1164,6 +1228,27 @@ class GC(object):
             count_bees +=1
 
         #logger.fdebug('final valid_links: %s' % (valid_links))
+        if pack is not True:
+            try:
+                requested_series = comicinfo[0].get('ComicName')
+                requested_year = comicinfo[0].get('ComicYear')
+            except (IndexError, TypeError, AttributeError):
+                requested_series = requested_year = None
+            selected_collection_links = _select_legacy_collection_item(
+                soup, requested_series, requested_year
+            )
+            if selected_collection_links:
+                logger.info(
+                    '[DDL-COLLECTION-SAFETY] Selected the individually linked '
+                    'collection item for %s.' % requested_series
+                )
+                valid_links = {
+                    'normal': {
+                        'series': selected_collection_links[0]['series'],
+                        'links': selected_collection_links,
+                    }
+                }
+
         if pack is True:
             try:
                 requested_issue = comicinfo[0].get('IssueNumber')

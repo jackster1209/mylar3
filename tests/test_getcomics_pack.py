@@ -497,3 +497,59 @@ def test_collection_contents_select_the_containing_archive():
     assert selected['issues'] == '#1 - 3'
     assert selected['size'] == '895 MB'
     assert selected['links'].endswith('/collection')
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ('series_name', 'expected_link', 'expected_size'),
+    [
+        ('Free Comic Book Day 2021: Avengers/Hulk', '/avengers', '53 MB'),
+        ('Free Comic Book Day 2021: Spider-Man/Venom', '/spider', '55 MB'),
+    ],
+)
+def test_legacy_collection_selects_individually_linked_item(
+    series_name, expected_link, expected_size
+):
+    soup = BeautifulSoup(
+        '''
+        <p><strong>FCBD 2021</strong> | <strong>Size:</strong> 6.1 GB</p>
+        <p><a title="MEDIAFIRE" href="https://example.test/full">MEDIAFIRE</a></p>
+        <h3>OLD LINKS</h3>
+        <ul>
+          <li>Spider-Man - Venom (55 MB):<br>
+            <a href="https://getcomics.org/dls/spider">Main Server</a>
+            <a href="https://example.test/spider-mega">Mega</a>
+          </li>
+          <li>Avengers - Hulk (53 MB):<br>
+            <a href="https://getcomics.org/dls/avengers">Main Server</a>
+            <a href="https://example.test/avengers-mediafire">Mediafire</a>
+          </li>
+        </ul>
+        ''',
+        'html.parser',
+    )
+
+    links = getcomics._select_legacy_collection_item(soup, series_name, '2021')
+
+    assert links[0]['links'].endswith(expected_link)
+    assert links[0]['size'] == expected_size
+    assert all(link['size'] != '6.1 GB' for link in links)
+
+
+@pytest.mark.unit
+def test_legacy_collection_refuses_ambiguous_item_match():
+    soup = BeautifulSoup(
+        '''
+        <ul>
+          <li>Batman Special Edition (30 MB):
+            <a href="https://getcomics.org/dls/first">Main Server</a>
+          </li>
+          <li>FCBD Batman (25 MB):
+            <a href="https://getcomics.org/dls/second">Main Server</a>
+          </li>
+        </ul>
+        ''',
+        'html.parser',
+    )
+
+    assert getcomics._select_legacy_collection_item(soup, 'Batman') == []
