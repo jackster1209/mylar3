@@ -55,6 +55,17 @@ from wsgiref.handlers import format_date_time
 import traceback
 
 
+def _issue_search_number(issue, default_key='Issue_Number'):
+    """Prefer an explicit alternate number while preserving canonical metadata."""
+    try:
+        alternate = issue['AltIssueNumber']
+    except (KeyError, IndexError, TypeError):
+        alternate = None
+    if alternate not in (None, '', 'None'):
+        return alternate
+    return issue[default_key]
+
+
 def _enrich_getcomics_rss_packs(entries):
     """Add the pack metadata expected by the normal GetComics matcher."""
     enriched = []
@@ -1645,13 +1656,14 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                             "SELECT * from issues WHERE Status='Wanted'"
                         )
                     for iss in issues_1:
+                        issue_number = _issue_search_number(iss)
                         checkit = searchforissue_checker(
                             iss['IssueID'],
                             iss['ReleaseDate'],
                             iss['IssueDate'],
                             iss['DigitalDate'],
                             {'ComicName': iss['ComicName'],
-                             'Issue_Number': iss['Issue_Number'],
+                             'Issue_Number': issue_number,
                              'ComicID': iss['ComicID']
                             }
                         )
@@ -1662,7 +1674,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                                     {
                                         'ComicID': iss['ComicID'],
                                         'IssueID': iss['IssueID'],
-                                        'Issue_Number': iss['Issue_Number'],
+                                        'Issue_Number': issue_number,
                                         'IssueDate': iss['IssueDate'],
                                         'StoreDate': iss['ReleaseDate'],
                                         'DigitalDate': iss['DigitalDate'],
@@ -2632,7 +2644,7 @@ def searchIssueIDList(issuelist):
                 comicname = comic['ComicName']
                 seriesyear = comic['ComicYear']
                 booktype = comic['Type']
-                issuenumber = issue['Issue_Number']
+                issuenumber = _issue_search_number(issue)
 
                 if (
                     comic['Corrected_Type'] is not None

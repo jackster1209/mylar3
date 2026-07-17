@@ -2820,7 +2820,9 @@ class WebInterface(object):
 
 
             if mode == 'want':
-                issues = myDB.selectone("SELECT IssueDate, ReleaseDate FROM issues WHERE IssueID=?", [IssueID]).fetchone()
+                issues = myDB.selectone("SELECT IssueDate, ReleaseDate, Issue_Number, AltIssueNumber FROM issues WHERE IssueID=?", [IssueID]).fetchone()
+                if issues['AltIssueNumber'] not in (None, '', 'None'):
+                    passinfo['issuenumber'] = issues['AltIssueNumber']
             elif mode == 'want_ann':
                 issues = myDB.selectone("SELECT IssueDate, ReleaseDate FROM annuals WHERE IssueID=? AND NOT Deleted", [IssueID]).fetchone()
             if ComicYear == None:
