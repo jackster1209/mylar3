@@ -43,6 +43,7 @@ import cherrypy
 from mylar import logger, versioncheckit, rsscheckit, searchit, weeklypullit, PostProcessor, updater, helpers, sabnzbd
 from mylar.queues import (
     ddl_downloader,
+    ddl_worker_count,
     jd2_queue_monitor,
     nzb_monitor,
     postprocess_main,
@@ -710,7 +711,7 @@ def queue_schedule(queuetype, mode):
         thread.start()
         logger.info('[%s] %s' % (name, after_msg))
 
-    def shutdown(pool, mylar_queue, thread_name):
+    def shutdown(pool, mylar_queue, thread_name, worker_count=1):
         try:
             if pool.is_alive() is False:
                 return
@@ -719,11 +720,13 @@ def queue_schedule(queuetype, mode):
 
         logger.fdebug(f'Terminating the {thread_name} thread')
         try:
-            mylar_queue.put('exit')
+            for _ in range(worker_count):
+                mylar_queue.put('exit')
             pool.join(5)
             logger.fdebug('Joined pool for termination -  successful')
         except KeyboardInterrupt:
-            mylar_queue.put('exit')
+            for _ in range(worker_count):
+                mylar_queue.put('exit')
             pool.join(5)
         except AssertionError:
             if mode == 'shutdown':
@@ -815,7 +818,12 @@ def queue_schedule(queuetype, mode):
         if (queuetype == 'ddl_queue') or mode == 'shutdown':
             if all([mylar.CONFIG.ENABLE_DDL is True, mode != 'shutdown']):
                 return
-            shutdown(mylar.DDLPOOL, mylar.DDL_QUEUE, 'DDL download queue')
+            shutdown(
+                mylar.DDLPOOL,
+                mylar.DDL_QUEUE,
+                'DDL download queue',
+                ddl_worker_count(),
+            )
         if (queuetype == 'jd2_queue') or mode == 'shutdown':
             if all([getattr(mylar.CONFIG, 'JD2_ENABLE', False) is True, mode != 'shutdown']):
                 return

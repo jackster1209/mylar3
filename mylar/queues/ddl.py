@@ -3,6 +3,7 @@
 import datetime
 import os
 import re
+import threading
 import time
 
 import mylar
@@ -11,9 +12,43 @@ from mylar import db, getcomics
 from mylar.downloaders import mediafire, mega, pixeldrain
 
 
+def ddl_worker_count():
+    """Return the bounded number of concurrent direct-download workers."""
+    raw_count = os.environ.get('MYLAR_DDL_WORKERS', '1')
+    try:
+        worker_count = int(raw_count)
+    except (TypeError, ValueError):
+        logger.warn(
+            '[DDL-QUEUE] Invalid MYLAR_DDL_WORKERS value %r; using 1 worker.',
+            raw_count,
+        )
+        return 1
+    return max(1, min(worker_count, 4))
+
+
 def ddl_downloader(queue):
-    myDB = db.DBConnection()
+    """Supervise a small pool of direct-download workers."""
+    worker_count = ddl_worker_count()
     link_type_failure = {}
+    if worker_count == 1:
+        return _ddl_worker(queue, link_type_failure)
+
+    logger.info('[DDL-QUEUE] Starting %s concurrent download workers.', worker_count)
+    workers = []
+    for worker_number in range(1, worker_count + 1):
+        worker = threading.Thread(
+            target=_ddl_worker,
+            args=(queue, link_type_failure),
+            name='DDL-QUEUE-%s' % worker_number,
+        )
+        worker.start()
+        workers.append(worker)
+    for worker in workers:
+        worker.join()
+
+
+def _ddl_worker(queue, link_type_failure):
+    myDB = db.DBConnection()
     while True:
         if mylar.DDL_LOCK is True:
             time.sleep(5)
