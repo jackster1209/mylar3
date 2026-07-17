@@ -43,6 +43,17 @@ _GETCOMICS_DASHES = str.maketrans({
     '\u2212': '-',
 })
 
+_DIRECT_DOWNLOAD_SEGMENT_SIZE = 128 * 1024 * 1024
+
+
+def _iter_byte_ranges(start, total, segment_size=_DIRECT_DOWNLOAD_SEGMENT_SIZE):
+    """Yield bounded HTTP ranges so long downloads periodically reconnect."""
+    offset = start
+    while offset < total:
+        end = min(offset + segment_size, total) - 1
+        yield offset, end
+        offset = end + 1
+
 
 def _normalize_getcomics_text(value):
     """Normalize punctuation and spacing used by GetComics titles."""
@@ -1792,14 +1803,7 @@ class GC(object):
 
                 dst_path = os.path.join(mylar.CONFIG.DDL_LOCATION, filename)
 
-                t.headers['Accept-encoding'] = 'gzip'
-                if resume is not None:
-                    with open(dst_path, 'ab') as f:
-                        for chunk in t.iter_content(chunk_size=1024 * 1024):
-                            if chunk:
-                                f.write(chunk)
-
-                else:
+                if resume is None:
                     if os.path.exists(dst_path):
                         logger.fdebug('%s already exists - resume not enabled - let us hammer thine' % dst_path)
                         try:
@@ -1813,7 +1817,49 @@ class GC(object):
                                 ' Creating tmp file @%s so it can download.' % (e, filename)
                             )
 
-                    with open(dst_path, 'wb') as f:
+                start = int(resume or 0)
+                total = int(remote_filesize or 0)
+                supports_ranges = (
+                    t.status_code == 206
+                    or t.headers.get('Accept-Ranges', '').lower() == 'bytes'
+                )
+                mode = 'ab' if resume is not None else 'wb'
+                if supports_ranges and total:
+                    t.close()
+                    with open(dst_path, mode) as f:
+                        for range_start, range_end in _iter_byte_ranges(start, total):
+                            range_headers = dict(self.headers)
+                            range_headers['Range'] = 'bytes=%s-%s' % (
+                                range_start,
+                                range_end,
+                            )
+                            with self.session.get(
+                                link,
+                                verify=True,
+                                headers=range_headers,
+                                stream=True,
+                                timeout=(30, 30),
+                            ) as segment:
+                                if segment.status_code != 206:
+                                    raise IOError(
+                                        'Server ignored bounded range %s-%s (HTTP %s)'
+                                        % (range_start, range_end, segment.status_code)
+                                    )
+                                written = 0
+                                for chunk in segment.iter_content(
+                                    chunk_size=1024 * 1024
+                                ):
+                                    if chunk:
+                                        f.write(chunk)
+                                        written += len(chunk)
+                                expected = range_end - range_start + 1
+                                if written != expected:
+                                    raise IOError(
+                                        'Incomplete bounded range %s-%s: received %s bytes'
+                                        % (range_start, range_end, written)
+                                    )
+                else:
+                    with open(dst_path, mode) as f:
                         for chunk in t.iter_content(chunk_size=1024 * 1024):
                             if chunk:
                                 f.write(chunk)

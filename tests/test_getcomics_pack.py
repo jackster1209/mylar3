@@ -111,6 +111,15 @@ def test_year_range_is_not_treated_as_issue_range():
     ) is None
 
 
+@pytest.mark.unit
+def test_direct_download_ranges_are_bounded_and_contiguous():
+    assert list(getcomics._iter_byte_ranges(5, 30, 10)) == [
+        (5, 14),
+        (15, 24),
+        (25, 29),
+    ]
+
+
 @pytest.mark.parametrize(
     'title,series,issues,year,volume,annuals',
     [
