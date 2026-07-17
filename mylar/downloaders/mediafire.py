@@ -116,10 +116,9 @@ class MediaFire(object):
 
             logger.fdebug('[MediaFire] now writing....')
             with open(filepath, 'wb') as f:
-                for chunk in response.iter_content(chunk_size=4096):
+                for chunk in response.iter_content(chunk_size=1024 * 1024):
                     if chunk:
                         f.write(chunk)
-                        f.flush()
 
         except Exception as e:
             logger.fdebug('[MediaFire][ERROR] %s' % e)
@@ -142,4 +141,3 @@ class MediaFire(object):
             return ggc.zip_zip(id, str(filepath), fileinfo['filename'])
         else:
             return {"success": True, "filename": fileinfo['filename'], "path": str(filepath)}
-

@@ -751,10 +751,9 @@ class GC(object):
         )
 
         with open(title + '.html', 'wb') as f:
-            for chunk in t.iter_content(chunk_size=1024):
+            for chunk in t.iter_content(chunk_size=64 * 1024):
                 if chunk:  # filter out keep-alive new chunks
                     f.write(chunk)
-                    f.flush()
 
     def perform_search_queries(self, queryline):
         next_url = self.url
@@ -1796,10 +1795,9 @@ class GC(object):
                 t.headers['Accept-encoding'] = 'gzip'
                 if resume is not None:
                     with open(dst_path, 'ab') as f:
-                        for chunk in t.iter_content(chunk_size=1024):
+                        for chunk in t.iter_content(chunk_size=1024 * 1024):
                             if chunk:
                                 f.write(chunk)
-                                f.flush()
 
                 else:
                     if os.path.exists(dst_path):
@@ -1816,10 +1814,9 @@ class GC(object):
                             )
 
                     with open(dst_path, 'wb') as f:
-                        for chunk in t.iter_content(chunk_size=1024):
+                        for chunk in t.iter_content(chunk_size=1024 * 1024):
                             if chunk:
                                 f.write(chunk)
-                                f.flush()
 
         except requests.exceptions.Timeout as e:
             logger.error('[ERROR] download has timed out due to inactivity...: %s', e)

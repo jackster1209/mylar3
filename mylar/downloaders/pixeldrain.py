@@ -138,10 +138,9 @@ class PixelDrain(object):
 
             logger.fdebug('[PixelDrain] now writing....')
             with open(filepath, 'wb') as f:
-                for chunk in response.iter_content(chunk_size=1024):
+                for chunk in response.iter_content(chunk_size=1024 * 1024):
                     if chunk:
                         f.write(chunk)
-                        f.flush()
 
         except Exception as e:
             logger.warn('[PixelDrain][ERROR] %s' % e)
@@ -162,4 +161,3 @@ class PixelDrain(object):
 if __name__ == '__main__':
     test = PixelDrain()
     test.ddl_down()
-
