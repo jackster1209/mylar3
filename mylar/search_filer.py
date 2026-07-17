@@ -32,6 +32,9 @@ class search_check(object):
     @staticmethod
     def _ddl_pack_volume(entry):
         """Return an explicit numeric volume from a GetComics pack title."""
+        explicit_volume = entry.get('volume')
+        if explicit_volume is not None and str(explicit_volume).isdigit():
+            return 'v%s' % int(explicit_volume)
         match = re.search(
             r'\bvol(?:ume)?\.?\s*(\d{1,4})\b',
             str(entry.get('title', '')),
@@ -40,6 +43,21 @@ class search_check(object):
         if match is None:
             return None
         return 'v%s' % int(match.group(1))
+
+    @staticmethod
+    def _ddl_pack_series(entry, comic_name):
+        """Match GetComics ``Vol. N`` labels to watched ``Title N`` series."""
+        pack_series = entry.get('series') or entry.get('title') or entry.get('filename')
+        volume = entry.get('volume')
+        if not pack_series or volume is None:
+            return pack_series
+
+        def comparable(value):
+            return re.sub(r'[^a-z0-9]+', '', str(value).lower())
+
+        if comparable('%s %s' % (pack_series, volume)) == comparable(comic_name):
+            return comic_name
+        return pack_series
 
     @staticmethod
     def _ddl_pack_years_overlap(pack_year, issue_info):
@@ -489,7 +507,7 @@ class search_check(object):
         if pack is True and 'DDL' in entry['site']:
             logger.fdebug('parsing pack...')
             ffc = filechecker.FileChecker()
-            pack_series = entry.get('series') or entry.get('title') or entry.get('filename')
+            pack_series = self._ddl_pack_series(entry, ComicName)
             if not pack_series:
                 logger.warn('[DDL-PARSER] Ignoring pack result without a series or title.')
                 return None

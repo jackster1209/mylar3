@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import mylar
 from mylar import getcomics
+from mylar import search_filer
 
 
 @pytest.fixture(autouse=True)
@@ -259,3 +260,26 @@ def test_collection_per_series_pack_setting_enables_pack_discovery(monkeypatch):
 
     assert getcomics._prefer_pack_search({'allow_packs': True}) is True
     assert getcomics._prefer_pack_search({'allow_packs': False}) is False
+
+
+@pytest.mark.unit
+def test_getcomics_pack_volume_matches_numeric_series_suffix():
+    entry = {
+        'series': "Jupiter's Legacy",
+        'title': "Jupiter's Legacy (2016-2017)",
+        'volume': '2',
+    }
+
+    assert search_filer.search_check._ddl_pack_volume(entry) == 'v2'
+    assert search_filer.search_check._ddl_pack_series(
+        entry, "Jupiter's Legacy 2"
+    ) == "Jupiter's Legacy 2"
+
+
+@pytest.mark.unit
+def test_getcomics_pack_volume_does_not_relax_unrelated_series_matching():
+    entry = {'series': 'Jupiter', 'volume': '2'}
+
+    assert search_filer.search_check._ddl_pack_series(
+        entry, "Jupiter's Legacy 2"
+    ) == 'Jupiter'

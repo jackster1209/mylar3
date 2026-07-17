@@ -607,6 +607,7 @@ class GC(object):
                 gc_booktype = pack_checker['gc_booktype']
                 pack = pack_checker['pack']
                 series = pack_checker['series']
+                volume = pack_checker['volume']
                 title = pack_checker['title']
                 filename = pack_checker['filename']
                 year = pack_checker['year']
@@ -694,6 +695,7 @@ class GC(object):
                     "size": re.sub(' ', '', size).strip(),
                     "pack": pack,
                     "series": series,
+                    "volume": volume if pack else None,
                     "gc_booktype": gc_booktype,
                     "issues": issues,
                     "link": link,
