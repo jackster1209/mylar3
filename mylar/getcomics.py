@@ -195,6 +195,14 @@ def _select_pack_download(downloads, issue_number):
     return matches[0] if len(matches) == 1 else None
 
 
+def _prefer_pack_search(is_info):
+    """Prefer pack discovery when enabled globally or for this watched series."""
+    return bool(
+        mylar.CONFIG.PACK_PRIORITY
+        or (is_info is not None and is_info.get('allow_packs') is True)
+    )
+
+
 class GC(object):
 
     def cookie_receipt(self, main_url=None):
@@ -336,6 +344,7 @@ class GC(object):
         self.cookie_receipt()
 
         try:
+            prefer_pack = _prefer_pack_search(is_info)
             reversed_order = True
             if is_info is not None:
                 if is_info['chktpb'] == 0:
@@ -344,7 +353,7 @@ class GC(object):
                     self.search_format.insert(0, self.query['comicname'])
                     logger.debug('setting no issue number query to be first due to no issue number')
 
-            if mylar.CONFIG.PACK_PRIORITY:
+            if prefer_pack:
                 #t_sf = self.search_format.pop(len(self.search_format)-1) #pop the last search query ('%s %s')
                 #add it in 1st so that packs will get searched for (hopefully first)
                 self.search_format.insert(0, '%s %s' % (self.query['comicname'], self.query['year']))
@@ -398,7 +407,7 @@ class GC(object):
                 result_generator = self.perform_search_queries(queryline)
                 sfs = search_filer.search_check()
                 match = sfs.check_for_first_result(
-                    result_generator, is_info, prefer_pack=mylar.CONFIG.PACK_PRIORITY
+                    result_generator, is_info, prefer_pack=prefer_pack
                 )
                 if match is not None:
                     verified_matches = [match]
@@ -468,7 +477,7 @@ class GC(object):
 
             return 'no results'
         else:
-            if mylar.CONFIG.PACK_PRIORITY is True:
+            if prefer_pack:
                 #logger.fdebug('[PACK_PRIORITY:True] %s' % (sorted(verified_matches, key=itemgetter('pack'), reverse=True)))
                 return sorted(verified_matches, key=itemgetter('pack'), reverse=True)
             else:

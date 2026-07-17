@@ -1,4 +1,5 @@
 import pytest
+from types import SimpleNamespace
 
 import mylar
 from mylar import getcomics
@@ -224,3 +225,11 @@ def test_collection_ambiguous_pack_subrange_is_rejected():
     ]
 
     assert getcomics._select_pack_download(downloads, '23') is None
+
+
+@pytest.mark.unit
+def test_collection_per_series_pack_setting_enables_pack_discovery(monkeypatch):
+    monkeypatch.setattr(mylar, 'CONFIG', SimpleNamespace(PACK_PRIORITY=False))
+
+    assert getcomics._prefer_pack_search({'allow_packs': True}) is True
+    assert getcomics._prefer_pack_search({'allow_packs': False}) is False
