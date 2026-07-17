@@ -201,7 +201,14 @@ def _reconcile_pack_download(download, comicinfo, packinfo):
     return True
 
 
-def _select_pack_download(downloads, issue_number):
+def _pack_series_key(label):
+    parsed = _parse_issue_pack_title(label)
+    if parsed is not None:
+        label = parsed['series']
+    return re.sub(r'[^a-z0-9]+', '', _normalize_getcomics_text(label).lower())
+
+
+def _select_pack_download(downloads, issue_number, series_name=None):
     """Select one bounded download containing the requested whole-number issue."""
     try:
         target_issue = int(str(issue_number))
@@ -209,17 +216,36 @@ def _select_pack_download(downloads, issue_number):
         return None
 
     matches = []
+    target_series = _pack_series_key(series_name) if series_name else None
     for download in downloads:
         issue_range = _issue_range_from_release(
             download.get('issues'), download.get('series')
         )
-        if issue_range is not None and target_issue in issue_range:
-            matches.append(download)
+        if issue_range is None or target_issue not in issue_range:
+            continue
+        matches.append(download)
+
+    if target_series:
+        exact = [
+            download
+            for download in matches
+            if _pack_series_key(download.get('series')) == target_series
+        ]
+        if len(exact) == 1:
+            return exact[0]
+        matches = [
+            download
+            for download in matches
+            if (
+                _pack_series_key(download.get('series')) in target_series
+                or target_series in _pack_series_key(download.get('series'))
+            )
+        ]
 
     return matches[0] if len(matches) == 1 else None
 
 
-def _select_split_legacy_pack_download(soup, issue_number):
+def _select_split_legacy_pack_download(soup, issue_number, series_name=None):
     """Select the requested sub-pack when a legacy page exposes split ranges."""
     downloads = _parse_legacy_issue_pack_links(soup)
     advertised_ranges = {
@@ -227,9 +253,9 @@ def _select_split_legacy_pack_download(soup, issue_number):
         for item in downloads
     }
     advertised_ranges.discard(())
-    if len(advertised_ranges) < 2:
+    if len(advertised_ranges) < 2 and series_name is None:
         return None
-    return _select_pack_download(downloads, issue_number)
+    return _select_pack_download(downloads, issue_number, series_name)
 
 
 def _parse_legacy_issue_pack_links(soup):
@@ -243,11 +269,14 @@ def _parse_legacy_issue_pack_links(soup):
         None,
     )
     issue_list = heading.find_next_sibling('ul') if heading is not None else None
-    if issue_list is None:
-        return []
+    if issue_list is not None:
+        items = issue_list.find_all('li', recursive=False)
+    else:
+        # Older collection pages often expose issue packs in an unlabelled list.
+        items = soup.find_all('li')
 
     links = []
-    for item in issue_list.find_all('li', recursive=False):
+    for item in items:
         label = item.get_text(' ', strip=True)
         issue_range = _issue_range_from_release(label)
         if issue_range is None:
@@ -257,7 +286,10 @@ def _parse_legacy_issue_pack_links(soup):
             (
                 anchor
                 for anchor in item.find_all('a', href=True)
-                if 'main server' in anchor.get_text(' ', strip=True).lower()
+                if any(
+                    marker in anchor.get_text(' ', strip=True).lower()
+                    for marker in ('main server', 'download now', 'link 1')
+                )
             ),
             None,
         )
@@ -957,8 +989,12 @@ class GC(object):
                 requested_issue = comicinfo[0].get('IssueNumber')
             except (IndexError, TypeError, AttributeError):
                 requested_issue = None
+            try:
+                requested_series = comicinfo[0].get('ComicName')
+            except (IndexError, TypeError, AttributeError):
+                requested_series = None
             selected_legacy_link = _select_split_legacy_pack_download(
-                soup, requested_issue
+                soup, requested_issue, requested_series
             )
             if selected_legacy_link is not None:
                 logger.info(

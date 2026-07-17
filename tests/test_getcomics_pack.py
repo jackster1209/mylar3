@@ -352,3 +352,29 @@ def test_legacy_split_pack_selection_overrides_primary_subrange():
 
     assert selected['issues'] == '#9 - 13'
     assert selected['links'].endswith('/second')
+
+
+@pytest.mark.unit
+def test_unlabelled_legacy_list_accepts_link_one_and_disambiguates_series():
+    soup = BeautifulSoup(
+        '''
+        <ul>
+          <li>American Vampire - Lord of Nightmares #1 - 5 (2012) (124 MB):
+            <a href="https://getcomics.org/dls/lord">Link 1</a>
+          </li>
+          <li>American Vampire - Survival of the Fittest #1 - 5 (2011) (112 MB):
+            <a href="https://getcomics.org/dls/survival">Link 1</a>
+          </li>
+        </ul>
+        ''',
+        'html.parser',
+    )
+
+    selected = getcomics._select_split_legacy_pack_download(
+        soup,
+        '3',
+        'American Vampire: Lord of Nightmares',
+    )
+
+    assert selected['issues'] == '#1 - 5'
+    assert selected['links'].endswith('/lord')
