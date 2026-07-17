@@ -24,6 +24,12 @@ ghcr.io/feedthejim/mylar3:custom
 The deployment keeps the standard `/config`, `/downloads`, and `/comics`
 mounts. Pin a tested image digest in Compose when promoting a new build.
 
+For an immediate local build that uses the same pinned LSIO base image:
+
+```bash
+docker build -f Dockerfile.local -t mylar3-custom:local .
+```
+
 ## Verification
 
 Run the focused regression suite with:
