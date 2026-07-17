@@ -3787,6 +3787,7 @@ class WebInterface(object):
                              'oneoff': OneOff,
                              'filename': x['filename'],
                              'remote_filesize': x['remote_filesize'],
+                             'issues': x['issues'],
                              'comicid': x['comicid'],
                              'issueid': x['issueid'],
                              'site': x['site'],
@@ -3840,7 +3841,7 @@ class WebInterface(object):
                                      'comicinfo': None,
                                      'packinfo': {
                                          'pack': True,
-                                         'pack_numbers': item['issues'],
+                                         'pack_numbers': item.get('issues'),
                                          'pack_issuelist': None,
                                          'persisted_verified': True,
                                      } if item['pack'] else None,
