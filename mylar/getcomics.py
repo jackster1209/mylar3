@@ -219,6 +219,19 @@ def _select_pack_download(downloads, issue_number):
     return matches[0] if len(matches) == 1 else None
 
 
+def _select_split_legacy_pack_download(soup, issue_number):
+    """Select the requested sub-pack when a legacy page exposes split ranges."""
+    downloads = _parse_legacy_issue_pack_links(soup)
+    advertised_ranges = {
+        tuple(_issue_range_from_release(item.get('issues'), item.get('series')) or [])
+        for item in downloads
+    }
+    advertised_ranges.discard(())
+    if len(advertised_ranges) < 2:
+        return None
+    return _select_pack_download(downloads, issue_number)
+
+
 def _parse_legacy_issue_pack_links(soup):
     """Parse issue sub-packs listed under a ``Regular Issues`` heading."""
     heading = next(
@@ -939,13 +952,33 @@ class GC(object):
             count_bees +=1
 
         #logger.fdebug('final valid_links: %s' % (valid_links))
-        if pack is True and not any(
-            section.get('links') for section in valid_links.values()
-        ):
-            legacy_links = _parse_legacy_issue_pack_links(soup)
-            if legacy_links:
-                valid_links.setdefault('normal', {'series': series})
-                valid_links['normal']['links'] = legacy_links
+        if pack is True:
+            try:
+                requested_issue = comicinfo[0].get('IssueNumber')
+            except (IndexError, TypeError, AttributeError):
+                requested_issue = None
+            selected_legacy_link = _select_split_legacy_pack_download(
+                soup, requested_issue
+            )
+            if selected_legacy_link is not None:
+                logger.info(
+                    '[DDL-PACK-SAFETY] Selected legacy split-pack subrange %s '
+                    'for requested issue %s.'
+                    % (selected_legacy_link['issues'], requested_issue)
+                )
+                valid_links = {
+                    'normal': {
+                        'series': selected_legacy_link['series'],
+                        'links': [selected_legacy_link],
+                    }
+                }
+            elif not any(
+                section.get('links') for section in valid_links.values()
+            ):
+                legacy_links = _parse_legacy_issue_pack_links(soup)
+                if legacy_links:
+                    valid_links.setdefault('normal', {'series': series})
+                    valid_links['normal']['links'] = legacy_links
 
         tmp_links = []
         tmp_sites = []

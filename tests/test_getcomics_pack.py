@@ -329,3 +329,26 @@ def test_legacy_regular_issues_list_yields_bounded_pack_links():
     assert [link['issues'] for link in links] == ['#1 - 8', '#9 - 13']
     assert links[0]['links'].endswith('/first')
     assert links[0]['site'] == 'download now'
+
+
+@pytest.mark.unit
+def test_legacy_split_pack_selection_overrides_primary_subrange():
+    soup = BeautifulSoup(
+        '''
+        <h3>Regular Issues</h3>
+        <ul>
+          <li>Black Hammer #1 - 8 (2016-2017) (436 MB):
+            <a href="https://getcomics.org/dls/first">Main Server</a>
+          </li>
+          <li>Black Hammer #9 - 13 (2017) (428 MB):
+            <a href="https://getcomics.org/dls/second">Main Server</a>
+          </li>
+        </ul>
+        ''',
+        'html.parser',
+    )
+
+    selected = getcomics._select_split_legacy_pack_download(soup, '9')
+
+    assert selected['issues'] == '#9 - 13'
+    assert selected['links'].endswith('/second')
