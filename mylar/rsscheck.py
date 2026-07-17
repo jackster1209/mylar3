@@ -708,6 +708,28 @@ def rssdbupdate(feeddata, i, type):
     logger.fdebug('Completed adding new data to RSS DB. Next add in ' + str(mylar.CONFIG.RSS_CHECKINTERVAL) + ' minutes')
     return
 
+def _ddl_series_patterns(seriesname, alternate=None):
+    """Return deduplicated RSS-cache patterns for canonical and alternate names."""
+    names = [seriesname]
+    if alternate not in (None, '', 'None'):
+        names.extend(x.strip() for x in alternate.split('##') if x.strip())
+
+    patterns = []
+    for name in names:
+        dsearch_rem1 = re.sub("\\band\\b", "%", name.lower())
+        dsearch_rem2 = re.sub("\\bthe\\b", "%", dsearch_rem1)
+        dsearch_removed = re.sub(r'\s+', ' ', dsearch_rem2)
+        dsearch_seriesname = re.sub(
+            r'[\'\!\@\#\$\%\:\-\;\/\\=\?\&\.\s\,]',
+            '%',
+            dsearch_removed,
+        )
+        pattern = '%' + dsearch_seriesname + '%'
+        if pattern not in patterns:
+            patterns.append(pattern)
+    return patterns
+
+
 def ddl_dbsearch(seriesname, issue, comicid=None, nzbprov=None, oneoff=False):
     myDB = db.DBConnection()
     seriesname_alt = None
@@ -722,12 +744,19 @@ def ddl_dbsearch(seriesname, issue, comicid=None, nzbprov=None, oneoff=False):
             seriesname = snm['ComicName']
             seriesname_alt = snm['AlternateSearch']
 
-    dsearch_rem1 = re.sub("\\band\\b", "%", seriesname.lower())
-    dsearch_rem2 = re.sub("\\bthe\\b", "%", dsearch_rem1.lower())
-    dsearch_removed = re.sub(r'\s+', ' ', dsearch_rem2)
-    dsearch_seriesname = re.sub(r'[\'\!\@\#\$\%\:\-\;\/\\=\?\&\.\s\,]', '%', dsearch_removed)
-    dsearch = '%' + dsearch_seriesname + '%'
-    dresults = myDB.select("SELECT * FROM rssdb WHERE ComicName like ? COLLATE NOCASE AND Site='DDL(GetComics)'", [dsearch])
+    dresults = []
+    seen = set()
+    for dsearch in _ddl_series_patterns(seriesname, seriesname_alt):
+        matches = myDB.select(
+            "SELECT * FROM rssdb WHERE ComicName like ? COLLATE NOCASE "
+            "AND Site='DDL(GetComics)'",
+            [dsearch],
+        )
+        for match in matches:
+            key = (match['Title'], match['Link'], match['Site'])
+            if key not in seen:
+                seen.add(key)
+                dresults.append(match)
     ddltheinfo = []
     ddlinfo = {}
     if not dresults:
