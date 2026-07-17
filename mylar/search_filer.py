@@ -65,6 +65,13 @@ class search_check(object):
 
         return not watched_years or bool(advertised_years & watched_years)
 
+    @staticmethod
+    def _safe_int(value):
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
     def _process_entry(self, entry, is_info):
         if is_info:
             ComicName = is_info['ComicName']
@@ -482,11 +489,15 @@ class search_check(object):
         if pack is True and 'DDL' in entry['site']:
             logger.fdebug('parsing pack...')
             ffc = filechecker.FileChecker()
-            dnr = ffc.dynamic_replace(entry['series'])
+            pack_series = entry.get('series') or entry.get('title') or entry.get('filename')
+            if not pack_series:
+                logger.warn('[DDL-PARSER] Ignoring pack result without a series or title.')
+                return None
+            dnr = ffc.dynamic_replace(pack_series)
             parsed_comic = {'booktype': entry['gc_booktype'],
                             'comicfilename': entry['filename'],
-                            'series_name': entry['series'],
-                            'series_name_decoded': entry['series'],
+                            'series_name': pack_series,
+                            'series_name_decoded': pack_series,
                             'issueid': None,
                             'dynamic_name': dnr['mod_seriesname'],
                             'issues': entry['issues'],
@@ -781,15 +792,16 @@ class search_check(object):
 
             # here's the catch, sometimes annuals get posted as the Pub Year
             # instead of the Series they belong to (V2012 vs V2013)
+            annual_issue_number = self._safe_int(parsed_comic['issue_number'])
             if all(
                     [
                         annualize is True,
-                        parsed_comic['issue_number'] is not None,
+                        annual_issue_number is not None,
                     ]
             ) and any(
                     [
                         int(ComicYear) == int(F_ComicVersion),
-                        int(ComicYear) == int(parsed_comic['issue_number']),
+                        int(ComicYear) == annual_issue_number,
                     ]
             ):
                 logger.fdebug(
@@ -1194,7 +1206,14 @@ class search_check(object):
 
         #logger.fdebug('entries: %s' % (entries,))
         for entry in entries:
-            maybe_value = self._process_entry(entry, is_info)
+            try:
+                maybe_value = self._process_entry(entry, is_info)
+            except Exception as err:
+                logger.warn(
+                    '[SEARCH-PARSER] Ignoring malformed result %s: %s'
+                    % (entry.get('title', entry), err)
+                )
+                continue
             if maybe_value is not None:
                 mylar.COMICINFO.append(maybe_value)
                 hold_the_matches.append(maybe_value)
@@ -1205,7 +1224,14 @@ class search_check(object):
     def check_for_first_result(self, entries, is_info, prefer_pack=False):
         candidate = None
         for entry in entries:
-            maybe_value = self._process_entry(entry, is_info)
+            try:
+                maybe_value = self._process_entry(entry, is_info)
+            except Exception as err:
+                logger.warn(
+                    '[SEARCH-PARSER] Ignoring malformed result %s: %s'
+                    % (entry.get('title', entry), err)
+                )
+                continue
             #logger.fdebug('maybe_value: %s' % maybe_value)
             if maybe_value is not None:
                 # If we have a value which matches our pack/not-pack

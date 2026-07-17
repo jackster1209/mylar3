@@ -25,6 +25,12 @@ jobs:
       - name: Check out personal branch
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
 
+      - name: Run regression suite
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --disable-pip-version-check -q -r requirements.txt pytest mockito pytest-mockito
+          PYTHONPATH=lib .venv/bin/python -c "import mylar, pytest; mylar.LOG_LEVEL=1; raise SystemExit(pytest.main(['-q']))"
+
       - name: Log in to GHCR
         uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
         with:

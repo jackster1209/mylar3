@@ -80,3 +80,82 @@ def test_year_range_is_not_treated_as_issue_range():
     assert getcomics._issue_range_from_release(
         None, 'Justice League Free Download (2012-2015)'
     ) is None
+
+
+@pytest.mark.parametrize(
+    'title,series,issues,year,volume,annuals',
+    [
+        (
+            'Justice League Dark #0 – 37 + Annual (2012-2015)',
+            'Justice League Dark',
+            '#0 - 37',
+            '2012-2015',
+            None,
+            True,
+        ),
+        (
+            'Justice League Dark (000-040+)(2011-2015) (digital)',
+            'Justice League Dark',
+            '#0 - 40',
+            '2011-2015',
+            None,
+            False,
+        ),
+        (
+            'Miracleman Vol. 1 #1 – 16 (Marvel) (2014-2015)',
+            'Miracleman',
+            '#1 - 16',
+            '2014-2015',
+            '1',
+            False,
+        ),
+        (
+            'Miracleman – Apocrypha #1 – 3 (1991-1992)',
+            'Miracleman - Apocrypha',
+            '#1 - 3',
+            '1991-1992',
+            None,
+            False,
+        ),
+        (
+            'X-Factor #1 – 10 (2020-2021)',
+            'X-Factor',
+            '#1 - 10',
+            '2020-2021',
+            None,
+            False,
+        ),
+    ],
+)
+def test_real_getcomics_pack_formats(
+    title, series, issues, year, volume, annuals
+):
+    parsed = getcomics._parse_issue_pack_title(title)
+
+    assert parsed['series'] == series
+    assert parsed['issues'] == issues
+    assert parsed['year'] == year
+    assert parsed['volume'] == volume
+    assert parsed['annuals'] is annuals
+
+
+@pytest.mark.unit
+def test_pack_parser_ignores_titles_without_issue_ranges():
+    assert getcomics._parse_issue_pack_title(
+        'No Numeric Year Here (Collection)'
+    ) is None
+
+
+@pytest.mark.unit
+def test_check_for_pack_does_not_crash_on_plus_suffix():
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.pack_receipts = []
+    parser.query = {'issue': '1', 'year': '2011'}
+
+    result = parser.check_for_pack(
+        'Justice League Dark (000-040+)(2011-2015) (digital)'
+    )
+
+    assert result['pack'] is True
+    assert result['series'] == 'Justice League Dark'
+    assert result['issues'] == '#0 - 40'

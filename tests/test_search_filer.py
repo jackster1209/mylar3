@@ -193,3 +193,43 @@ def test_correct_multiyear_pack_is_accepted_when_enabled(monkeypatch):
     assert result is not None
     assert result['pack'] is True
     assert result['nzbid'] == 'correct-pack'
+
+
+@pytest.mark.unit
+def test_safe_int_rejects_unicode_dash():
+    assert search_filer.search_check._safe_int('–') is None
+    assert search_filer.search_check._safe_int('2020') == 2020
+
+
+@pytest.mark.unit
+def test_first_result_skips_malformed_entry(monkeypatch):
+    checker = search_filer.search_check()
+    valid = {'title': 'valid', 'pack': False}
+
+    def process(entry, _is_info):
+        if entry['title'] == 'broken':
+            raise ValueError('bad parser input')
+        return valid
+
+    monkeypatch.setattr(checker, '_process_entry', process)
+
+    assert checker.check_for_first_result(
+        [{'title': 'broken'}, {'title': 'valid'}], {}, prefer_pack=False
+    ) is valid
+
+
+@pytest.mark.unit
+def test_checker_skips_malformed_entry(monkeypatch):
+    checker = search_filer.search_check()
+    valid = {'title': 'valid', 'pack': False}
+
+    def process(entry, _is_info):
+        if entry['title'] == 'broken':
+            raise KeyError('series')
+        return valid
+
+    monkeypatch.setattr(checker, '_process_entry', process)
+
+    assert checker.checker(
+        [{'title': 'broken'}, {'title': 'valid'}], {}
+    ) == [valid]

@@ -34,6 +34,83 @@ from mylar import db, logger, helpers, search_filer
 from mylar.downloaders.jdownloader2 import JDownloader2
 
 
+_GETCOMICS_DASHES = str.maketrans({
+    '\u2010': '-',
+    '\u2011': '-',
+    '\u2012': '-',
+    '\u2013': '-',
+    '\u2014': '-',
+    '\u2212': '-',
+})
+
+
+def _normalize_getcomics_text(value):
+    """Normalize punctuation and spacing used by GetComics titles."""
+    if value is None:
+        return ''
+    value = str(value).translate(_GETCOMICS_DASHES)
+    value = value.replace('\xa0', ' ').replace('\u200b', '')
+    return re.sub(r'\s+', ' ', value).strip()
+
+
+def _parse_issue_pack_title(title):
+    """Parse the common GetComics issue-pack title formats safely."""
+    normalized = _normalize_getcomics_text(title)
+    year_matches = list(
+        re.finditer(r'(?<!\d)((?:19|20)\d{2})\s*-\s*((?:19|20)\d{2})(?!\d)', normalized)
+    )
+    if year_matches:
+        year = '%s-%s' % year_matches[-1].groups()
+    else:
+        single_years = re.findall(r'(?<![#\d])((?:19|20)\d{2})(?!\d)', normalized)
+        year = single_years[-1] if single_years else None
+
+    range_match = None
+    for match in re.finditer(
+        r'(?<!\d)(#?\s*0*\d{1,3})\s*-\s*(0*\d{1,3})\+?(?!\d)',
+        normalized,
+    ):
+        first = int(re.sub(r'[^0-9]', '', match.group(1)))
+        last = int(match.group(2))
+        if first <= last:
+            range_match = (match, first, last)
+            break
+
+    if range_match is None:
+        return None
+
+    match, first, last = range_match
+    series = normalized[:match.start()].rstrip(' ([{#-')
+    if not series:
+        return None
+
+    volume_match = re.search(
+        r'\bvol(?:ume)?\.?\s*(\d{1,3})\s*$', series, flags=re.IGNORECASE
+    )
+    volume = None
+    if volume_match:
+        volume = str(int(volume_match.group(1)))
+        series = series[:volume_match.start()].rstrip(' ([{#-')
+
+    booktype_match = re.search(
+        r'\b(TPB|HC|GN|omnibus|collection)\b', normalized, flags=re.IGNORECASE
+    )
+    gc_booktype = booktype_match.group(1).upper() if booktype_match else 'issue'
+    if gc_booktype in ('OMNIBUS', 'COLLECTION'):
+        gc_booktype = 'TPB'
+
+    return {
+        'normalized': normalized,
+        'series': series,
+        'year': year,
+        'issues': '#%s - %s' % (first, last),
+        'issue_range': list(range(first, last + 1)),
+        'volume': volume,
+        'annuals': bool(re.search(r'\bannuals?\b', normalized, re.IGNORECASE)),
+        'gc_booktype': gc_booktype,
+    }
+
+
 def _issue_range_from_release(*labels):
     """Return the first plausible issue range advertised by a download label."""
     for label in labels:
@@ -469,12 +546,19 @@ class GC(object):
         logger.info(f'There are {len(articles)} results on page {page_no} (of {total_pages}) [Status Code: {status_code}]')
 
         for f in articles:
-            id = f['id']
-            lk = f.find('a')
-            link = lk['href']
+            id = f.get('id')
+            lk = f.find('a', href=True)
             titlefind = f.find("h1", {"class": "post-title"})
+            dateline = f.find('time', datetime=True)
+            if not all([id, lk, titlefind, dateline]):
+                logger.warn(
+                    '[DDL-PARSER] Ignoring malformed GetComics search article '
+                    'with missing id, link, title, or date.'
+                )
+                continue
+            link = lk['href']
             title = titlefind.get_text(strip=True)
-            title = re.sub('\u2013', '-', title).strip()
+            title = _normalize_getcomics_text(title)
 
             pack_checker = self.check_for_pack(title, issue_in_pack=self.query['issue'])
             if pack_checker:
@@ -503,6 +587,7 @@ class GC(object):
             needle_style = "text-align: center;"
             option_find = f.find("p", {"style": needle_style})
             i = 0
+            size = '0M'
             if option_find is None:
                 # Some search results have the "option_find" HTML as escaped
                 # text instead of actual HTML: try to salvage a option_find in
@@ -514,13 +599,20 @@ class GC(object):
                     continue
             while i <= 2 and option_find is not None:
                 option_find = option_find.findNext(text=True)
-                if 'Year' in option_find:
-                    year = option_find.findNext(text=True)
-                    year = re.sub(r'\|', '', year).strip()
+                if option_find is None:
+                    break
+                if 'Year' in str(option_find):
+                    year_node = option_find.findNext(text=True)
+                    if year_node is None:
+                        break
+                    year = re.sub(r'\|', '', str(year_node)).strip()
                     if pack is True:
-                        title = re.sub(r'\(' + year + r'\)', '', title).strip()
+                        title = re.sub(r'\(' + re.escape(year) + r'\)', '', title).strip()
                 else:
                     size = option_find.findNext(text=True)
+                    if size is None:
+                        break
+                    size = str(size)
                     if all(
                         [
                             re.sub(':', '', size).strip() != 'Size',
@@ -549,7 +641,6 @@ class GC(object):
                     else:
                         size = '0M'
                 i += 1
-            dateline = f.find('time')
             datefull = dateline['datetime']
             datestamp = time.mktime(time.strptime(datefull, "%Y-%m-%d"))
             resultlist.append(
@@ -1468,6 +1559,23 @@ class GC(object):
 
         og_title = title
 
+        parsed_pack = _parse_issue_pack_title(title)
+        if parsed_pack is not None:
+            display_title = parsed_pack['series']
+            if parsed_pack['year'] is not None:
+                display_title += ' (%s)' % parsed_pack['year']
+            return {
+                'title': display_title,
+                'filename': og_title,
+                'series': parsed_pack['series'],
+                'year': parsed_pack['year'],
+                'pack': True,
+                'volume': parsed_pack['volume'],
+                'annuals': parsed_pack['annuals'],
+                'gc_booktype': parsed_pack['gc_booktype'],
+                'issues': parsed_pack['issues'],
+            }
+
         volume_label = None
         annuals = False
         issues = None
@@ -1484,6 +1592,7 @@ class GC(object):
         title_length = len(title)
 
         # find the year
+        year = None
         year_check = re.search(r'(\d{4}-\d{4})', title, flags=re.I)
         if not year_check:
             year_check = re.findall(r'(\d{4})', title, flags=re.I)
@@ -1646,7 +1755,7 @@ class GC(object):
                     #logger.fdebug('changed_title: %s' % series)
             #logger.fdebug('title: %s' % title)
             issues = r'%s' % issues
-            title = re.sub(issues, '', title).strip()
+            title = re.sub(re.escape(issues), '', title).strip()
             # kill any brackets in the issue line here.
             #logger.fdebug('issues-before: %s' % issues)
             issues = re.sub(r'[\(\)\[\]]', '', issues).strip()
