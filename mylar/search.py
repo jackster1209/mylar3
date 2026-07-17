@@ -70,6 +70,7 @@ def _enrich_getcomics_rss_packs(entries):
             display_title += ' (%s)' % pack['year']
         item.update(
             {
+                'id': str(entry.get('id') or entry.get('link')),
                 'title': display_title,
                 'filename': entry['title'],
                 'pack': True,

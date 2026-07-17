@@ -23,6 +23,7 @@ def test_enrich_getcomics_rss_packs_adds_matcher_metadata_without_duplicates():
 
     assert len(result) == 2
     assert result[0]['title'] == 'X-Factor (2020-2021)'
+    assert result[0]['id'] == '123'
     assert result[0]['filename'] == entries[0]['title']
     assert result[0]['series'] == 'X-Factor'
     assert result[0]['issues'] == '#1 - 10'
@@ -42,5 +43,6 @@ def test_enrich_getcomics_rss_packs_preserves_volume_and_collection_type():
     )[0]
 
     assert result['series'] == 'Example'
+    assert result['id'] == '200'
     assert result['volume'] == '2'
     assert result['gc_booktype'] == 'TPB'
