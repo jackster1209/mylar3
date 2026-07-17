@@ -68,6 +68,26 @@ def test_selected_download_narrows_advertised_pack_range(monkeypatch):
 
 
 @pytest.mark.unit
+def test_selected_download_keeps_decimal_issues_inside_range():
+    comicinfo, packinfo = pack_state(last_issue=20)
+    packinfo['pack_issuelist']['issues'].extend(
+        [
+            {'issueid': 'decimal-1.3', 'int_iss': 1300, 'issuenumber': '1.3'},
+            {'issueid': 'decimal-18.1', 'int_iss': 18100, 'issuenumber': '18.1'},
+        ]
+    )
+
+    assert getcomics._reconcile_pack_download(
+        {'issues': '#1 - 20', 'series': 'Example #1 - 20'},
+        comicinfo,
+        packinfo,
+    )
+    assert {'decimal-1.3', 'decimal-18.1'}.issubset(
+        {issue['issueid'] for issue in packinfo['pack_issuelist']['issues']}
+    )
+
+
+@pytest.mark.unit
 def test_selected_download_rejects_range_outside_candidate():
     comicinfo, packinfo = pack_state(last_issue=36)
 

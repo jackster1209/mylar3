@@ -179,12 +179,11 @@ def _reconcile_pack_download(download, comicinfo, packinfo):
         )
         return False
 
-    actual_issue_ints = {issue * 1000 for issue in actual_range}
     candidate_issues = pack_issuelist.get('issues', [])
     filtered_issues = [
         issue
         for issue in candidate_issues
-        if issue.get('int_iss') in actual_issue_ints
+        if _issue_base_number(issue.get('int_iss')) in actual_range
     ]
     selected_issueids = {issue.get('issueid') for issue in filtered_issues}
     candidate_nzbid = comicinfo[0].get('nzbid') if comicinfo else None
@@ -217,6 +216,16 @@ def _pack_series_key(label):
     if parsed is not None:
         label = parsed['series']
     return re.sub(r'[^a-z0-9]+', '', _normalize_getcomics_text(label).lower())
+
+
+def _issue_base_number(value):
+    """Return the whole-number issue used by a pack's advertised range."""
+    if value is None:
+        return None
+    try:
+        return int(value) // 1000
+    except (TypeError, ValueError):
+        return None
 
 
 def _select_pack_download(downloads, issue_number, series_name=None):
