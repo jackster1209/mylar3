@@ -142,6 +142,44 @@ def test_per_series_getcomics_pack_is_accepted_when_enabled(monkeypatch):
 
 
 @pytest.mark.unit
+def test_cached_getcomics_pack_uses_numeric_rss_id(monkeypatch):
+    monkeypatch.setattr(
+        search_filer.helpers,
+        'issue_find_ids',
+        lambda *args: {
+            'valid': True,
+            'issue_range': list(range(38)),
+            'issues': [
+                {
+                    'issueid': '474567',
+                    'int_iss': 37000,
+                    'issuenumber': '37',
+                    'issue_date': '2015-01-01',
+                    'release_date': '2014-12-31',
+                }
+            ],
+        },
+    )
+    entry = pack_entry(
+        'Justice League Dark',
+        'Justice League Dark #0 - 37 + Annual (2012-2015)',
+        '2012-2015',
+        '#0 - 37',
+        '157619',
+    )
+    entry['link'] = '157619'
+    entry['length'] = str(64 * 1024 * 1024 * 1024)
+    info = search_info(allow_packs=True)
+    info['RSS'] = 'yes'
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
+    assert result['nzbid'] == '157619'
+    assert result['link'] == 'https://getcomics.info/?p=157619'
+
+
+@pytest.mark.unit
 def test_explicit_wrong_volume_pack_is_rejected_when_enabled():
     entry = pack_entry(
         'Justice League Vol. 1',

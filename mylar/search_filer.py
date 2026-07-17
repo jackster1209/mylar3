@@ -988,8 +988,11 @@ class search_check(object):
             # pack support.
             nowrite = False
             if 'DDL' in nzbprov:
-                if 'getcomics' in entry['link']:
-                    nzbid = entry['id']
+                nzbid = str(entry.get('id') or entry.get('link'))
+                if 'GetComics' in nzbprov and not str(entry['link']).startswith(
+                    ('http://', 'https://')
+                ):
+                    entry['link'] = 'https://getcomics.info/?p=%s' % nzbid
             else:
                 nzbid = search.generate_id(provider_stat, entry['link'], ComicName)
             if all([manual is not True, alt_match is False]):
