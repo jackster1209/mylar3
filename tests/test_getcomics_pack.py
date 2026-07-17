@@ -403,3 +403,34 @@ def test_legacy_pack_heading_selects_following_download_button():
     assert selected['issues'] == '#1 - 16'
     assert selected['size'] == '1.4 GB'
     assert selected['links'].endswith('/marvel')
+
+
+@pytest.mark.unit
+def test_collection_contents_select_the_containing_archive():
+    soup = BeautifulSoup(
+        '''
+        <p><strong>Miracleman (Collection)</strong><br>
+           <strong>Year:</strong> 1984-1993 | <strong>Size:</strong> 895 MB</p>
+        <p><a title="Download Now" href="https://getcomics.org/dls/collection">Download Now</a>
+           <a title="Mirror Download" href="https://getcomics.org/dls/mirror">Mirror Download</a>
+           <a title="Mega Link" href="https://example.test/mega">Mega Link</a></p>
+        <ul>
+          <li>Miracleman Vol. 1 #1 - 25 (1985-1993)(Eclipse)</li>
+          <li>Miracleman - Apocrypha #1 - 3 (1991-1992)</li>
+          <li>Miracleman Family #1 - 2 (1988)</li>
+        </ul>
+        <hr>
+        <p><strong>Miracleman Vol. 1 #1 - 16 (Marvel) (2014-2015)</strong></p>
+        ''',
+        'html.parser',
+    )
+
+    selected = getcomics._select_split_legacy_pack_download(
+        soup,
+        '1',
+        'Miracleman: Apocrypha',
+    )
+
+    assert selected['issues'] == '#1 - 3'
+    assert selected['size'] == '895 MB'
+    assert selected['links'].endswith('/collection')

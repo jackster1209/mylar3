@@ -317,6 +317,11 @@ def _parse_legacy_issue_pack_links(soup):
         if key not in seen:
             seen.add(key)
             links.append(link)
+    for link in _parse_legacy_collection_contents(soup):
+        key = (link['series'], link['links'])
+        if key not in seen:
+            seen.add(key)
+            links.append(link)
     return links
 
 
@@ -365,6 +370,79 @@ def _parse_legacy_section_pack_links(soup):
                 'pack': True,
             }
         )
+    return links
+
+
+def _parse_legacy_collection_contents(soup):
+    """Map an archive's advertised contents to its preceding download button."""
+    links = []
+    for issue_list in soup.find_all('ul'):
+        contents = []
+        for item in issue_list.find_all('li', recursive=False):
+            label = item.get_text(' ', strip=True)
+            parsed = _parse_issue_pack_title(label)
+            if parsed is not None:
+                contents.append((label, parsed))
+        if not contents:
+            continue
+
+        download_link = None
+        for node in issue_list.find_all_previous(['a', 'hr']):
+            if node.name == 'hr':
+                break
+            marker = '%s %s' % (
+                node.get('title', ''),
+                node.get_text(' ', strip=True),
+            )
+            if any(
+                candidate in marker.lower()
+                for candidate in ('download now', 'main server', 'link 1')
+            ):
+                download_link = node
+                break
+        if download_link is None:
+            continue
+
+        size_match = None
+        collection_series = None
+        for node in download_link.find_all_previous(['p', 'hr']):
+            if node.name == 'hr':
+                break
+            if node in download_link.parents:
+                continue
+            size_match = re.search(
+                r'([\d.]+\s*(?:MB|GB))',
+                node.get_text(' ', strip=True),
+                re.IGNORECASE,
+            )
+            if size_match is not None:
+                heading = node.find('strong')
+                if heading is not None:
+                    collection_series = re.sub(
+                        r'\s*\(collection\).*$',
+                        '',
+                        heading.get_text(' ', strip=True),
+                        flags=re.IGNORECASE,
+                    )
+                break
+        for label, parsed in contents:
+            # The page's primary series also has its own bounded download section;
+            # retaining the collection copy would make that safer choice ambiguous.
+            if collection_series and _pack_series_key(
+                label
+            ) == _pack_series_key(collection_series):
+                continue
+            links.append(
+                {
+                    'series': label,
+                    'site': 'download now',
+                    'year': parsed['year'],
+                    'issues': parsed['issues'],
+                    'size': size_match.group(1) if size_match else None,
+                    'links': download_link['href'],
+                    'pack': True,
+                }
+            )
     return links
 
 
