@@ -55,6 +55,35 @@ from wsgiref.handlers import format_date_time
 import traceback
 
 
+def _enrich_getcomics_rss_packs(entries):
+    """Add the pack metadata expected by the normal GetComics matcher."""
+    enriched = []
+    for entry in entries:
+        pack = getcomics._parse_issue_pack_title(entry.get('title'))
+        if pack is None:
+            enriched.append(entry)
+            continue
+
+        item = dict(entry)
+        display_title = pack['series']
+        if pack['year'] is not None:
+            display_title += ' (%s)' % pack['year']
+        item.update(
+            {
+                'title': display_title,
+                'filename': entry['title'],
+                'pack': True,
+                'series': pack['series'],
+                'volume': pack['volume'],
+                'gc_booktype': pack['gc_booktype'],
+                'issues': pack['issues'],
+                'year': pack['year'],
+            }
+        )
+        enriched.append(item)
+    return enriched
+
+
 def search_init(
     ComicName,
     IssueNumber,
@@ -991,25 +1020,7 @@ def NZB_SEARCH(
                     ComicName, mod_isssearch, ComicID, nzbprov, oneoff
                 )
                 if all([bb != "no results", bb is not None]):
-                    newddl = []
-                    for bdb in bb['entries']:
-                        ddl_checkpack = rsscheck.ddlrss_pack_detect(bdb['title'], bdb['link'])
-                        #logger.fdebug('ddl_checkback: %s' % (ddl_checkpack,))
-                        if ddl_checkpack is not None:
-                            for dd in bb['entries']:
-                                if dd['link'] == ddl_checkpack['link']:
-                                    newddl.append({'title': dd['title'],
-                                                   'link': dd['link'],
-                                                   'pubdate': dd['pubdate'],
-                                                   'site': dd['site'],
-                                                   'length': dd['length'],
-                                                   'issues': ddl_checkpack['issues'],
-                                                   'pack': ddl_checkpack['pack']})
-                                else:
-                                    newddl.append(dd)
-                    if len(newddl) > 0:
-                        bb['entries'] = newddl
-                        #logger.fdebug('final ddlcheckback: %s' % (bb,))
+                    bb['entries'] = _enrich_getcomics_rss_packs(bb['entries'])
             else:
                 logger.fdebug(
                     'Sending request to RSS for %s : %s (%s)'
