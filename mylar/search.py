@@ -2362,6 +2362,8 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                 if not manual:
                     if smode == 'story_arc':
                         issnumb = result['IssueNumber']
+                    elif smode == 'want':
+                        issnumb = _issue_search_number(result)
                     else:
                         issnumb = result['Issue_Number']
                     checkit = searchforissue_checker(
@@ -2439,7 +2441,10 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                         Comicname_filesafe = comic['ComicName_Filesafe']
                         AlternateSearch = comic['AlternateSearch']
                     SeriesYear = comic['ComicYear']
-                    IssueNumber = result['Issue_Number']
+                    if smode == 'want':
+                        IssueNumber = _issue_search_number(result)
+                    else:
+                        IssueNumber = result['Issue_Number']
                     Publisher = comic['ComicPublisher']
                     UseFuzzy = comic['UseFuzzy']
                     ComicVersion = comic['ComicVersion']
