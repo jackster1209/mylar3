@@ -66,6 +66,18 @@ def _issue_search_number(issue, default_key='Issue_Number'):
     return issue[default_key]
 
 
+def _search_as_unnumbered_one_shot(booktype, comicname, issue_number):
+    """Only discard #1, not an explicit alternate number, for one-shots."""
+    if booktype != 'One-Shot' and 'annual' not in comicname.lower():
+        return False
+    if issue_number is None:
+        return True
+    return (
+        helpers.issue_number_parser(issue_number).asInt
+        == helpers.issue_number_to_int(1, None)
+    )
+
+
 def _enrich_getcomics_rss_packs(entries):
     """Add the pack metadata expected by the normal GetComics matcher."""
     enriched = []
@@ -250,12 +262,10 @@ def search_init(
             cmloopit = 1
         else:
             cmloopit = None
-            if any([booktype == 'One-Shot', 'annual' in ComicName.lower()]):
+            if _search_as_unnumbered_one_shot(
+                booktype, ComicName, IssueNumber
+            ):
                 cmloopit = 4
-                if 'annual' in ComicName.lower():
-                    if IssueNumber is not None:
-                        if helpers.issue_number_parser(IssueNumber).asInt != helpers.issue_number_to_int(1, None):
-                            cmloopit = None
             if cmloopit is None:
                 if len(c_number) == 1:
                     cmloopit = 3

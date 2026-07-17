@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 import mylar
+from mylar import search
 from mylar import search_filer
 
 
@@ -343,3 +344,12 @@ def test_checker_skips_malformed_entry(monkeypatch):
     assert checker.checker(
         [{'title': 'broken'}, {'title': 'valid'}], {}
     ) == [valid]
+
+
+@pytest.mark.unit
+def test_one_shot_keeps_explicit_alternate_issue_number():
+    assert not search._search_as_unnumbered_one_shot(
+        'One-Shot', 'JSA', '101'
+    )
+    assert search._search_as_unnumbered_one_shot('One-Shot', 'JSA', '1')
+    assert not search._search_as_unnumbered_one_shot('Print', 'JSA', '1')
