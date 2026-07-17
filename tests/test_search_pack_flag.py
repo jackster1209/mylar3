@@ -1,0 +1,54 @@
+import pytest
+
+import mylar
+from mylar import search
+
+
+def _scenario(allow_packs=True):
+    return {
+        'ComicName': 'Justice League Dark',
+        'tmp_IssueNumber': '37',
+        'ComicYear': '2014',
+        'SeriesYear': '2011',
+        'Publisher': 'DC Comics',
+        'IssueDate': '2014-12-01',
+        'StoreDate': '2014-12-24',
+        'current_prov': {'DDL(GetComics)': {'type': 'DDL'}},
+        'send_prov_count': 1,
+        'IssDateFix': '12',
+        'IssueID': '474567',
+        'UseFuzzy': '0',
+        'newznab_host': None,
+        'ComicVersion': None,
+        'SARC': None,
+        'IssueArcID': None,
+        'RSS': 'no',
+        'ComicID': '42996',
+        'issuetitle': None,
+        'unaltered_ComicName': 'Justice League Dark',
+        'oneoff': False,
+        'cmloopit': 2,
+        'manual': False,
+        'torznab_host': None,
+        'digitaldate': '0000-00-00',
+        'booktype': 'Print',
+        'chktpb': 0,
+        'ignore_booktype': False,
+        'allow_packs': allow_packs,
+        'smode': None,
+    }
+
+
+@pytest.mark.unit
+def test_search_matrix_forwards_per_series_pack_flag(monkeypatch):
+    captured = {}
+
+    def fake_nzb_search(*args, **kwargs):
+        captured.update(kwargs)
+        return {'status': False}
+
+    monkeypatch.setattr(search, 'NZB_SEARCH', fake_nzb_search)
+
+    search.search_the_matrix(_scenario(allow_packs=True))
+
+    assert captured['allow_packs'] is True

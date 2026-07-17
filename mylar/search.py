@@ -405,6 +405,7 @@ def search_init(
                            'booktype': booktype,
                            'chktpb': chktpb,
                            'ignore_booktype': ignore_booktype,
+                           'allow_packs': allow_packs,
                            'smode': smode,
                            'findit': findit
                          }
@@ -4203,6 +4204,7 @@ def search_the_matrix(scarios):
                 booktype=scarios['booktype'],
                 chktpb=scarios['chktpb'],
                 ignore_booktype=scarios['ignore_booktype'],
+                allow_packs=scarios['allow_packs'],
                 smode=scarios['smode'],
     )
 
