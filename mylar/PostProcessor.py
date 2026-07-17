@@ -30,6 +30,38 @@ import mylar
 
 from mylar import logger, db, helpers, updater, notifiers, filechecker, weeklypull, getimage
 
+
+def _manual_issue_lookup(myDB, issueid):
+    """Resolve an embedded issue ID against regular issues, then annuals."""
+    try:
+        issue = myDB.selectone(
+            'SELECT i.ComicID, i.IssueID, i.Issue_Number, c.ComicName, '
+            'c.ComicYear, c.AgeRating FROM comics as c JOIN issues as i '
+            'ON c.ComicID = i.ComicID WHERE i.IssueID=?',
+            [issueid],
+        ).fetchone()
+    except Exception as e:
+        logger.error(f"Database error when querying comics/issues: {e}")
+        issue = None
+
+    if issue is not None:
+        return issue, 'no'
+
+    try:
+        annual = myDB.selectone(
+            'SELECT i.ComicID, i.IssueID, i.Issue_Number, c.ComicName, '
+            'c.ComicYear, c.AgeRating, i.ReleaseComicName FROM comics as c '
+            'JOIN annuals as i ON c.ComicID = i.ComicID '
+            'WHERE i.IssueID=? AND NOT i.Deleted',
+            [issueid],
+        ).fetchone()
+    except Exception as e:
+        logger.error(f"Database error when querying comics/annuals: {e}")
+        annual = None
+
+    return annual, 'yes' if annual is not None else 'no'
+
+
 class PostProcessor(object):
     """
     A class which will process a media file according to the post processing settings in the config.
@@ -583,23 +615,7 @@ class PostProcessor(object):
                                               "Volume":          ssi['Volume'],
                                               "ComicName":       ssi['ComicName']}
 
-                            try:
-                                csi = myDB.selectone(
-                                    'SELECT i.ComicID, i.IssueID, i.Issue_Number, c.ComicName, c.ComicYear, c.AgeRating FROM comics as c JOIN issues as i ON c.ComicID = i.ComicID WHERE i.IssueID=?',
-                                    [fl['issueid']]).fetchone()
-                            except Exception as e:
-                                logger.error(f"Database error when querying comics/issues: {e}")
-                                csi = None
-                            if csi is None:
-                                try:
-                                    csi = myDB.selectone(
-                                        'SELECT i.ComicID, i.IssueID, i.Issue_Number, c.ComicName, c.ComicYear, c.AgeRating FROM comics as c JOIN issues as i ON c.ComicID = i.ComicID WHERE i.IssueID=?',
-                                        [fl['issueid']]).fetchone()
-                                except Exception as e:
-                                    logger.error(f"Database error when querying comics/issues: {e}")
-                                    csi = None
-                                if csi is not None:
-                                    annchk = 'yes'
+                            csi, annchk = _manual_issue_lookup(myDB, fl['issueid'])
 
                             osi = None
                             if all([csi is None, ssi is None]):
