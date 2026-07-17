@@ -322,14 +322,17 @@ def _parse_legacy_issue_pack_links(soup):
                 'pack': True,
             }
         )
-    seen = {(link['series'], link['links']) for link in links}
+    # The section parser can rediscover the same list item with its full
+    # ``Link 1 | Link 2`` text appended to the label.  Compare normalized
+    # series identities so one archive does not become two ambiguous matches.
+    seen = {(_pack_series_key(link['series']), link['links']) for link in links}
     for link in _parse_legacy_section_pack_links(soup):
-        key = (link['series'], link['links'])
+        key = (_pack_series_key(link['series']), link['links'])
         if key not in seen:
             seen.add(key)
             links.append(link)
     for link in _parse_legacy_collection_contents(soup):
-        key = (link['series'], link['links'])
+        key = (_pack_series_key(link['series']), link['links'])
         if key not in seen:
             seen.add(key)
             links.append(link)
