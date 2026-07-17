@@ -124,7 +124,11 @@ def test_direct_download_ranges_are_bounded_and_contiguous():
 def test_collection_queue_ids_are_scoped_to_watched_series():
     assert getcomics._ddl_queue_id('7609', '70918', True) == '7609-70918'
     assert getcomics._ddl_queue_id('7609', '4613', True) == '7609-4613'
-    assert getcomics._ddl_queue_id('7609', '70918', False) == '7609'
+    assert getcomics._ddl_queue_id('7609', '70918', False) == '7609-70918'
+    assert getcomics._ddl_queue_id('198527', 'fcbd-avengers', False) != (
+        getcomics._ddl_queue_id('198527', 'fcbd-spiderman', False)
+    )
+    assert getcomics._ddl_queue_id('page', 'comic', False, 2) == 'page-comic-2'
 
 
 @pytest.mark.parametrize(

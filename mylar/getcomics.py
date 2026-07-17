@@ -469,12 +469,13 @@ def _prefer_pack_search(is_info):
 
 
 def _ddl_queue_id(release_id, comicid, is_pack, position=None):
-    """Keep different watched series from colliding on one collection page."""
-    if is_pack and comicid:
-        return '%s-%s' % (release_id, comicid)
+    """Keep watched issues from colliding when one page serves many books."""
+    queue_id = str(release_id)
+    if comicid:
+        queue_id = '%s-%s' % (queue_id, comicid)
     if position is not None:
-        return '%s-%s' % (release_id, position)
-    return release_id
+        queue_id = '%s-%s' % (queue_id, position)
+    return queue_id
 
 
 class GC(object):
