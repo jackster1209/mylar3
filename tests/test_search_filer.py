@@ -82,6 +82,7 @@ def search_environment(monkeypatch):
             USE_MINSIZE=False,
             USE_MAXSIZE=False,
             IGNORE_COVERS=True,
+            ZERO_LEVEL_N=None,
         ),
     )
     monkeypatch.setattr(search_filer.filechecker, 'FileChecker', DummyFileChecker)
@@ -234,6 +235,39 @@ def test_correct_multiyear_pack_is_accepted_when_enabled(monkeypatch):
 def test_safe_int_rejects_unicode_dash():
     assert search_filer.search_check._safe_int('–') is None
     assert search_filer.search_check._safe_int('2020') == 2020
+
+
+@pytest.mark.unit
+def test_exact_getcomics_issue_can_ignore_stale_postdate(monkeypatch):
+    class ExactIssueFileChecker:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def listFiles(self):
+            return {
+                'parse_status': 'success',
+                'issue_number': '9',
+                'issue_year': '2021',
+            }
+
+    monkeypatch.setattr(
+        search_filer.filechecker, 'FileChecker', ExactIssueFileChecker
+    )
+    entry = {
+        'title': 'X-Factor #9 (2021)',
+        'site': 'DDL(GetComics)',
+        'pack': False,
+    }
+
+    assert search_filer.search_check._ddl_exact_issue_can_ignore_postdate(
+        entry, '9', '2021-09-01', '0000-00-00'
+    )
+    assert not search_filer.search_check._ddl_exact_issue_can_ignore_postdate(
+        entry, '8', '2021-09-01', '0000-00-00'
+    )
+    assert not search_filer.search_check._ddl_exact_issue_can_ignore_postdate(
+        entry, '9', '2020-09-01', '0000-00-00'
+    )
 
 
 @pytest.mark.unit

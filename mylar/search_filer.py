@@ -90,6 +90,47 @@ class search_check(object):
         except (TypeError, ValueError):
             return None
 
+    @staticmethod
+    def _ddl_exact_issue_can_ignore_postdate(entry, issue_number, *issue_dates):
+        """Allow a precise GetComics match to survive stale issue-date metadata.
+
+        GetComics' post date can legitimately predate ComicVine's issue date when
+        the latter is wrong.  We only relax that check when the provider title
+        parses to the exact requested issue and its year agrees with at least one
+        watched issue date.  The normal series, volume, and book-type checks still
+        run afterwards.
+        """
+        if (
+            entry.get('site') != 'DDL(GetComics)'
+            or entry.get('pack') is True
+            or issue_number is None
+        ):
+            return False
+
+        try:
+            parsed = filechecker.FileChecker(file=entry.get('title')).listFiles()
+            if parsed.get('parse_status') != 'success':
+                return False
+            found_issue = helpers.issue_number_parser(
+                parsed.get('issue_number')
+            ).asInt
+            wanted_issue = helpers.issue_number_parser(issue_number).asInt
+        except (AttributeError, TypeError, ValueError):
+            return False
+
+        if found_issue != wanted_issue:
+            return False
+
+        watched_years = {
+            str(value)[:4]
+            for value in issue_dates
+            if value and re.match(r'^(?:19|20)\d{2}', str(value))
+        }
+        return bool(
+            parsed.get('issue_year')
+            and str(parsed['issue_year']) in watched_years
+        )
+
     def _process_entry(self, entry, is_info):
         if is_info:
             ComicName = is_info['ComicName']
@@ -439,7 +480,9 @@ class search_check(object):
                         '%s is after DIGITAL store date of %s'
                         % (pubdate, digitaldate)
                     )
-                elif dateconv2.date() < issconv2.date():
+                elif dateconv2.date() < issconv2.date() and not self._ddl_exact_issue_can_ignore_postdate(
+                    entry, IssueNumber, IssueDate, StoreDate, digitaldate
+                ):
                     logger.fdebug(
                         '[CONV] pubdate: %s  < storedate: %s'
                         % (dateconv2.date(), issconv2.date())
@@ -468,7 +511,9 @@ class search_check(object):
                         '%s is after DIGITAL store date of %s'
                         % (pubdate, digitaldate)
                     )
-                elif postdate_int < issuedate_int:
+                elif postdate_int < issuedate_int and not self._ddl_exact_issue_can_ignore_postdate(
+                    entry, IssueNumber, IssueDate, StoreDate, digitaldate
+                ):
                     logger.fdebug(
                         '[INT]pubdate: %s  < storedate: %s'
                         % (postdate_int, issuedate_int)
