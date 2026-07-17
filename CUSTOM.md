@@ -15,6 +15,10 @@ branch.
 - The final GetComics download label must prove its issue range. A narrower
   archive is reconciled before statuses change; ambiguous or out-of-range packs
   are rejected.
+- Pages containing several bounded archives select only the unique subrange
+  containing the requested whole-number issue. This covers the live Justice
+  League and Black Hammer gaps while decimal issues and overlapping ranges
+  remain fail-closed.
 - GetComics titles normalize Unicode dashes and safely parse issue ranges such
   as `#0–37 + Annual`, `000-040+`, and `Vol. 1 #1–16`. Malformed results are
   skipped individually instead of aborting the entire search.
@@ -39,6 +43,12 @@ docker build -f Dockerfile.local -t mylar3-custom:local .
 ```
 
 ## Verification
+
+GetComics regression cases are prioritized from issues currently marked Wanted
+or Missing in the deployed Mylar database. Keep representative coverage for
+high-impact series plus volume collisions, punctuation, decimal issues, issue
+zero, named issues, and TPB/HC/GN book types; do not copy the database into the
+repository.
 
 Run the focused regression suite with:
 

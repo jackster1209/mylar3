@@ -159,3 +159,68 @@ def test_check_for_pack_does_not_crash_on_plus_suffix():
     assert result['pack'] is True
     assert result['series'] == 'Justice League Dark'
     assert result['issues'] == '#0 - 40'
+
+
+@pytest.mark.parametrize(
+    'downloads,issue_number,expected_series',
+    [
+        (
+            [
+                {'issues': None, 'series': 'Justice League 000 - 036 Free Download'},
+                {'issues': '#37 - 50', 'series': 'Justice League #37 - 50'},
+            ],
+            '0',
+            'Justice League 000 - 036 Free Download',
+        ),
+        (
+            [
+                {'issues': None, 'series': 'Justice League 000 - 036 Free Download'},
+                {'issues': '#37 - 50', 'series': 'Justice League #37 - 50'},
+            ],
+            '37',
+            'Justice League #37 - 50',
+        ),
+        (
+            [
+                {'issues': '#1 - 8', 'series': 'Black Hammer #1 - 8'},
+                {'issues': '#9 - 13', 'series': 'Black Hammer #9 - 13'},
+            ],
+            '3',
+            'Black Hammer #1 - 8',
+        ),
+        (
+            [
+                {'issues': '#1 - 8', 'series': 'Black Hammer #1 - 8'},
+                {'issues': '#9 - 13', 'series': 'Black Hammer #9 - 13'},
+            ],
+            '9',
+            'Black Hammer #9 - 13',
+        ),
+    ],
+)
+def test_collection_missing_issue_selects_unique_pack_subrange(
+    downloads, issue_number, expected_series
+):
+    selected = getcomics._select_pack_download(downloads, issue_number)
+
+    assert selected['series'] == expected_series
+
+
+@pytest.mark.unit
+def test_collection_decimal_issue_does_not_select_integer_pack():
+    downloads = [
+        {'issues': '#0 - 36', 'series': 'Justice League #0 - 36'},
+        {'issues': '#37 - 50', 'series': 'Justice League #37 - 50'},
+    ]
+
+    assert getcomics._select_pack_download(downloads, '23.1') is None
+
+
+@pytest.mark.unit
+def test_collection_ambiguous_pack_subrange_is_rejected():
+    downloads = [
+        {'issues': '#0 - 36', 'series': 'Justice League #0 - 36'},
+        {'issues': '#20 - 40', 'series': 'Justice League #20 - 40'},
+    ]
+
+    assert getcomics._select_pack_download(downloads, '23') is None

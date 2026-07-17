@@ -177,6 +177,24 @@ def _reconcile_pack_download(download, comicinfo, packinfo):
     return True
 
 
+def _select_pack_download(downloads, issue_number):
+    """Select one bounded download containing the requested whole-number issue."""
+    try:
+        target_issue = int(str(issue_number))
+    except (TypeError, ValueError):
+        return None
+
+    matches = []
+    for download in downloads:
+        issue_range = _issue_range_from_release(
+            download.get('issues'), download.get('series')
+        )
+        if issue_range is not None and target_issue in issue_range:
+            matches.append(download)
+
+    return matches[0] if len(matches) == 1 else None
+
+
 class GC(object):
 
     def cookie_receipt(self, main_url=None):
@@ -1214,10 +1232,21 @@ class GC(object):
                 )
 
         if pack is True:
+            if len(links) > 1:
+                selected_link = _select_pack_download(
+                    links, comicinfo[0].get('IssueNumber')
+                )
+                if selected_link is not None:
+                    logger.info(
+                        '[DDL-PACK-SAFETY] Selected the only download subrange '
+                        'containing issue %s.' % comicinfo[0].get('IssueNumber')
+                    )
+                    links = [selected_link]
             if len(links) != 1:
                 logger.warn(
                     '[DDL-PACK-SAFETY] The selected pack resolves to %s separate '
-                    'downloads, so its exact issue coverage cannot be confirmed. '
+                    'downloads and no unique subrange contains the requested issue, '
+                    'so its exact issue coverage cannot be confirmed. '
                     'Refusing to queue the pack.' % len(links)
                 )
                 return {'success': False, 'links_exhausted': link_type_failure}
