@@ -478,6 +478,18 @@ def _ddl_queue_id(release_id, comicid, is_pack, position=None):
     return queue_id
 
 
+def _search_page_limit(queryline, query, is_info):
+    """Bound only the broad title-only fallback for numbered issues."""
+    if (
+        is_info is not None
+        and is_info.get('chktpb') == 0
+        and queryline.strip().casefold()
+        == str(query.get('comicname', '')).strip().casefold()
+    ):
+        return 5
+    return None
+
+
 class GC(object):
 
     def cookie_receipt(self, main_url=None):
@@ -679,7 +691,10 @@ class GC(object):
 
                 logger.fdebug('[DDL-QUERY] Query set to: %s' % queryline)
 
-                result_generator = self.perform_search_queries(queryline)
+                result_generator = self.perform_search_queries(
+                    queryline,
+                    max_pages=_search_page_limit(queryline, self.query, is_info),
+                )
                 sfs = search_filer.search_check()
                 match = sfs.check_for_first_result(
                     result_generator, is_info, prefer_pack=prefer_pack
@@ -779,9 +794,10 @@ class GC(object):
                 if chunk:  # filter out keep-alive new chunks
                     f.write(chunk)
 
-    def perform_search_queries(self, queryline):
+    def perform_search_queries(self, queryline, max_pages=None):
         next_url = self.url
         seen_urls = set()
+        pages_fetched = 0
         while next_url is not None:
             pause_the_search = mylar.CONFIG.DDL_QUERY_DELAY
             diff = mylar.search.check_time(self.provider_stat['lastrun']) # only limit the search queries - the other calls should be direct and not as intensive
@@ -810,6 +826,7 @@ class GC(object):
             mylar.search.last_run_check(write={'DDL(GetComics)': {'id': 200, 'active': True, 'lastrun': write_time, 'type': 'DDL', 'hits': self.provider_stat['hits']+1}})
             self.provider_stat['lastrun'] = write_time
             page_results, next_url = self.parse_search_result(page_html, gc_page.status_code)
+            pages_fetched += 1
 
             #logger.fdebug('page_results: %s' % page_results)
             possible_choices = []
@@ -823,6 +840,14 @@ class GC(object):
                 #    possible_choices.append(result)
                 #else:
                 yield result
+
+            if max_pages is not None and pages_fetched >= max_pages:
+                if next_url is not None:
+                    logger.info(
+                        '[DDL-QUERY] Stopping broad title-only fallback after '
+                        '%s pages.' % max_pages
+                    )
+                break
 
             #if not mylar.CONFIG.PACK_PRIORITY and possible_choices:
             #    logger.info('[pack-last choices] possible choices to check before page-loading next page..: %s' % possible_choices)

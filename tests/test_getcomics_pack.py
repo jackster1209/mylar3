@@ -131,6 +131,20 @@ def test_collection_queue_ids_are_scoped_to_watched_series():
     assert getcomics._ddl_queue_id('page', 'comic', False, 2) == 'page-comic-2'
 
 
+def test_only_numbered_title_only_fallback_has_page_limit():
+    query = {'comicname': 'Nightwing', 'issue': '1', 'year': '2024'}
+
+    assert getcomics._search_page_limit(
+        'Nightwing', query, {'chktpb': 0}
+    ) == 5
+    assert getcomics._search_page_limit(
+        'Nightwing #1', query, {'chktpb': 0}
+    ) is None
+    assert getcomics._search_page_limit(
+        'Nightwing', query, {'chktpb': 1}
+    ) is None
+
+
 @pytest.mark.parametrize(
     'title,series,issues,year,volume,annuals',
     [

@@ -26,6 +26,8 @@ branch.
   post-processing, while Mylar keeps its canonical issue number in the library.
 - Successfully processed DDL packs remove their scoped extraction directory
   after every member is accounted for, including duplicate library files.
+- Numbered-issue searches cap only the final title-only fallback at five pages;
+  issue/year and collected-edition queries keep their full search coverage.
 - The custom image is published only after the complete regression suite passes.
 
 ## Image
