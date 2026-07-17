@@ -311,6 +311,60 @@ def _parse_legacy_issue_pack_links(soup):
                 'pack': True,
             }
         )
+    seen = {(link['series'], link['links']) for link in links}
+    for link in _parse_legacy_section_pack_links(soup):
+        key = (link['series'], link['links'])
+        if key not in seen:
+            seen.add(key)
+            links.append(link)
+    return links
+
+
+def _parse_legacy_section_pack_links(soup):
+    """Parse pack headings whose download buttons live in following paragraphs."""
+    links = []
+    for strong in soup.find_all('strong'):
+        label = strong.get_text(' ', strip=True)
+        parsed = _parse_issue_pack_title(label)
+        if parsed is None:
+            continue
+
+        download_link = None
+        for node in strong.find_all_next(['strong', 'a']):
+            if node is strong:
+                continue
+            if node.name == 'strong' and _parse_issue_pack_title(
+                node.get_text(' ', strip=True)
+            ) is not None:
+                break
+            if node.name != 'a' or not node.get('href'):
+                continue
+            marker = '%s %s' % (
+                node.get('title', ''),
+                node.get_text(' ', strip=True),
+            )
+            if any(
+                candidate in marker.lower()
+                for candidate in ('download now', 'main server', 'link 1')
+            ):
+                download_link = node['href']
+                break
+        if download_link is None:
+            continue
+
+        details = strong.parent.get_text(' ', strip=True)
+        size_match = re.search(r'([\d.]+\s*(?:MB|GB))', details, re.IGNORECASE)
+        links.append(
+            {
+                'series': label,
+                'site': 'download now',
+                'year': parsed['year'],
+                'issues': parsed['issues'],
+                'size': size_match.group(1) if size_match else None,
+                'links': download_link,
+                'pack': True,
+            }
+        )
     return links
 
 

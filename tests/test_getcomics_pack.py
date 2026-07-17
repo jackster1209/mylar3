@@ -378,3 +378,28 @@ def test_unlabelled_legacy_list_accepts_link_one_and_disambiguates_series():
 
     assert selected['issues'] == '#1 - 5'
     assert selected['links'].endswith('/lord')
+
+
+@pytest.mark.unit
+def test_legacy_pack_heading_selects_following_download_button():
+    soup = BeautifulSoup(
+        '''
+        <p><strong>Miracleman Vol. 1 #1 - 16 (Marvel) (2014-2015)</strong>
+           <br><strong>Size:</strong> 1.4 GB</p>
+        <p><a title="Download Now" href="https://getcomics.org/dls/marvel">Download Now</a></p>
+        <hr>
+        <p><strong>Miracleman Collection Part 2</strong></p>
+        <p><a title="Download Now" href="https://getcomics.org/dls/part2">Download Now</a></p>
+        ''',
+        'html.parser',
+    )
+
+    selected = getcomics._select_split_legacy_pack_download(
+        soup,
+        '1',
+        'Miracleman',
+    )
+
+    assert selected['issues'] == '#1 - 16'
+    assert selected['size'] == '1.4 GB'
+    assert selected['links'].endswith('/marvel')
