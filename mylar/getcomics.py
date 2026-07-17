@@ -33,6 +33,73 @@ from operator import itemgetter
 from mylar import db, logger, helpers, search_filer
 from mylar.downloaders.jdownloader2 import JDownloader2
 
+
+def _issue_range_from_release(*labels):
+    """Return the first plausible issue range advertised by a download label."""
+    for label in labels:
+        if not label:
+            continue
+        for first, last in re.findall(
+            r'(?<!\d)(\d{1,4})\s*[-\u2013\u2014]\s*(\d{1,4})(?!\d)',
+            str(label),
+        ):
+            first = int(first)
+            last = int(last)
+            # Four-digit ranges in GetComics labels are publication years, not issues.
+            if first < 1000 and last < 1000 and first <= last:
+                return list(range(first, last + 1))
+    return None
+
+
+def _reconcile_pack_download(download, comicinfo, packinfo):
+    """Limit a candidate pack to the range advertised by the selected download."""
+    if not packinfo or packinfo.get('pack') is not True:
+        return True
+
+    actual_range = _issue_range_from_release(
+        download.get('issues'), download.get('series')
+    )
+    if actual_range is None:
+        logger.warn(
+            '[DDL-PACK-SAFETY] Unable to confirm the issue range in the selected '
+            'download label. Refusing to queue the pack.'
+        )
+        return False
+
+    pack_issuelist = packinfo.get('pack_issuelist') or {}
+    candidate_range = pack_issuelist.get('issue_range') or []
+    if not set(actual_range).issubset(set(candidate_range)):
+        logger.warn(
+            '[DDL-PACK-SAFETY] Selected download range #%s - %s is not contained '
+            'in candidate range %s. Refusing to queue the pack.'
+            % (actual_range[0], actual_range[-1], packinfo.get('pack_numbers'))
+        )
+        return False
+
+    actual_issue_ints = {issue * 1000 for issue in actual_range}
+    filtered_issues = [
+        issue
+        for issue in pack_issuelist.get('issues', [])
+        if issue.get('int_iss') in actual_issue_ints
+    ]
+    actual_numbers = '#%s - %s' % (actual_range[0], actual_range[-1])
+    pack_issuelist['issue_range'] = actual_range
+    pack_issuelist['issues'] = filtered_issues
+    packinfo['pack_numbers'] = actual_numbers
+
+    # comicinfo and packinfo share the result with search.verification(), which
+    # marks every issue in this list as Snatched after this method succeeds.
+    if comicinfo:
+        comicinfo[0]['pack_numbers'] = actual_numbers
+        comicinfo[0]['pack_issuelist'] = pack_issuelist
+
+    logger.info(
+        '[DDL-PACK-SAFETY] Reconciled candidate range to the selected download: %s'
+        % actual_numbers
+    )
+    return True
+
+
 class GC(object):
 
     def cookie_receipt(self, main_url=None):
@@ -1054,6 +1121,18 @@ class GC(object):
                     '[DDL-QUEUER] This pack has been broken up into %s separate packs -'
                     ' queueing each in sequence for your enjoyment.' % len(links)
                 )
+
+        if pack is True:
+            if len(links) != 1:
+                logger.warn(
+                    '[DDL-PACK-SAFETY] The selected pack resolves to %s separate '
+                    'downloads, so its exact issue coverage cannot be confirmed. '
+                    'Refusing to queue the pack.' % len(links)
+                )
+                return {'success': False, 'links_exhausted': link_type_failure}
+            if not _reconcile_pack_download(links[0], comicinfo, packinfo):
+                return {'success': False, 'links_exhausted': link_type_failure}
+
         cnt = 1
         for x in links:
             if len(links) == 1:
