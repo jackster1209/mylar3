@@ -268,6 +268,9 @@ def test_exact_getcomics_issue_can_ignore_stale_postdate(monkeypatch):
     assert not search_filer.search_check._ddl_exact_issue_can_ignore_postdate(
         entry, '9', '2020-09-01', '0000-00-00'
     )
+    assert search_filer.search_check._ddl_exact_issue_can_ignore_postdate(
+        entry, '9', '2020-09-01', '2021-05-01'
+    )
 
 
 @pytest.mark.unit

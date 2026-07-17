@@ -804,7 +804,17 @@ class search_check(object):
             yearmatch = True
 
         if yearmatch is False and pack is False:
-            return None
+            if self._ddl_exact_issue_can_ignore_postdate(
+                entry, IssueNumber, IssueDate, StoreDate, digitaldate
+            ):
+                logger.info(
+                    '[DDL-DATE-METADATA] Accepting exact issue %s using a '
+                    'matching watched release year despite stale issue-year '
+                    'metadata.' % IssueNumber
+                )
+                yearmatch = True
+            else:
+                return None
 
         annualize = False
         if 'annual' in ComicName.lower():
