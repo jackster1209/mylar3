@@ -88,6 +88,23 @@ def test_selected_download_rejects_unverifiable_pack_range():
 
 
 @pytest.mark.unit
+def test_persisted_verified_pack_restores_bounded_range_without_issue_map():
+    packinfo = {
+        'pack': True,
+        'pack_numbers': None,
+        'pack_issuelist': None,
+        'persisted_verified': True,
+    }
+
+    assert getcomics._reconcile_pack_download(
+        {'issues': None, 'series': "Jupiter's Legacy Vol. 2 #1 - 5"},
+        None,
+        packinfo,
+    )
+    assert packinfo['pack_numbers'] == '#1 - 5'
+
+
+@pytest.mark.unit
 def test_year_range_is_not_treated_as_issue_range():
     assert getcomics._issue_range_from_release(
         None, 'Justice League Free Download (2012-2015)'

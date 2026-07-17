@@ -3838,7 +3838,12 @@ class WebInterface(object):
                                      'link_type': item['link_type'],
                                      'filename': item['filename'],
                                      'comicinfo': None,
-                                     'packinfo': None,
+                                     'packinfo': {
+                                         'pack': True,
+                                         'pack_numbers': item['issues'],
+                                         'pack_issuelist': None,
+                                         'persisted_verified': True,
+                                     } if item['pack'] else None,
                                      'site': item['site'],
                                      'remote_filesize': item['remote_filesize'],
                                      'resume': resume})

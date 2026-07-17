@@ -148,6 +148,16 @@ def _reconcile_pack_download(download, comicinfo, packinfo):
         )
         return False
 
+    if packinfo.get('persisted_verified') is True:
+        packinfo['pack_numbers'] = '#%s - %s' % (
+            actual_range[0], actual_range[-1]
+        )
+        logger.info(
+            '[DDL-PACK-SAFETY] Restored persisted verified pack range: %s'
+            % packinfo['pack_numbers']
+        )
+        return True
+
     pack_issuelist = packinfo.get('pack_issuelist') or {}
     candidate_range = pack_issuelist.get('issue_range') or []
     if not set(actual_range).issubset(set(candidate_range)):
