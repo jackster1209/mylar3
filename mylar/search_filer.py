@@ -29,6 +29,42 @@ class search_check(object):
     def __init__(self):
         pass
 
+    @staticmethod
+    def _ddl_pack_volume(entry):
+        """Return an explicit numeric volume from a GetComics pack title."""
+        match = re.search(
+            r'\bvol(?:ume)?\.?\s*(\d{1,4})\b',
+            str(entry.get('title', '')),
+            flags=re.IGNORECASE,
+        )
+        if match is None:
+            return None
+        return 'v%s' % int(match.group(1))
+
+    @staticmethod
+    def _ddl_pack_years_overlap(pack_year, issue_info):
+        """Check that a pack's advertised years overlap its watched issues."""
+        advertised = [
+            int(year)
+            for year in re.findall(r'(?:19|20)\d{2}', str(pack_year or ''))
+        ]
+        if not advertised:
+            return True
+
+        if len(advertised) > 1:
+            advertised_years = set(range(min(advertised), max(advertised) + 1))
+        else:
+            advertised_years = set(advertised)
+
+        watched_years = set()
+        for issue in issue_info.get('issues', []):
+            for field in ('issue_date', 'release_date'):
+                value = issue.get(field)
+                if value and re.match(r'^(?:19|20)\d{2}', str(value)):
+                    watched_years.add(int(str(value)[:4]))
+
+        return not watched_years or bool(advertised_years & watched_years)
+
     def _process_entry(self, entry, is_info):
         if is_info:
             ComicName = is_info['ComicName']
@@ -64,6 +100,17 @@ class search_check(object):
             pack = entry['pack']
         except Exception:
             pack = False
+
+        if (
+            pack is True
+            and entry.get('site') == 'DDL(GetComics)'
+            and not is_info.get('allow_packs', False)
+        ):
+            logger.fdebug(
+                '[DDL-PACKS] Automatic GetComics pack downloads are disabled. '
+                'Ignoring %s.' % entry.get('filename', entry.get('title'))
+            )
+            return None
 
         alt_match = False
         #logger.fdebug('entry: %s' % (entry,))
@@ -443,7 +490,7 @@ class search_check(object):
                             'issueid': None,
                             'dynamic_name': dnr['mod_seriesname'],
                             'issues': entry['issues'],
-                            'series_volume': None,
+                            'series_volume': self._ddl_pack_volume(entry),
                             'alt_series': None,
                             'alt_issue': None,
                             'issue_year': entry['year'],
@@ -832,6 +879,15 @@ class search_check(object):
                             'Issue Number %s exists within pack. Continuing.'
                             % IssueNumber
                         )
+                        if not self._ddl_pack_years_overlap(
+                            entry.get('year'), issueid_info
+                        ):
+                            logger.warn(
+                                '[DDL-PACKS] Pack years %s do not overlap the '
+                                'watched issue dates. Ignoring %s.'
+                                % (entry.get('year'), entry.get('filename'))
+                            )
+                            return None
                     else:
                         logger.fdebug(
                             'Issue Number %s does NOT exist within this pack.'

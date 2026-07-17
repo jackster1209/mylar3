@@ -367,6 +367,7 @@ _CONFIG_DEFINITIONS = OrderedDict({
     'EXTERNAL_SERVER': (str, 'DDL', None),
     'EXTERNAL_USERNAME': (str, 'DDL', None),
     'EXTERNAL_APIKEY': (str, 'DDL', None),
+    'ALLOW_PACKS': (bool, 'DDL', False),
     'PACK_PRIORITY': (bool, 'DDL', False),
     'DDL_QUERY_DELAY': (int, 'DDL', 15),
     'DDL_LOCATION': (str, 'DDL', None),

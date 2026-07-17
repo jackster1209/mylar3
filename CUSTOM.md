@@ -1,0 +1,33 @@
+# Personal Mylar build
+
+This branch carries the changes used by the `feedthejim` Mylar deployment.
+It is intentionally maintained for personal use and is not an upstream release
+branch.
+
+## Current safety changes
+
+- Automatic GetComics issue packs are disabled by default and controlled by
+  `DDL.allow_packs` in `config.ini` or the DDL settings page.
+- Manual searches can still inspect pack results while automatic packs are off.
+- Pack titles with an explicit volume must match the watched series volume.
+- Pack year ranges must overlap the publication dates of the watched issues that
+  the pack claims to contain.
+
+## Image
+
+GitHub Actions builds the `custom` branch as an LSIO-compatible image:
+
+```text
+ghcr.io/feedthejim/mylar3:custom
+```
+
+The deployment keeps the standard `/config`, `/downloads`, and `/comics`
+mounts. Pin a tested image digest in Compose when promoting a new build.
+
+## Verification
+
+Run the focused regression suite with:
+
+```bash
+pytest -c tests/pytest.ini tests/test_search_filer.py
+```

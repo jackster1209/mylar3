@@ -1,0 +1,195 @@
+from types import SimpleNamespace
+
+import pytest
+
+import mylar
+from mylar import search_filer
+
+
+class DummyFileChecker:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def dynamic_replace(self, series):
+        return {'mod_seriesname': series}
+
+    def matchIT(self, parsed):
+        return {
+            'process_status': 'match',
+            'justthedigits': None,
+            'booktype': parsed['booktype'],
+        }
+
+
+def search_info(allow_packs):
+    return {
+        'ComicName': 'Justice League',
+        'nzbprov': 'DDL(GetComics)',
+        'RSS': 'no',
+        'UseFuzzy': None,
+        'StoreDate': '2011-08-31',
+        'IssueDate': '2011-10-31',
+        'digitaldate': '0000-00-00',
+        'booktype': 'Print',
+        'ignore_booktype': True,
+        'SeriesYear': '2011',
+        'ComicVersion': 'v2',
+        'IssDateFix': 'no',
+        'ComicYear': '2011',
+        'IssueID': '290431',
+        'ComicID': '42488',
+        'IssueNumber': '1',
+        'manual': False,
+        'newznab_host': None,
+        'torznab_host': None,
+        'oneoff': False,
+        'tmpprov': 'DDL(GetComics)',
+        'SARC': None,
+        'IssueArcID': None,
+        'cmloopit': 2,
+        'findcomiciss': '1',
+        'intIss': 1000,
+        'chktpb': 0,
+        'provider_stat': {'type': 'DDL', 'lastrun': 0, 'active': True, 'hits': 0, 'id': 200},
+        'allow_packs': allow_packs,
+    }
+
+
+def pack_entry(title, filename, year, issues, entry_id):
+    return {
+        'title': title,
+        'pubdate': 'Sun, 08 Jul 2018 00:00:00',
+        'filename': filename,
+        'size': '287M',
+        'pack': True,
+        'series': 'Justice League',
+        'gc_booktype': 'issue',
+        'issues': issues,
+        'link': 'https://getcomics.org/dc/justice-league-pack/',
+        'year': year,
+        'id': entry_id,
+        'site': 'DDL(GetComics)',
+    }
+
+
+@pytest.fixture(autouse=True)
+def search_environment(monkeypatch):
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(
+            IGNORE_SEARCH_WORDS=[],
+            USE_MINSIZE=False,
+            USE_MAXSIZE=False,
+            IGNORE_COVERS=True,
+        ),
+    )
+    monkeypatch.setattr(search_filer.filechecker, 'FileChecker', DummyFileChecker)
+    monkeypatch.setattr(mylar, 'COMICINFO', [], raising=False)
+    monkeypatch.setattr(mylar, 'PACK_ISSUEIDS_DONT_QUEUE', {}, raising=False)
+    monkeypatch.setattr(mylar, 'LOG_LEVEL', 1, raising=False)
+
+
+@pytest.mark.unit
+def test_automatic_getcomics_pack_is_rejected_when_disabled():
+    entry = pack_entry(
+        'Justice League',
+        'Justice League #0 - 36 (2011 - 2015)',
+        '2011-2015',
+        '#0 - 36',
+        'correct-pack',
+    )
+
+    assert search_filer.search_check()._process_entry(
+        entry, search_info(allow_packs=False)
+    ) is None
+
+
+@pytest.mark.unit
+def test_explicit_wrong_volume_pack_is_rejected_when_enabled():
+    entry = pack_entry(
+        'Justice League Vol. 1',
+        'Justice League Vol. 1 #1 - 6 (1987)',
+        '1987',
+        '#1 - 6',
+        '91734',
+    )
+
+    assert search_filer.search_check()._process_entry(
+        entry, search_info(allow_packs=True)
+    ) is None
+
+
+@pytest.mark.unit
+def test_pack_with_disjoint_years_is_rejected_when_enabled(monkeypatch):
+    monkeypatch.setattr(
+        search_filer.helpers,
+        'issue_find_ids',
+        lambda *args: {
+            'valid': True,
+            'issue_range': [1, 2, 3, 4, 5, 6],
+            'issues': [
+                {
+                    'issueid': '290431',
+                    'int_iss': 1000,
+                    'issuenumber': '1',
+                    'issue_date': '2011-10-31',
+                    'release_date': '2011-08-31',
+                }
+            ],
+        },
+    )
+    entry = pack_entry(
+        'Justice League',
+        'Justice League #1 - 6 (1987)',
+        '1987',
+        '#1 - 6',
+        'wrong-year-pack',
+    )
+
+    assert search_filer.search_check()._process_entry(
+        entry, search_info(allow_packs=True)
+    ) is None
+
+
+@pytest.mark.unit
+def test_correct_multiyear_pack_is_accepted_when_enabled(monkeypatch):
+    monkeypatch.setattr(
+        search_filer.helpers,
+        'issue_find_ids',
+        lambda *args: {
+            'valid': True,
+            'issue_range': list(range(0, 37)),
+            'issues': [
+                {
+                    'issueid': '290431',
+                    'int_iss': 1000,
+                    'issuenumber': '1',
+                    'issue_date': '2011-10-31',
+                    'release_date': '2011-08-31',
+                },
+                {
+                    'issueid': '531855',
+                    'int_iss': 36000,
+                    'issuenumber': '36',
+                    'issue_date': '2015-03-31',
+                    'release_date': '2015-01-21',
+                },
+            ],
+        },
+    )
+    entry = pack_entry(
+        'Justice League',
+        'Justice League #0 - 36 (2011 - 2015)',
+        '2011-2015',
+        '#0 - 36',
+        'correct-pack',
+    )
+
+    result = search_filer.search_check()._process_entry(
+        entry, search_info(allow_packs=True)
+    )
+
+    assert result is not None
+    assert result['pack'] is True
+    assert result['nzbid'] == 'correct-pack'

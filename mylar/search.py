@@ -702,8 +702,10 @@ def NZB_SEARCH(
     ignore_booktype=False,
     smode=None
 ):
-
-    if any([allow_packs == 1, allow_packs == '1']) and all(
+    pack_search_requested = any(
+        [allow_packs is True, allow_packs == 1, allow_packs == '1']
+    )
+    if pack_search_requested and all(
         [mylar.CONFIG.ENABLE_TORRENT_SEARCH, mylar.CONFIG.ENABLE_32P]
     ):
         allow_packs = True
@@ -870,6 +872,11 @@ def NZB_SEARCH(
                'chktpb': chktpb,
                'smode': smode,
                'provider_stat': provider_stat,
+               'allow_packs': (
+                   mylar.CONFIG.ALLOW_PACKS
+                   or manual is True
+                   or (oneoff is True and pack_search_requested)
+               ) if nzbprov == 'DDL(GetComics)' else allow_packs,
                'foundc': foundc}
 
     # origcmloopit = cmloopit

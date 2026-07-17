@@ -2240,7 +2240,9 @@ def issue_find_ids(ComicName, ComicID, pack, IssueNumber, pack_id):
                        valid = True
                    issueinfo.append({'issueid':      xb['IssueID'],
                                      'int_iss':      int_iss,
-                                     'issuenumber':  xb['Issue_Number']})
+                                     'issuenumber':  xb['Issue_Number'],
+                                     'issue_date':   xb['IssueDate'],
+                                     'release_date': xb['ReleaseDate']})
 
                    write_valids.append({'issueid': xb['IssueID'],
                                         'pack_id': pack_id})
