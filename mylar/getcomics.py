@@ -1834,13 +1834,14 @@ class GC(object):
                "success": False,
                "link_type": link_type}
 
-        if mylar.DDL_LOCK is True:
+        parallel_downloads = getattr(mylar, 'DDL_WORKER_COUNT', 1) > 1
+        if mylar.DDL_LOCK is True and not parallel_downloads:
             logger.fdebug(
                 '[DDL] Another item is currently downloading via DDL. Only one item can'
                 ' be downloaded at a time using DDL. Patience.'
             )
             return
-        else:
+        elif not parallel_downloads:
             mylar.DDL_LOCK = True
 
         myDB = db.DBConnection()

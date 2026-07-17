@@ -29,6 +29,7 @@ def ddl_worker_count():
 def ddl_downloader(queue):
     """Supervise a small pool of direct-download workers."""
     worker_count = ddl_worker_count()
+    mylar.DDL_WORKER_COUNT = worker_count
     link_type_failure = {}
     if worker_count == 1:
         return _ddl_worker(queue, link_type_failure)

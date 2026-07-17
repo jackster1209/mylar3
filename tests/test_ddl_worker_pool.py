@@ -36,5 +36,6 @@ def test_parallel_downloader_starts_configured_workers(monkeypatch):
         ddl.ddl_downloader(work_queue)
 
     assert len(calls) == 3
+    assert ddl.mylar.DDL_WORKER_COUNT == 3
     assert all(call[0] is work_queue for call in calls)
     assert len({id(call[1]) for call in calls}) == 1
