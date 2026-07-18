@@ -1578,9 +1578,15 @@ def verification(verified_matches, is_info):
     return is_info #foundc
 
 
-def _skip_duplicate_pack_queue(allow_packs, mode, comicid, queued_pack_series):
+def _skip_duplicate_pack_queue(
+    allow_packs,
+    mode,
+    comicid,
+    queued_pack_series,
+    global_allow_packs=False,
+):
     """Limit scheduled issue searches to one at a time for pack-enabled series."""
-    if not allow_packs or mode != 'want':
+    if not (allow_packs or global_allow_packs) or mode != 'want':
         return False
     if comicid in queued_pack_series:
         return True
@@ -1982,6 +1988,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                             result['mode'],
                             result['ComicID'],
                             queued_pack_series,
+                            mylar.CONFIG.ALLOW_PACKS,
                         ):
                             logger.fdebug(
                                 '[TIER1] Pack search already queued for %s '

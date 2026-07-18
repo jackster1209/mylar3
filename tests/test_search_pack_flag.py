@@ -79,3 +79,16 @@ def test_scheduler_does_not_limit_non_pack_or_non_issue_searches():
     assert search._skip_duplicate_pack_queue(False, 'want', '42488', queued_pack_series) is False
     assert search._skip_duplicate_pack_queue(True, 'story_arc', '42488', queued_pack_series) is False
     assert queued_pack_series == set()
+
+
+@pytest.mark.unit
+def test_scheduler_limits_series_when_global_ddl_packs_are_enabled():
+    queued_pack_series = set()
+
+    assert search._skip_duplicate_pack_queue(
+        False, 'want', '42488', queued_pack_series, global_allow_packs=True
+    ) is False
+    assert search._skip_duplicate_pack_queue(
+        False, 'want', '42488', queued_pack_series, global_allow_packs=True
+    ) is True
+    assert queued_pack_series == {'42488'}
