@@ -668,3 +668,12 @@ def test_fresh_collection_retry_prefers_in_memory_comic_context():
         'ignored',
         None,
     ) == ('Spider-Man/Venom', '2021')
+
+def test_response_content_length_accepts_known_and_chunked_responses():
+    class Response:
+        def __init__(self, value):
+            self.headers = {'Content-Length': value} if value is not None else {}
+
+    assert getcomics._response_content_length(Response('2097152')) == 2097152
+    assert getcomics._response_content_length(Response(None)) == 0
+    assert getcomics._response_content_length(Response('chunked')) == 0

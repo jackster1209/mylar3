@@ -56,6 +56,15 @@ def _iter_byte_ranges(start, total, segment_size=_DIRECT_DOWNLOAD_SEGMENT_SIZE):
         offset = end + 1
 
 
+def _response_content_length(response):
+    """Return a usable HTTP content length, or zero for chunked responses."""
+    try:
+        value = int(response.headers.get('Content-Length', 0))
+    except (AttributeError, TypeError, ValueError):
+        return 0
+    return value if value > 0 else 0
+
+
 def _normalize_getcomics_text(value):
     """Normalize punctuation and spacing used by GetComics titles."""
     if value is None:
@@ -2015,6 +2024,7 @@ class GC(object):
                     stream=True,
                     timeout=(30,30)
                 )
+                t.raise_for_status()
 
                 filename = os.path.basename(
                     urllib.parse.unquote(t.url)
@@ -2029,13 +2039,13 @@ class GC(object):
                 logger.fdebug('filename: %s' % filename)
 
                 if remote_filesize == 0:
-                    try:
-                        remote_filesize = int(t.headers['Content-length'])
-                        logger.fdebug('remote filesize: %s' % remote_filesize)
-                    except Exception as e:
-                        if 'run.php-urls' not in link:
-                            link = re.sub('run.php-url=', 'run.php-urls', link)
-                            link = re.sub('go.php-url=', 'run.php-urls', link)
+                    remote_filesize = _response_content_length(t)
+                    if remote_filesize == 0 and 'run.php-urls' not in link:
+                        retry_link = re.sub('run.php-url=', 'run.php-urls', link)
+                        retry_link = re.sub('go.php-url=', 'run.php-urls', retry_link)
+                        if retry_link != link:
+                            t.close()
+                            link = retry_link
                             t = self.session.get(
                                 link,
                                 verify=True,
@@ -2043,6 +2053,7 @@ class GC(object):
                                 stream=True,
                                 timeout=(30,30)
                             )
+                            t.raise_for_status()
                             filename = os.path.basename(
                                 urllib.parse.unquote(t.url)
                             )
@@ -2050,45 +2061,17 @@ class GC(object):
                                 filename = re.sub(
                                     'GetComics.INFO', '', filename, re.I
                                 ).strip()
-                            try:
-                                remote_filesize = int(t.headers['Content-length'])
-                                logger.fdebug('remote filesize: %s' % remote_filesize)
-                            except Exception as e:
-                                logger.warn(
-                                    '[WARNING] Unable to retrieve remote file size - this'
-                                    ' is usually due to the page being behind a different'
-                                    ' click-bait/ad page. Error returned as : %s' % e
-                                )
-                                logger.warn(
-                                    '[WARNING] Considering this particular download as'
-                                    ' invalid and will ignore this result.'
-                                )
-                                remote_filesize = 0
-                                mylar.DDL_LOCK = False
-                                return {
-                                    "success": False,
-                                    "filename": filename,
-                                    "path": None,
-                                    "link_type": link_type,
-                                }
+                            file, ext = os.path.splitext(filename)
+                            filename = '%s[__%s__]%s' % (file, issueid, ext)
+                            remote_filesize = _response_content_length(t)
 
-                        else:
-                            logger.warn(
-                                '[WARNING] Unable to retrieve remote file size - this is'
-                                ' usually due to the page being behind a different'
-                                ' click-bait/ad page. Error returned as : %s' % e
-                            )
-                            logger.warn(
-                                '[WARNING] Considering this particular download as invalid'
-                                ' and will ignore this result.'
-                            )
-                            remote_filesize = 0
-                            mylar.DDL_LOCK = False
-                            return {
-                                "success": False,
-                                "filename": filename,
-                                "path": None,
-                                "link_type": link_type}
+                    if remote_filesize:
+                        logger.fdebug('remote filesize: %s' % remote_filesize)
+                    else:
+                        logger.warn(
+                            '[DDL] Server did not provide Content-Length; streaming '
+                            'the response and validating the completed file instead.'
+                        )
 
                 # write the filename to the db for tracking purposes...
                 myDB.upsert(
