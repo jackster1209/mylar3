@@ -227,7 +227,11 @@ def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
         },
         ctrlval,
     )
-    helpers.reverse_the_pack_snatch(item['id'], item['comicid'])
+    helpers.reverse_the_pack_snatch(
+        item['id'],
+        item['comicid'],
+        trigger_issueid=item['issueid'],
+    )
     link_type_failure.pop(item['id'], None)
     try:
         mylar.DDL_QUEUED.remove(item['id'])

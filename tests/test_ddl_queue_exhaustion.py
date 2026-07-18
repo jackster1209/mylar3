@@ -1,5 +1,6 @@
 from unittest import mock
 
+from mylar import helpers
 from mylar.queues import ddl
 
 
@@ -25,7 +26,11 @@ def test_finalize_exhausted_getcomics_marks_failed_and_clears_runtime_state():
 
     database.upsert.assert_called_once()
     assert database.upsert.call_args.args[1]['status'] == 'Failed'
-    reverse.assert_called_once_with('123', 'comic-1')
+    reverse.assert_called_once_with(
+        '123',
+        'comic-1',
+        trigger_issueid='issue-1',
+    )
     cleanup.assert_called_once_with('123')
     assert failures == {}
 
@@ -43,3 +48,39 @@ def test_finalize_exhausted_getcomics_tolerates_missing_runtime_entry():
             {'id': '123'},
             {},
         )
+
+
+def test_reverse_exhausted_pack_restores_same_snatch_batch_to_wanted():
+    database = mock.Mock()
+    database.selectone.return_value.fetchone.return_value = {
+        'DateAdded': '2026-07-17 13:23:39',
+    }
+    database.select.return_value = [
+        {'IssueID': 'issue-1'},
+        {'IssueID': 'issue-2'},
+        {'IssueID': 'issue-3'},
+    ]
+
+    with (
+        mock.patch.object(helpers.db, 'DBConnection', return_value=database),
+        mock.patch.object(
+            helpers.mylar,
+            'PACK_ISSUEIDS_DONT_QUEUE',
+            {'issue-1': 'pack-1', 'issue-2': 'pack-1'},
+        ),
+        mock.patch.object(helpers.logger, 'info'),
+    ):
+        helpers.reverse_the_pack_snatch(
+            'pack-1',
+            'comic-1',
+            trigger_issueid='issue-1',
+        )
+
+        assert helpers.mylar.PACK_ISSUEIDS_DONT_QUEUE == {}
+
+    restored = {
+        call.args[2]['IssueID']
+        for call in database.upsert.call_args_list
+        if call.args[0] == 'issues' and call.args[1] == {'Status': 'Wanted'}
+    }
+    assert restored == {'issue-1', 'issue-2', 'issue-3'}

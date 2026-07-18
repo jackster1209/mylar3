@@ -2270,16 +2270,44 @@ def issue_find_ids(ComicName, ComicID, pack, IssueNumber, pack_id):
     issues['valid'] = valid
     return issues
 
-def reverse_the_pack_snatch(pack_id, comicid):
-    logger.info('[REVERSE UNO] Reversal of issues marked as Snatched via pack download reversing due to invalid link retrieval..')
-    #logger.fdebug(mylar.PACK_ISSUEIDS_DONT_QUEUE)
-    reverselist = [issueid for issueid, packid in mylar.PACK_ISSUEIDS_DONT_QUEUE.items() if pack_id == packid]
+def reverse_the_pack_snatch(pack_id, comicid, trigger_issueid=None):
+    """Return an exhausted DDL job's issues to Wanted, including after restart."""
+    logger.info('[REVERSE UNO] Returning issues from an exhausted pack to Wanted.')
+    reverselist = {
+        issueid
+        for issueid, queued_pack_id in mylar.PACK_ISSUEIDS_DONT_QUEUE.items()
+        if pack_id == queued_pack_id
+    }
     myDB = db.DBConnection()
-    for x in reverselist:
-        myDB.upsert("issues", {"Status": "Skipped"}, {"IssueID": x})
+
+    if trigger_issueid is not None:
+        reverselist.add(trigger_issueid)
+        trigger_snatch = myDB.selectone(
+            "SELECT DateAdded FROM snatched WHERE IssueID=? AND Provider LIKE 'DDL%' "
+            "ORDER BY rowid DESC LIMIT 1",
+            [trigger_issueid],
+        ).fetchone()
+        if trigger_snatch is not None:
+            matching_snatches = myDB.select(
+                "SELECT DISTINCT i.IssueID FROM issues i "
+                "JOIN snatched s ON s.IssueID=i.IssueID "
+                "WHERE i.ComicID=? AND i.Status='Snatched' "
+                "AND s.Provider LIKE 'DDL%' AND s.DateAdded=?",
+                [comicid, trigger_snatch['DateAdded']],
+            )
+            reverselist.update(row['IssueID'] for row in matching_snatches)
+
+    for issueid in reverselist:
+        myDB.upsert("issues", {"Status": "Wanted"}, {"IssueID": issueid})
+        mylar.PACK_ISSUEIDS_DONT_QUEUE.pop(issueid, None)
     if reverselist:
         logger.info('[REVERSE UNO] Reversal completed for %s issues' % len(reverselist))
-        mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicid': comicid, 'tables': 'both', 'message': 'Successfully changed status of %s issues to %s' % (len(reverselist), 'Skipped')}
+        mylar.GLOBAL_MESSAGES = {
+            'status': 'success',
+            'comicid': comicid,
+            'tables': 'both',
+            'message': 'Successfully changed status of %s issues to Wanted' % len(reverselist),
+        }
 
 
 def conversion(value):
