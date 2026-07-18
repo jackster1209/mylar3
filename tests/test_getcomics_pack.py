@@ -768,3 +768,22 @@ def test_response_content_length_accepts_known_and_chunked_responses():
     assert getcomics._response_content_length(Response('2097152')) == 2097152
     assert getcomics._response_content_length(Response(None)) == 0
     assert getcomics._response_content_length(Response('chunked')) == 0
+
+
+def test_response_total_size_prefers_complete_content_range():
+    class Response:
+        status_code = 206
+        headers = {
+            'Content-Length': '134217728',
+            'Content-Range': 'bytes 0-134217727/1831758391',
+        }
+
+    assert getcomics._response_total_size(Response()) == 1831758391
+
+
+def test_response_total_size_uses_length_for_full_response():
+    class Response:
+        status_code = 200
+        headers = {'Content-Length': '44386383'}
+
+    assert getcomics._response_total_size(Response()) == 44386383

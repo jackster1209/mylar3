@@ -65,6 +65,22 @@ def _response_content_length(response):
     return value if value > 0 else 0
 
 
+def _response_total_size(response):
+    """Return the complete object size advertised by an HTTP response."""
+    try:
+        content_range = response.headers.get('Content-Range', '')
+    except AttributeError:
+        content_range = ''
+    match = re.match(r'bytes\s+\d+-\d+/(\d+|\*)', content_range, re.I)
+    if match and match.group(1) != '*':
+        total = int(match.group(1))
+        if total > 0:
+            return total
+    if getattr(response, 'status_code', 200) != 206:
+        return _response_content_length(response)
+    return 0
+
+
 def _normalize_getcomics_text(value):
     """Normalize punctuation and spacing used by GetComics titles."""
     if value is None:
@@ -2184,8 +2200,21 @@ class GC(object):
 
                 logger.fdebug('filename: %s' % filename)
 
+                response_filesize = _response_total_size(t)
+                if response_filesize and response_filesize != int(
+                    remote_filesize or 0
+                ):
+                    if remote_filesize:
+                        logger.info(
+                            '[DDL] Replacing stale queued filesize %s with '
+                            'server-advertised size %s.',
+                            remote_filesize,
+                            response_filesize,
+                        )
+                    remote_filesize = response_filesize
+
                 if remote_filesize == 0:
-                    remote_filesize = _response_content_length(t)
+                    remote_filesize = _response_total_size(t)
                     if remote_filesize == 0 and 'run.php-urls' not in link:
                         retry_link = re.sub('run.php-url=', 'run.php-urls', link)
                         retry_link = re.sub('go.php-url=', 'run.php-urls', retry_link)
@@ -2209,7 +2238,7 @@ class GC(object):
                                 ).strip()
                             file, ext = os.path.splitext(filename)
                             filename = '%s[__%s__]%s' % (file, issueid, ext)
-                            remote_filesize = _response_content_length(t)
+                            remote_filesize = _response_total_size(t)
 
                     if remote_filesize:
                         logger.fdebug('remote filesize: %s' % remote_filesize)
