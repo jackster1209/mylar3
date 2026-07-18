@@ -14,6 +14,33 @@ from mylar.downloaders import mediafire, mega, pixeldrain
 
 _DOWNLOAD_LOCKS = {}
 _DOWNLOAD_LOCKS_GUARD = threading.Lock()
+_RATE_LIMIT_UNTIL = 0.0
+_RATE_LIMIT_GUARD = threading.Lock()
+
+
+def _extend_rate_limit_backoff(seconds):
+    """Extend the process-wide DDL cooldown and return its deadline."""
+    global _RATE_LIMIT_UNTIL
+    try:
+        seconds = max(1, int(seconds))
+    except (TypeError, ValueError):
+        seconds = 120
+    with _RATE_LIMIT_GUARD:
+        _RATE_LIMIT_UNTIL = max(
+            _RATE_LIMIT_UNTIL,
+            time.monotonic() + seconds,
+        )
+        return _RATE_LIMIT_UNTIL
+
+
+def _wait_for_rate_limit_backoff():
+    """Prevent every DDL worker from hammering a throttled source."""
+    while True:
+        with _RATE_LIMIT_GUARD:
+            remaining = _RATE_LIMIT_UNTIL - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(remaining, 5))
 
 
 def _download_record_lock(record_id):
@@ -296,6 +323,7 @@ def _ddl_worker(queue, link_type_failure):
             except Exception:
                 pass
 
+            _wait_for_rate_limit_backoff()
             logger.info('Now loading request from DDL queue: %s' % item['series'])
 
             ctrlval = {'id':      item['id']}
@@ -328,6 +356,29 @@ def _ddl_worker(queue, link_type_failure):
             elif item['site'] == 'DDL(External)':
                 meganz = mega.MegaNZ()
                 ddzstat = meganz.ddl_download(item['link'], item['filename'], item['id'], item['issueid'], item['link_type'])
+
+            if ddzstat.get('transient'):
+                retry_after = ddzstat.get('retry_after', 120)
+                _extend_rate_limit_backoff(retry_after)
+                myDB.upsert(
+                    'ddl_info',
+                    {
+                        'status': 'Queued',
+                        'updated_date': datetime.datetime.now().strftime(
+                            '%Y-%m-%d %H:%M'
+                        ),
+                    },
+                    {'id': item['id']},
+                )
+                queue.put(item)
+                logger.warn(
+                    '[DDL-RATE-LIMIT] Requeued %s unchanged; all DDL workers '
+                    'will honor a shared %s-second cooldown.',
+                    item['series'],
+                    retry_after,
+                )
+                record_lock.release()
+                continue
 
             if ddzstat['success'] and ddzstat['filename'] is not None:
                 filecondition = helpers.check_file_condition(ddzstat['path'])

@@ -2355,6 +2355,8 @@ class GC(object):
                                 stream=True,
                                 timeout=(30, 30),
                             ) as segment:
+                                if segment.status_code == 429:
+                                    segment.raise_for_status()
                                 if segment.status_code != 206:
                                     raise IOError(
                                         'Server ignored bounded range %s-%s (HTTP %s)'
@@ -2378,6 +2380,43 @@ class GC(object):
                         for chunk in t.iter_content(chunk_size=1024 * 1024):
                             if chunk:
                                 f.write(chunk)
+
+        except requests.exceptions.HTTPError as e:
+            status_code = getattr(e.response, 'status_code', None)
+            if status_code == 429:
+                retry_after = 120
+                try:
+                    retry_after = max(
+                        30,
+                        min(
+                            int(e.response.headers.get('Retry-After', retry_after)),
+                            900,
+                        ),
+                    )
+                except (TypeError, ValueError):
+                    pass
+                logger.warn(
+                    '[DDL-RATE-LIMIT] GetComics returned HTTP 429. Pausing '
+                    'direct-download workers for %s seconds without failing '
+                    'or rotating the queued item.',
+                    retry_after,
+                )
+                mylar.DDL_LOCK = False
+                return {
+                    'success': False,
+                    'filename': filename,
+                    'path': None,
+                    'link_type': link_type,
+                    'transient': True,
+                    'retry_after': retry_after,
+                }
+            logger.error('[ERROR] %s' % e)
+            mylar.DDL_LOCK = False
+            return {
+               "success": False,
+               "filename": filename,
+               "path": None,
+               "link_type": link_type}
 
         except requests.exceptions.Timeout as e:
             logger.error('[ERROR] download has timed out due to inactivity...: %s', e)

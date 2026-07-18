@@ -2,6 +2,10 @@ import queue
 from types import SimpleNamespace
 from unittest import mock
 
+import requests
+
+import mylar
+from mylar import getcomics
 from mylar.queues import ddl
 
 
@@ -20,6 +24,135 @@ def test_ddl_worker_count_is_bounded(monkeypatch):
 def test_ddl_worker_count_rejects_invalid_values(monkeypatch):
     monkeypatch.setenv('MYLAR_DDL_WORKERS', 'many')
     assert ddl.ddl_worker_count() == 1
+
+
+def test_rate_limit_backoff_only_extends(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(ddl.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(ddl, '_RATE_LIMIT_UNTIL', 0.0)
+
+    assert ddl._extend_rate_limit_backoff(60) == 160.0
+    now[0] = 120.0
+    assert ddl._extend_rate_limit_backoff(10) == 160.0
+
+
+def test_transient_download_is_requeued_without_link_rotation(monkeypatch):
+    item = {
+        'id': 'rate-limited-comic',
+        'site': 'DDL(GetComics)',
+        'link': 'download-link',
+        'mainlink': 'release-page',
+        'series': 'Series #1',
+        'year': '2024',
+        'size': '10 MB',
+        'comicid': 'comic',
+        'issueid': 'issue',
+        'oneoff': False,
+        'link_type': 'GC-Main',
+        'filename': None,
+        'comicinfo': [{'pack': False, 'IssueNumber': '1'}],
+        'packinfo': None,
+        'remote_filesize': 0,
+        'resume': None,
+    }
+
+    class Result:
+        def fetchone(self):
+            return {'status': 'Queued'}
+
+    class FakeDB:
+        def __init__(self):
+            self.upserts = []
+
+        def selectone(self, sql, args=None):
+            return Result()
+
+        def upsert(self, table, values, control):
+            self.upserts.append((table, values, control))
+
+    fake_db = FakeDB()
+    work_queue = queue.Queue()
+    work_queue.put(item)
+    work_queue.put('exit')
+    monkeypatch.setattr(ddl.db, 'DBConnection', lambda: fake_db)
+    monkeypatch.setattr(ddl.mylar, 'DDL_LOCK', False)
+    monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
+    monkeypatch.setattr(ddl.logger, 'info', lambda *args, **kwargs: None)
+    monkeypatch.setattr(ddl.logger, 'warn', lambda *args, **kwargs: None)
+    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda: None)
+    cooldowns = []
+    monkeypatch.setattr(
+        ddl, '_extend_rate_limit_backoff', lambda seconds: cooldowns.append(seconds)
+    )
+    monkeypatch.setattr(
+        ddl.getcomics,
+        'GC',
+        lambda: SimpleNamespace(
+            downloadit=lambda *args, **kwargs: {
+                'success': False,
+                'filename': None,
+                'path': None,
+                'link_type': 'GC-Main',
+                'transient': True,
+                'retry_after': 90,
+            }
+        ),
+    )
+
+    ddl._ddl_worker(work_queue, {})
+
+    assert cooldowns == [90]
+    assert work_queue.get_nowait() == item
+    assert fake_db.upserts[-1][1]['status'] == 'Queued'
+
+
+def test_getcomics_http_429_is_reported_as_transient(monkeypatch, tmp_path):
+    class Response:
+        status_code = 429
+        url = 'https://files.example/Series%20001.cbz'
+        headers = {'Retry-After': '45'}
+
+        def raise_for_status(self):
+            raise requests.exceptions.HTTPError(
+                '429 Too Many Requests', response=self
+            )
+
+        def close(self):
+            pass
+
+    class Session:
+        def get(self, *args, **kwargs):
+            return Response()
+
+    gc = getcomics.GC.__new__(getcomics.GC)
+    gc.headers = {}
+    gc.session = Session()
+    gc.cookie_receipt = lambda: None
+    monkeypatch.setattr(mylar, 'DDL_LOCK', False)
+    monkeypatch.setattr(mylar, 'DDL_WORKER_COUNT', 3, raising=False)
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path)),
+    )
+    monkeypatch.setattr(
+        getcomics.db,
+        'DBConnection',
+        lambda: SimpleNamespace(upsert=lambda *args, **kwargs: None),
+    )
+    monkeypatch.setattr(getcomics.logger, 'warn', lambda *args, **kwargs: None)
+
+    result = gc.downloadit(
+        'release-comic',
+        'https://download.example/link',
+        'release-page',
+        issueid='issue',
+        link_type='GC-Main',
+    )
+
+    assert result['transient'] is True
+    assert result['retry_after'] == 45
+    assert result['success'] is False
 
 
 def test_single_file_pack_rejects_a_different_issue():
