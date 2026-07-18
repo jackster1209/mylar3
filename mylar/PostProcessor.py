@@ -32,6 +32,23 @@ import mylar
 from mylar import logger, db, helpers, updater, notifiers, filechecker, weeklypull, getimage
 
 
+def _explicit_issueid_for_file(parsed_issueid, supplied_issueid, comiccount):
+    """Use a queue issue id only when the download produced one comic file."""
+    if parsed_issueid is None and supplied_issueid is not None and comiccount == 1:
+        return str(supplied_issueid)
+    return parsed_issueid
+
+
+def _nested_comic_file(fl):
+    """Return the real file inside an extracted pack's optional subdirectory."""
+    if fl['sub'] is None:
+        return None
+    candidate = os.path.join(
+        fl['comiclocation'], fl['sub'], fl['comicfilename']
+    )
+    return candidate if os.path.isfile(candidate) else None
+
+
 def _manual_issue_lookup(myDB, issueid):
     """Resolve an embedded issue ID against regular issues, then annuals."""
     try:
@@ -752,8 +769,16 @@ class PostProcessor(object):
                     else:
                         logger.warn(f"Could not find file {full_filename}.  Skipping condition check.")
 
-                    if fl['issueid'] is None and self.issueid is not None:
-                        fl['issueid'] = str(self.issueid)
+                    # A direct-download pack is triggered by one issue, but that
+                    # issue id does not identify every file extracted from the
+                    # archive.  Preserve the explicit id only for a single-file
+                    # result; multi-file packs must match each parsed issue on
+                    # its own filename.
+                    resolved_issueid = _explicit_issueid_for_file(
+                        fl['issueid'], self.issueid, filelist['comiccount']
+                    )
+                    if resolved_issueid != fl['issueid']:
+                        fl['issueid'] = resolved_issueid
                         logger.info(
                             'Using explicitly supplied issueid for extracted '
                             'download: %s', self.issueid
@@ -863,6 +888,12 @@ class PostProcessor(object):
                                         t_mp = pathlib.Path(fl['comiclocation'])
                                         tpath = str(t_mp.parents[0])
                                         tname = str(pathlib.Path(fl['comiclocation']).name)
+                                    elif (
+                                        _nested_comic_file(fl) is not None
+                                        and fl['comicfilename'].lower().endswith((".cbz", ".cbr"))
+                                    ):
+                                        tname = fl['comicfilename']
+                                        tpath = os.path.join(fl['comiclocation'], fl['sub'])
                                     elif os.path.isfile(os.path.join(fl['comiclocation'], fl['comicfilename'])) and fl['comicfilename'].lower().endswith((".cbz", ".cbr")):
                                         tname = fl['comicfilename']
                                         tpath = fl['comiclocation']
