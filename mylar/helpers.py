@@ -35,6 +35,7 @@ import shutil
 import hashlib
 import gzip
 import os, errno
+import tempfile
 import urllib
 from collections import namedtuple
 from urllib.parse import urljoin
@@ -4024,6 +4025,57 @@ def statusChange(status_from, status_to, comicid=None, bulk=False, api=True):
 
     return rtnline
 
+def _verified_copy(path, dst):
+    """Copy to a temporary destination and publish only matching bytes."""
+    destination_dir = os.path.dirname(dst) or os.curdir
+    fd, temporary_dst = tempfile.mkstemp(
+        prefix='.%s.' % os.path.basename(dst),
+        suffix='.partial',
+        dir=destination_dir,
+    )
+    source_digest = hashlib.sha256()
+    try:
+        with open(path, 'rb') as source, os.fdopen(fd, 'wb') as target:
+            fd = None
+            expected_size = os.fstat(source.fileno()).st_size
+            copied_size = 0
+            while True:
+                chunk = source.read(1024 * 1024)
+                if not chunk:
+                    break
+                source_digest.update(chunk)
+                target.write(chunk)
+                copied_size += len(chunk)
+            target.flush()
+            os.fsync(target.fileno())
+
+            if copied_size != expected_size:
+                raise IOError(
+                    'source changed while copying %s' % os.path.basename(path)
+                )
+
+        destination_digest = hashlib.sha256()
+        with open(temporary_dst, 'rb') as copied:
+            while True:
+                chunk = copied.read(1024 * 1024)
+                if not chunk:
+                    break
+                destination_digest.update(chunk)
+
+        if source_digest.digest() != destination_digest.digest():
+            raise IOError(
+                'destination verification failed for %s' % os.path.basename(dst)
+            )
+
+        shutil.copymode(path, temporary_dst)
+        os.replace(temporary_dst, dst)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if os.path.exists(temporary_dst):
+            os.unlink(temporary_dst)
+
+
 def file_ops(path,dst,arc=False,one_off=False,multiple=False):
 #    # path = source path + filename
 #    # dst = destination path + filename
@@ -4048,8 +4100,7 @@ def file_ops(path,dst,arc=False,one_off=False,multiple=False):
 
     if action_op == 'copy' or (arc is True and any([action_op == 'copy', action_op == 'move'])):
         try:
-            shutil.copy( path , dst )
-#        if crc_check == mylar.filechecker.crc(dst):
+            _verified_copy(path, dst)
         except Exception as e:
             logger.error('[%s] error : %s' % (action_op, e))
             return False
@@ -4057,8 +4108,16 @@ def file_ops(path,dst,arc=False,one_off=False,multiple=False):
 
     elif action_op == 'move':
         try:
-            shutil.move( path , dst )
-#        if crc_check == mylar.filechecker.crc(dst):
+            if os.path.abspath(path) == os.path.abspath(dst):
+                return True
+            _verified_copy(path, dst)
+            try:
+                os.unlink(path)
+            except OSError as e:
+                logger.warn(
+                    '[MOVE] verified destination, but could not remove source %s: %s'
+                    % (path, e)
+                )
         except Exception as e:
             logger.error('[MOVE] error : %s' % e)
             return False
@@ -4082,7 +4141,7 @@ def file_ops(path,dst,arc=False,one_off=False,multiple=False):
                     if e.errno == errno.EXDEV:
                         logger.warn('[' + str(e) + '] Hardlinking failure. Could not create hardlink - dropping down to copy mode so that this operation can complete. Intervention is required if you wish to continue using hardlinks.')
                         try:
-                            shutil.copy( path, dst )
+                            _verified_copy(path, dst)
                             logger.fdebug('Successfully copied file to : ' + dst)
                             return True
                         except Exception as e:
