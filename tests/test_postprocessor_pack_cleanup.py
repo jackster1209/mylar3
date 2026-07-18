@@ -33,3 +33,19 @@ def test_completed_ddl_pack_cleanup_refuses_unscoped_or_external_path(tmp_path):
     )
     assert unscoped.exists()
     assert external.exists()
+
+
+def test_shared_cache_root_is_never_treated_as_disposable(tmp_path):
+    cache = tmp_path / 'cache'
+    cache.mkdir()
+
+    assert PostProcessor._is_shared_cache_root(str(cache), str(cache))
+    assert not PostProcessor._is_shared_cache_root(
+        str(cache / 'download'), str(cache)
+    )
+
+
+def test_ddl_pack_cleanup_expects_pending_files_until_pack_finishes():
+    assert PostProcessor._is_ddl_pack_cleanup(True, None, '42488')
+    assert not PostProcessor._is_ddl_pack_cleanup(True, '290431', '42488')
+    assert not PostProcessor._is_ddl_pack_cleanup(False, None, '42488')

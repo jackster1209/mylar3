@@ -130,6 +130,18 @@ def _cleanup_completed_ddl_pack(pack_path, ddl_location):
     return True
 
 
+def _is_shared_cache_root(path, ddl_location):
+    """Return whether cleanup reached Mylar's shared DDL cache directory."""
+    if not path or not ddl_location:
+        return False
+    return os.path.realpath(path) == os.path.realpath(ddl_location)
+
+
+def _is_ddl_pack_cleanup(ddl, issueid, comicid):
+    """Return whether files are expected to remain until pack processing ends."""
+    return bool(ddl and issueid is None and comicid is not None)
+
+
 def _ddl_pack_issue_bounds(pack_numbers):
     """Return Mylar integer bounds for a persisted issue range."""
     if not pack_numbers:
@@ -512,7 +524,9 @@ class PostProcessor(object):
                             logger.warn('%s [%s] Unable to remove file : %s' % (self.module, e, os.path.join(tmp_folder, filename)))
 
                 elif mylar.CONFIG.FILE_OPTS == 'move' and all([del_nzbdir is True, self.nzb_name != 'Manual Run']): #tmp_folder != self.nzb_folder]):
-                    if not os.listdir(tmp_folder):
+                    if not os.listdir(tmp_folder) and not _is_shared_cache_root(
+                        tmp_folder, mylar.CONFIG.DDL_LOCATION
+                    ):
                         logger.fdebug('%s Tidying up. Deleting original folder location : %s' % (self.module, tmp_folder))
                         shutil.rmtree(tmp_folder)
                         self._log("Removed temporary directory : %s" % tmp_folder)
@@ -525,7 +539,13 @@ class PostProcessor(object):
                                 except Exception as e:
                                     logger.warn('%s [%s] Unable to remove file : %s' % (self.module, e, os.path.join(tmp_folder, filename)))
                                 else:
-                                    if not os.listdir(tmp_folder):
+                                    if _is_shared_cache_root(tmp_folder, mylar.CONFIG.DDL_LOCATION):
+                                       logger.fdebug(
+                                           '%s Retaining shared DDL cache root after '
+                                           'removing the completed download: %s'
+                                           % (self.module, tmp_folder)
+                                       )
+                                    elif not os.listdir(tmp_folder):
                                        if os.path.join(mylar.CONFIG.DDL_LOCATION, 'mega') == tmp_folder:
                                            logger.fdebug('%s Tidying up. %s sub-directory not being removed as is required for mega ddl' % (self.module, tmp_folder))
                                        else:
@@ -538,11 +558,23 @@ class PostProcessor(object):
                                                logger.fdebug('%s Removed original folder location: %s' % (self.module, tmp_folder))
                                                self._log("Removed temporary directory : " + tmp_folder)
                                     else:
-                                        self._log('Failed to remove temporary directory: ' + tmp_folder)
-                                        logger.error('%s %s not empty. Skipping removal of directory - this will either be caught in further post-processing or it will have to be manually deleted.' % (self.module, tmp_folder))
+                                        if _is_ddl_pack_cleanup(self.ddl, self.issueid, self.comicid):
+                                            logger.fdebug(
+                                                '%s Pack directory still contains pending issues: %s'
+                                                % (self.module, tmp_folder)
+                                            )
+                                        else:
+                                            self._log('Failed to remove temporary directory: ' + tmp_folder)
+                                            logger.error('%s %s not empty. Skipping removal of directory - this will either be caught in further post-processing or it will have to be manually deleted.' % (self.module, tmp_folder))
                         else:
-                            self._log('Failed to remove temporary directory: ' + tmp_folder)
-                            logger.error('%s %s not empty. Skipping removal of directory - this will either be caught in further post-processing or it will have to be manually deleted.' % (self.module, tmp_folder))
+                            if _is_ddl_pack_cleanup(self.ddl, self.issueid, self.comicid):
+                                logger.fdebug(
+                                    '%s Pack directory still contains pending issues: %s'
+                                    % (self.module, tmp_folder)
+                                )
+                            else:
+                                self._log('Failed to remove temporary directory: ' + tmp_folder)
+                                logger.error('%s %s not empty. Skipping removal of directory - this will either be caught in further post-processing or it will have to be manually deleted.' % (self.module, tmp_folder))
 
             if mylar.CONFIG.ENABLE_META and all([os.path.isdir(odir), 'mylar_' in odir]):
                 #Regardless of the copy/move operation, we need to delete the files from within the cache directory, then remove the cache directory itself for the given issue.
