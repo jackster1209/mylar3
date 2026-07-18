@@ -12,4 +12,5 @@ COPY mylar/updater.py /app/mylar3/mylar/updater.py
 COPY mylar/search.py /app/mylar3/mylar/search.py
 COPY mylar/search_filer.py /app/mylar3/mylar/search_filer.py
 COPY mylar/webserve.py /app/mylar3/mylar/webserve.py
+COPY mylar/weeklypull.py /app/mylar3/mylar/weeklypull.py
 COPY data/interfaces/default/config.html /app/mylar3/data/interfaces/default/config.html

@@ -887,6 +887,17 @@ def pullitcheck(comic1off_name=None, comic1off_id=None, forcecheck=None, futurep
         logger.info("Finished checking for comics on my watchlist.")
     return {'status': 'success'}
 
+def _is_potentially_current(comic_published, force_continuing, pull_matches, current_year):
+    """Handle incomplete series metadata without crashing the weekly pull job."""
+    published = comic_published or ''
+    return (
+        'Present' in published
+        or current_year in published
+        or force_continuing == 1
+        or bool(pull_matches)
+    )
+
+
 def new_pullcheck(weeknumber, pullyear, comic1off_name=None, comic1off_id=None, forcecheck=None, issue=None):
     #the new pull method (ALT_PULL=2) already has the comicid & issueid (if available) present in the response that's polled by mylar.
     #this should be as simple as checking if the comicid exists on the given watchlist, and if so mark it as Wanted in the Upcoming table
@@ -923,7 +934,12 @@ def new_pullcheck(weeknumber, pullyear, comic1off_name=None, comic1off_id=None, 
         for watch in watchlist:
             listit = [pls for pls in pullist if str(pls) == str(watch['ComicID'])] 
             #logger.info('listit: %s' % listit)
-            if 'Present' in watch['ComicPublished'] or (helpers.now()[:4] in watch['ComicPublished']) or watch['ForceContinuing'] == 1 or len(listit) >0:
+            if _is_potentially_current(
+                watch['ComicPublished'],
+                watch['ForceContinuing'],
+                listit,
+                helpers.now()[:4],
+            ):
                 # this gets buggered up when series are named the same, and one ends in the current
                 # year, and the new series starts in the same year - ie. Avengers
                 # lets' grab the latest issue date and see how far it is from current
