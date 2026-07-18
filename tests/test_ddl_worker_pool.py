@@ -1,4 +1,5 @@
 import queue
+import zipfile
 from types import SimpleNamespace
 from unittest import mock
 
@@ -421,3 +422,50 @@ def test_startup_recovers_extracted_zip_directory(monkeypatch, tmp_path):
     payload = postprocess_queue.get_nowait()
     assert payload['nzb_folder'] == str(extracted)
     assert payload['issueid'] == 'issue'
+
+
+def test_startup_extracts_persisted_zip_before_postprocessing(
+    monkeypatch, tmp_path
+):
+    zip_name = 'Green Arrow 000-052 [__issue__].zip'
+    zip_path = tmp_path / zip_name
+    with zipfile.ZipFile(zip_path, 'w') as archive:
+        archive.writestr('Green Arrow pack/Green Arrow 001.cbr', b'cached')
+    completed = {
+        'id': '123-comic',
+        'status': 'Completed',
+        'series': 'Green Arrow #0-52',
+        'comicid': 'comic',
+        'issueid': 'issue',
+        'filename': zip_name,
+        'tmp_filename': None,
+    }
+
+    class FakeDB:
+        def select(self, sql, args=None):
+            if "status IN ('Queued', 'Downloading')" in sql:
+                return []
+            if "d.status='Completed'" in sql:
+                return [completed]
+            return []
+
+    monkeypatch.setattr(ddl.db, 'DBConnection', FakeDB)
+    monkeypatch.setattr(
+        ddl.mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path)),
+    )
+    monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
+    postprocess_queue = queue.Queue()
+
+    recovered = ddl.recover_persisted_downloads(
+        queue.Queue(), postprocess_queue
+    )
+
+    extracted = tmp_path / 'Green Arrow 000-052 [__issue__]'
+    assert recovered == {'downloads': 0, 'postprocessing': 1}
+    assert not zip_path.exists()
+    assert (extracted / 'Green Arrow pack' / 'Green Arrow 001.cbr').exists()
+    payload = postprocess_queue.get_nowait()
+    assert payload['nzb_folder'] == str(extracted)
+    assert payload['nzb_name'] == extracted.name

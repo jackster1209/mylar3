@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import time
+import zipfile
 
 import mylar
 from .. import logger, helpers
@@ -197,17 +198,50 @@ def recover_persisted_downloads(queue, pp_queue):
         for key in ('tmp_filename', 'filename'):
             filename = _row_value(item, key)
             if filename and filename not in filenames:
-                filenames.append(filename)
                 if filename.lower().endswith('.zip'):
                     extracted = os.path.splitext(filename)[0]
                     if extracted not in filenames:
                         filenames.append(extracted)
+                filenames.append(filename)
         path = None
         for filename in filenames:
             candidate = os.path.join(mylar.CONFIG.DDL_LOCATION, filename)
-            if os.path.isfile(candidate) or os.path.isdir(candidate):
+            if os.path.isdir(candidate):
                 path = candidate
                 break
+            if not os.path.isfile(candidate):
+                continue
+            if not candidate.lower().endswith('.zip'):
+                path = candidate
+                break
+
+            extracted = os.path.splitext(candidate)[0]
+            logger.info(
+                '[DDL-STARTUP-RECOVERY] Extracting persisted ZIP pack to %s.',
+                extracted,
+            )
+            try:
+                with zipfile.ZipFile(candidate, 'r') as zip_file:
+                    zip_file.extractall(extracted)
+            except (OSError, zipfile.BadZipFile) as error:
+                logger.warn(
+                    '[DDL-STARTUP-RECOVERY] Unable to extract persisted ZIP '
+                    'pack %s: %s',
+                    candidate,
+                    error,
+                )
+                continue
+            try:
+                os.remove(candidate)
+            except OSError as error:
+                logger.warn(
+                    '[DDL-STARTUP-RECOVERY] Extracted %s but could not remove '
+                    'the source ZIP: %s',
+                    candidate,
+                    error,
+                )
+            path = extracted
+            break
         if path is None or path in seen_paths:
             continue
         seen_paths.add(path)
