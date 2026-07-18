@@ -389,6 +389,7 @@ def _ddl_worker(queue, link_type_failure):
                 filecondition = helpers.check_file_condition(ddzstat['path'])
                 if not filecondition['status']:
                     logger.warn(f"CRC Check: File {ddzstat['path']} failed condition check ({filecondition['quality']}).  Marking as failed.")
+                    _remove_failed_download_artifact(ddzstat.get('path'))
                     ddzstat['success'] = False
                     ddzstat['link_type_failure'] = item['link_type']
 
@@ -584,6 +585,29 @@ def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
     except ValueError:
         pass
     ddl_cleanup(item['id'])
+
+
+def _remove_failed_download_artifact(path):
+    """Remove a provider response that failed archive validation.
+
+    Direct-download hosts can return a small HTML or JSON error body with a
+    successful HTTP response.  Keeping that body under the expected comic
+    filename wastes cache space and can confuse a later retry that uses a
+    different host.
+    """
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        os.remove(path)
+    except OSError as e:
+        logger.warn(
+            '[DDL-CACHE] Unable to remove rejected download artifact %s: %s',
+            path,
+            e,
+        )
+        return False
+    logger.info('[DDL-CACHE] Removed rejected download artifact: %s', path)
+    return True
 
 
 def ddl_cleanup(record_id):

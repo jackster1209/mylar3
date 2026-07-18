@@ -213,6 +213,16 @@ def test_single_file_pack_rejects_a_different_issue():
     )
 
 
+def test_failed_download_artifact_is_removed(monkeypatch, tmp_path):
+    artifact = tmp_path / 'Series 001.cbz'
+    artifact.write_text('{"success": false, "value": "rate_limited"}')
+    monkeypatch.setattr(ddl.logger, 'info', lambda *args, **kwargs: None)
+
+    assert ddl._remove_failed_download_artifact(str(artifact)) is True
+    assert not artifact.exists()
+    assert ddl._remove_failed_download_artifact(str(artifact)) is False
+
+
 def test_parallel_downloader_starts_configured_workers(monkeypatch):
     work_queue = queue.Queue()
     calls = []
