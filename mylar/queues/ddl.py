@@ -12,6 +12,16 @@ from mylar import db, getcomics
 from mylar.downloaders import mediafire, mega, pixeldrain
 
 
+_DOWNLOAD_LOCKS = {}
+_DOWNLOAD_LOCKS_GUARD = threading.Lock()
+
+
+def _download_record_lock(record_id):
+    """Return the process-local lock that serializes one ddl_info row."""
+    with _DOWNLOAD_LOCKS_GUARD:
+        return _DOWNLOAD_LOCKS.setdefault(str(record_id), threading.Lock())
+
+
 def ddl_worker_count():
     """Return the bounded number of concurrent direct-download workers."""
     raw_count = os.environ.get('MYLAR_DDL_WORKERS', '1')
@@ -60,6 +70,19 @@ def _ddl_worker(queue, link_type_failure):
             if item == 'exit':
                 logger.info('Cleaning up workers for shutdown')
                 break
+
+            record_lock = _download_record_lock(item['id'])
+            record_lock.acquire()
+            current = myDB.selectone(
+                'SELECT status FROM ddl_info WHERE id=?', [item['id']]
+            ).fetchone()
+            if current is not None and current['status'] == 'Completed':
+                logger.info(
+                    '[DDL-QUEUE] Skipping duplicate completed queue item: %s',
+                    item['id'],
+                )
+                record_lock.release()
+                continue
 
             if item['id'] not in mylar.DDL_QUEUED:
                 mylar.DDL_QUEUED.append(item['id'])
@@ -206,6 +229,7 @@ def _ddl_worker(queue, link_type_failure):
                     logger.info('[Status: %s] Failed to download item from %s : %s ' % (ddzstat['success'], item['site'], ddzstat))
                     myDB.action('DELETE FROM ddl_info where id=?', [item['id']])
                     mylar.search.FailedMark(item['issueid'], item['comicid'], item['id'], ddzstat['filename'], item['site'])
+            record_lock.release()
         else:
             time.sleep(5)
 

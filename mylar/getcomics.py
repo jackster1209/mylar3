@@ -24,6 +24,7 @@ import errno
 import re
 import time
 import datetime
+import unicodedata
 from bs4 import BeautifulSoup
 import requests
 import zipfile
@@ -62,6 +63,26 @@ def _normalize_getcomics_text(value):
     value = str(value).translate(_GETCOMICS_DASHES)
     value = value.replace('\xa0', ' ').replace('\u200b', '')
     return re.sub(r'\s+', ' ', value).strip()
+
+
+def _getcomics_slug(value):
+    """Build the predictable ASCII slug used by GetComics issue pages."""
+    normalized = unicodedata.normalize('NFKD', _normalize_getcomics_text(value))
+    ascii_value = normalized.encode('ascii', 'ignore').decode('ascii')
+    ascii_value = ascii_value.replace('&', ' and ')
+    return re.sub(r'-+', '-', re.sub(r'[^a-z0-9]+', '-', ascii_value.lower())).strip('-')
+
+
+def _direct_issue_years(year, use_fuzzy=None):
+    """Return likely slug years, widening only for explicitly fuzzy series."""
+    try:
+        base_year = int(year)
+    except (TypeError, ValueError):
+        return []
+    years = [base_year]
+    if str(use_fuzzy) == '1':
+        years.extend([base_year - 1, base_year + 1, base_year - 2, base_year + 2])
+    return years
 
 
 def _parse_issue_pack_title(title):
@@ -752,6 +773,22 @@ class GC(object):
                 #add it in 1st so that packs will get searched for (hopefully first)
                 self.search_format.insert(0, '%s %s' % (self.query['comicname'], self.query['year']))
 
+            direct_match = search_filer.search_check().check_for_first_result(
+                self.direct_issue_results(is_info),
+                is_info,
+                prefer_pack=prefer_pack,
+            )
+            if direct_match is not None:
+                logger.info(
+                    '[DDL-DIRECT-ISSUE] Found predictable issue page for %s #%s.',
+                    self.query.get('comicname'),
+                    self.query.get('issue'),
+                )
+                verified_matches = [direct_match]
+                if prefer_pack:
+                    return sorted(verified_matches, key=itemgetter('pack'), reverse=True)
+                return sorted(verified_matches, key=itemgetter('pack'), reverse=False)
+
             for sf in self.search_format:
                 verified_matches = []
                 sf_issue = self.query['issue']
@@ -880,6 +917,107 @@ class GC(object):
             else:
                 #logger.fdebug('[PACK_PRIORITY:False] %s' % (sorted(verified_matches, key=itemgetter('pack'), reverse=False)))
                 return sorted(verified_matches, key=itemgetter('pack'), reverse=False)
+
+    def direct_issue_results(self, is_info):
+        """Probe predictable issue URLs before relying on WordPress search."""
+        if (
+            is_info is None
+            or is_info.get('chktpb') != 0
+            or self.query.get('issue') in (None, 'None')
+        ):
+            return
+
+        comic_slug = _getcomics_slug(self.query.get('comicname'))
+        issue_slug = _getcomics_slug(self.query.get('issue'))
+        if not comic_slug or not issue_slug:
+            return
+
+        categories = ['other-comics', 'marvel', 'dc']
+        comicid = is_info.get('ComicID')
+        if comicid:
+            comic = db.DBConnection().selectone(
+                'SELECT ComicPublisher FROM comics WHERE ComicID=?', [comicid]
+            ).fetchone()
+            publisher = comic['ComicPublisher'].lower() if comic else ''
+            if 'marvel' in publisher:
+                categories = ['marvel']
+            elif publisher == 'dc' or publisher.startswith('dc '):
+                categories = ['dc']
+
+        for year in _direct_issue_years(
+            self.query.get('year'), is_info.get('UseFuzzy')
+        ):
+            slug = '%s-%s-%s' % (comic_slug, issue_slug, year)
+            for category in categories:
+                url = '%s/%s/%s/' % (self.url.rstrip('/'), category, slug)
+                response = self.session.get(
+                    url,
+                    verify=True,
+                    headers=self.headers,
+                    timeout=(30, 30),
+                )
+                if response.status_code != 200:
+                    continue
+
+                soup = BeautifulSoup(response.text, 'html.parser')
+                canonical = soup.find('meta', property='og:url')
+                body_classes = soup.body.get('class', []) if soup.body else []
+                post_id = re.search(r'postid-(\d+)', str(body_classes))
+                if (
+                    canonical is None
+                    or canonical.get('content', '').rstrip('/') != url.rstrip('/')
+                    or post_id is None
+                ):
+                    continue
+
+                title_meta = soup.find('meta', property='og:title')
+                title = _normalize_getcomics_text(
+                    title_meta.get('content') if title_meta else ''
+                )
+                title = re.sub(r'\s+-\s+GetComics$', '', title, flags=re.I)
+                pack_info = self.check_for_pack(
+                    title, issue_in_pack=self.query.get('issue')
+                )
+                if pack_info is None:
+                    continue
+
+                text_content = ' '.join(soup.get_text(' ', strip=True).split())
+                size_match = re.search(
+                    r'Size\s*:\s*([0-9.]+)\s*(MB|GB)', text_content, re.I
+                )
+                size = '0M'
+                if size_match:
+                    suffix = 'M' if size_match.group(2).upper() == 'MB' else 'G'
+                    size = '%s%s' % (size_match.group(1), suffix)
+
+                published = soup.find('meta', property='article:published_time')
+                published_date = (
+                    published.get('content', '')[:10]
+                    if published is not None
+                    else '%s-01-01' % year
+                )
+                try:
+                    pubdate = datetime.datetime.strptime(
+                        published_date, '%Y-%m-%d'
+                    ).strftime('%a, %d %b %Y %H:%M:%S')
+                except ValueError:
+                    pubdate = 'Wed, 01 Jan %s 00:00:00' % year
+
+                yield {
+                    'title': pack_info['title'],
+                    'pubdate': pubdate,
+                    'filename': pack_info['filename'],
+                    'size': size,
+                    'pack': pack_info['pack'],
+                    'series': pack_info['series'],
+                    'volume': pack_info['volume'] if pack_info['pack'] else None,
+                    'gc_booktype': pack_info['gc_booktype'],
+                    'issues': pack_info['issues'],
+                    'link': url,
+                    'year': pack_info['year'],
+                    'id': post_id.group(1),
+                    'site': 'DDL(GetComics)',
+                }
 
     def loadsite(self, id, link):
 
@@ -1858,7 +1996,8 @@ class GC(object):
             mylar.DDL_LOCK = True
 
         myDB = db.DBConnection()
-        mylar.DDL_QUEUED.append(id)
+        if id not in mylar.DDL_QUEUED:
+            mylar.DDL_QUEUED.append(id)
         filename = None
         self.cookie_receipt()
         try:

@@ -1,7 +1,37 @@
+import queue
 from unittest import mock
 
 from mylar import helpers
 from mylar.queues import ddl
+
+
+def test_download_record_lock_is_scoped_to_queue_id():
+    assert ddl._download_record_lock('same') is ddl._download_record_lock('same')
+    assert ddl._download_record_lock('same') is not ddl._download_record_lock('other')
+
+
+def test_worker_skips_a_duplicate_row_already_completed():
+    work = queue.Queue()
+    work.put({'id': 'done'})
+    work.put('exit')
+    database = mock.Mock()
+    database.selectone.return_value.fetchone.return_value = {
+        'status': 'Completed'
+    }
+
+    with (
+        mock.patch.object(ddl.db, 'DBConnection', return_value=database),
+        mock.patch.object(ddl.mylar, 'DDL_LOCK', False),
+        mock.patch.object(ddl.mylar, 'DDL_QUEUED', []),
+        mock.patch.object(ddl.logger, 'info') as log,
+    ):
+        ddl._ddl_worker(work, {})
+
+    database.upsert.assert_not_called()
+    assert any(
+        'Skipping duplicate completed queue item' in str(call)
+        for call in log.call_args_list
+    )
 
 
 def test_finalize_exhausted_getcomics_marks_failed_and_clears_runtime_state():

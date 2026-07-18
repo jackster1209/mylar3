@@ -1,6 +1,7 @@
 import pytest
 from bs4 import BeautifulSoup
 from types import SimpleNamespace
+from unittest import mock
 
 import mylar
 from mylar import getcomics
@@ -162,6 +163,59 @@ def test_retry_queue_ids_reuse_the_existing_record():
     assert getcomics._ddl_retry_queue_id('24781-85318', 2) == (
         '24781-85318-retry-2'
     )
+
+
+def test_predictable_issue_slug_and_fuzzy_year_candidates():
+    assert getcomics._getcomics_slug('DC K.O.: The Joker vs. Red Hood') == (
+        'dc-k-o-the-joker-vs-red-hood'
+    )
+    assert getcomics._direct_issue_years('2025') == [2025]
+    assert getcomics._direct_issue_years('2023', '1') == [
+        2023,
+        2022,
+        2024,
+        2021,
+        2025,
+    ]
+
+
+def test_direct_issue_probe_builds_a_search_candidate():
+    url = 'https://getcomics.org/marvel/ultimate-black-panther-19-2025/'
+    response = mock.Mock(
+        status_code=200,
+        text=f'''<html><head>
+        <meta property="og:url" content="{url}">
+        <meta property="og:title" content="Ultimate Black Panther #19 (2025) – GetComics">
+        <meta property="article:published_time" content="2025-08-20T05:48:06+00:00">
+        </head><body class="postid-376439">Size : 44 MB</body></html>''',
+    )
+    database = mock.Mock()
+    database.selectone.return_value.fetchone.return_value = {
+        'ComicPublisher': 'Marvel'
+    }
+    gc = getcomics.GC.__new__(getcomics.GC)
+    gc.query = {
+        'comicname': 'Ultimate Black Panther',
+        'issue': '19',
+        'year': '2025',
+    }
+    gc.url = 'https://getcomics.org'
+    gc.headers = {}
+    gc.session = mock.Mock()
+    gc.session.get.return_value = response
+    gc.pack_receipts = []
+
+    with mock.patch.object(getcomics.db, 'DBConnection', return_value=database):
+        results = list(
+            gc.direct_issue_results(
+                {'chktpb': 0, 'ComicID': '156647', 'UseFuzzy': None}
+            )
+        )
+
+    assert len(results) == 1
+    assert results[0]['id'] == '376439'
+    assert results[0]['link'] == url
+    assert results[0]['size'] == '44M'
 
 
 def test_only_numbered_title_only_fallback_has_page_limit():
