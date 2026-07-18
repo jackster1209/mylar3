@@ -787,3 +787,16 @@ def test_response_total_size_uses_length_for_full_response():
         headers = {'Content-Length': '44386383'}
 
     assert getcomics._response_total_size(Response()) == 44386383
+
+
+def test_resume_at_remote_eof_recognizes_complete_local_file(tmp_path):
+    path = tmp_path / 'Aquaman 029.zip'
+    path.write_bytes(b'x' * 20)
+
+    class Response:
+        status_code = 416
+        headers = {'Content-Range': 'bytes */20'}
+
+    assert getcomics._response_total_size(Response()) == 20
+    assert getcomics._resume_is_already_complete(Response(), 20, path)
+    assert not getcomics._resume_is_already_complete(Response(), 19, path)

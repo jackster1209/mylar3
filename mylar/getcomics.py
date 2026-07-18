@@ -71,7 +71,9 @@ def _response_total_size(response):
         content_range = response.headers.get('Content-Range', '')
     except AttributeError:
         content_range = ''
-    match = re.match(r'bytes\s+\d+-\d+/(\d+|\*)', content_range, re.I)
+    match = re.match(
+        r'bytes\s+(?:\d+-\d+|\*)/(\d+|\*)', content_range, re.I
+    )
     if match and match.group(1) != '*':
         total = int(match.group(1))
         if total > 0:
@@ -79,6 +81,19 @@ def _response_total_size(response):
     if getattr(response, 'status_code', 200) != 206:
         return _response_content_length(response)
     return 0
+
+
+def _resume_is_already_complete(response, resume, path):
+    """Recognize an HTTP 416 response for a complete local download."""
+    if getattr(response, 'status_code', None) != 416 or resume is None:
+        return False
+    total = _response_total_size(response)
+    if not total:
+        return False
+    try:
+        return int(resume) == total == os.path.getsize(path)
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def _normalize_getcomics_text(value):
@@ -2186,17 +2201,46 @@ class GC(object):
                     stream=True,
                     timeout=(30,30)
                 )
-                t.raise_for_status()
 
-                filename = os.path.basename(
+                response_filename = os.path.basename(
                     urllib.parse.unquote(t.url)
                 )
-                if 'GetComics.INFO' in filename:
-                    filename = re.sub('GetComics.INFO', '', filename, re.I).strip()
+                if 'GetComics.INFO' in response_filename:
+                    response_filename = re.sub(
+                        'GetComics.INFO', '', response_filename, re.I
+                    ).strip()
+                response_file, response_ext = os.path.splitext(
+                    response_filename
+                )
+                response_filename = '%s[__%s__]%s' % (
+                    response_file, issueid, response_ext
+                )
+                resumed_path = os.path.join(
+                    mylar.CONFIG.DDL_LOCATION, response_filename
+                )
+                if _resume_is_already_complete(t, resume, resumed_path):
+                    remote_filesize = _response_total_size(t)
+                    myDB.upsert(
+                        'ddl_info',
+                        {
+                            'filename': response_filename,
+                            'remote_filesize': remote_filesize,
+                        },
+                        {'id': id},
+                    )
+                    logger.info(
+                        '[DDL-RESUME] Local file is already complete at %s '
+                        'bytes; continuing to validation.',
+                        remote_filesize,
+                    )
+                    t.close()
+                    mylar.DDL_LOCK = False
+                    return self.zip_zip(
+                        id, resumed_path, response_filename
+                    )
+                t.raise_for_status()
 
-                if filename is not None:
-                    file, ext = os.path.splitext(filename)
-                    filename = '%s[__%s__]%s' % (file, issueid, ext)
+                filename = response_filename
 
                 logger.fdebug('filename: %s' % filename)
 
