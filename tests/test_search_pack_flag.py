@@ -61,3 +61,21 @@ def test_getcomics_issue_pack_matches_digital_series_booktype():
     assert checker._booktype_matches('Digital', 'issue') is True
     assert checker._booktype_matches('Print', 'issue') is True
     assert checker._booktype_matches('Digital', 'TPB') is False
+
+
+@pytest.mark.unit
+def test_scheduler_queues_only_one_issue_per_pack_enabled_series():
+    queued_pack_series = set()
+
+    assert search._skip_duplicate_pack_queue(True, 'want', '42488', queued_pack_series) is False
+    assert search._skip_duplicate_pack_queue(True, 'want', '42488', queued_pack_series) is True
+    assert queued_pack_series == {'42488'}
+
+
+@pytest.mark.unit
+def test_scheduler_does_not_limit_non_pack_or_non_issue_searches():
+    queued_pack_series = set()
+
+    assert search._skip_duplicate_pack_queue(False, 'want', '42488', queued_pack_series) is False
+    assert search._skip_duplicate_pack_queue(True, 'story_arc', '42488', queued_pack_series) is False
+    assert queued_pack_series == set()

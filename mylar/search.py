@@ -1578,6 +1578,16 @@ def verification(verified_matches, is_info):
     return is_info #foundc
 
 
+def _skip_duplicate_pack_queue(allow_packs, mode, comicid, queued_pack_series):
+    """Limit scheduled issue searches to one at a time for pack-enabled series."""
+    if not allow_packs or mode != 'want':
+        return False
+    if comicid in queued_pack_series:
+        return True
+    queued_pack_series.add(comicid)
+    return False
+
+
 def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
     if rsschecker == 'yes':
         while mylar.SEARCHLOCK is True:
@@ -1823,6 +1833,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
 
             # to-do: re-order the results list so it's most recent to least recent.
             rss_queue = []
+            queued_pack_series = set()
             if len(search_skip) > 0:
                 logger.info(
                     'The following series have been skipped due to either being'
@@ -1966,6 +1977,18 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                         DateAdded = result['DateAdded']
 
                     if rsschecker is None and DateAdded >= mylar.SEARCH_TIER_DATE:
+                        if _skip_duplicate_pack_queue(
+                            AllowPacks,
+                            result['mode'],
+                            result['ComicID'],
+                            queued_pack_series,
+                        ):
+                            logger.fdebug(
+                                '[TIER1] Pack search already queued for %s '
+                                '[ComicID:%s]; deferring issue #%s to a later scan.'
+                                % (comicname, result['ComicID'], result['Issue_Number'])
+                            )
+                            continue
                         logger.fdebug(
                             '[TIER1] Adding: %s #%s [ComicID:%s / IssueiD: %s][ %s >= %s]'
                             % (comicname, result['Issue_Number'], result['ComicID'], result['IssueID'], DateAdded, mylar.SEARCH_TIER_DATE)
