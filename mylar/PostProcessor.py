@@ -329,6 +329,10 @@ class PostProcessor(object):
         self.extensions = tuple(x for x in self.extensions if x not in mylar.CONFIG.IGNORE_SEARCH_WORDS)
 
         self.failed_files = 0
+        # Metadata tagging is best-effort.  Keep its failures separate from
+        # post-processing failures so a successfully moved DDL pack can still
+        # be reported as successful and have its extracted cache removed.
+        self.metadata_failed_files = 0
         self.log = ''
         if issueid is not None:
             self.issueid = issueid
@@ -351,6 +355,10 @@ class PostProcessor(object):
         """
 #        logger.log(message, level)
         self.log += message + '\n'
+
+    def _record_metadata_failure(self):
+        """Record a best-effort tag failure without failing file delivery."""
+        self.metadata_failed_files += 1
 
     def _run_pre_scripts(self, nzb_name, nzb_folder, seriesmetadata, filename, file_path):
         """
@@ -2566,6 +2574,12 @@ class PostProcessor(object):
                         dupthis = None
 
                 m_event = None
+                if self.metadata_failed_files:
+                    logger.warn(
+                        '%s Metadata tagging was skipped or failed for %s '
+                        'successfully post-processed issue(s).'
+                        % (module, self.metadata_failed_files)
+                    )
                 if self.failed_files == 0:
                     if all([self.comicid is not None, self.issueid is None]):
                         try:
@@ -3295,7 +3309,7 @@ class PostProcessor(object):
                 if pcheck == "fail":
                     self._log("Unable to write metadata successfully - check mylar.log file. Attempting to continue without tagging...")
                     logger.fdebug('%s Unable to write metadata successfully - check mylar.log file. Attempting to continue without tagging...' %module)
-                    self.failed_files +=1
+                    self._record_metadata_failure()
                     #we need to set this to the cbz file since not doing it will result in nothing getting moved.
                     #not sure how to do this atm
                 elif any([pcheck == "unrar error", pcheck == "corrupt"]):

@@ -49,3 +49,14 @@ def test_ddl_pack_cleanup_expects_pending_files_until_pack_finishes():
     assert PostProcessor._is_ddl_pack_cleanup(True, None, '42488')
     assert not PostProcessor._is_ddl_pack_cleanup(True, '290431', '42488')
     assert not PostProcessor._is_ddl_pack_cleanup(False, None, '42488')
+
+
+def test_metadata_failure_does_not_mark_post_processing_failed():
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    processor.failed_files = 0
+    processor.metadata_failed_files = 0
+
+    processor._record_metadata_failure()
+
+    assert processor.metadata_failed_files == 1
+    assert processor.failed_files == 0
