@@ -2,6 +2,7 @@ FROM lscr.io/linuxserver/mylar3@sha256:1f76b1881ffcb6d7bd409ee0fd36113246ed68a93
 
 # Overlay only the files changed by the personal branch. The pinned LSIO base
 # supplies the runtime, dependencies, init system, and matching upstream code.
+COPY mylar/api.py /app/mylar3/mylar/api.py
 COPY mylar/config.py /app/mylar3/mylar/config.py
 COPY mylar/getcomics.py /app/mylar3/mylar/getcomics.py
 COPY mylar/helpers.py /app/mylar3/mylar/helpers.py
