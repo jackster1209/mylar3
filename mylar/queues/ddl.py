@@ -166,10 +166,14 @@ def recover_persisted_downloads(queue, pp_queue):
             filename = _row_value(item, key)
             if filename and filename not in filenames:
                 filenames.append(filename)
+                if filename.lower().endswith('.zip'):
+                    extracted = os.path.splitext(filename)[0]
+                    if extracted not in filenames:
+                        filenames.append(extracted)
         path = None
         for filename in filenames:
             candidate = os.path.join(mylar.CONFIG.DDL_LOCATION, filename)
-            if os.path.isfile(candidate):
+            if os.path.isfile(candidate) or os.path.isdir(candidate):
                 path = candidate
                 break
         if path is None or path in seen_paths:
@@ -373,7 +377,7 @@ def _ddl_worker(queue, link_type_failure):
                         mylar.PP_QUEUE.put({'nzb_name':     os.path.basename(ddzstat['path']),
                                             'nzb_folder':   ddzstat['path'],
                                             'failed':       False,
-                                            'issueid':      None,
+                                            'issueid':      item['issueid'],
                                             'comicid':      item['comicid'],
                                             'apicall':      True,
                                             'ddl':          True,

@@ -752,6 +752,13 @@ class PostProcessor(object):
                     else:
                         logger.warn(f"Could not find file {full_filename}.  Skipping condition check.")
 
+                    if fl['issueid'] is None and self.issueid is not None:
+                        fl['issueid'] = str(self.issueid)
+                        logger.info(
+                            'Using explicitly supplied issueid for extracted '
+                            'download: %s', self.issueid
+                        )
+
                     self.matched = False
                     as_d = filechecker.FileChecker()
                     as_dinfo = as_d.dynamic_replace(fl['series_name']) #helpers.conversion(fl['series_name']))
@@ -863,6 +870,7 @@ class PostProcessor(object):
                                         tname = str(pathlib.Path(fl['comiclocation']).name)
                                         tpath = fl['comiclocation']
                                 xyb = tname.find('[__')
+                                path_failure = False
                                 if xyb != -1:
                                     yyb = tname.find('__]', xyb)
                                     if yyb != -1:
@@ -874,7 +882,6 @@ class PostProcessor(object):
                                             nfilename = '%s%s' % (tname[:xyb].strip(), two_add)
                                         logger.fdebug('issueid information [%s] removed successfully: %s' % (rem_issueid, nfilename))
 
-                                    path_failure = False
                                     if self.nzb_name == 'Manual Run':
                                         if fl['sub'] is None:
                                             tpath = os.path.join(self.nzb_folder, fl['comicfilename'])
@@ -965,50 +972,53 @@ class PostProcessor(object):
                                             except Exception as e:
                                                 logger.warn('[%s] Skipping this file due to path conversion error [path: %s]/[name: %s]' % (e, tpath, tname))
                                                 path_failure = True
+                                else:
+                                    clocation = full_filename
+                                    nfilename = tname
 
-                                    if path_failure is True:
-                                        continue
+                                if path_failure is True:
+                                    continue
 
-                                    logger.fdebug('path with the issueid removed: %s' % clocation)
+                                logger.fdebug('path with the issueid removed: %s' % clocation)
 
-                                    if csi is not None:
-                                        annualtype = None
-                                        annualseries = None
-                                        if annchk == 'yes':
-                                            if 'Annual' in csi['ReleaseComicName']:
-                                                annualtype = 'Annual'
-                                            elif 'Special' in csi['ReleaseComicName']:
-                                                annualtype = 'Special'
-                                            annualseries = csi['ReleaseComicName']
-                                        else:
-                                            if 'Annual' in csi['ComicName']:
-                                                annualtype = 'Annual'
-                                            elif 'Special' in csi['ComicName']:
-                                                annualtype = 'Special'
+                                if csi is not None:
+                                    annualtype = None
+                                    annualseries = None
+                                    if annchk == 'yes':
+                                        if 'Annual' in csi['ReleaseComicName']:
+                                            annualtype = 'Annual'
+                                        elif 'Special' in csi['ReleaseComicName']:
+                                            annualtype = 'Special'
+                                        annualseries = csi['ReleaseComicName']
+                                    else:
+                                        if 'Annual' in csi['ComicName']:
+                                            annualtype = 'Annual'
+                                        elif 'Special' in csi['ComicName']:
+                                            annualtype = 'Special'
 
-                                        tmp_manual_list = {"ComicLocation":   clocation,
-                                                           "ComicID":         csi['ComicID'],
-                                                           "IssueID":         csi['IssueID'],
-                                                           "IssueNumber":     csi['Issue_Number'],
-                                                           "AnnualType":      annualtype,
-                                                           "AnnualSeries":    annualseries,
-                                                           "ComicName":       csi['ComicName'],
-                                                           "AgeRating":       csi['AgeRating'],
-                                                           "Series":          fl['series_name'],
-                                                           "SeriesYear":      csi['ComicYear'],
-                                                           "AltSeries":       fl['alt_series'],
-                                                           "One-Off":         False,
-                                                           "ForcedMatch":     True}
+                                    tmp_manual_list = {"ComicLocation":   clocation,
+                                                       "ComicID":         csi['ComicID'],
+                                                       "IssueID":         csi['IssueID'],
+                                                       "IssueNumber":     csi['Issue_Number'],
+                                                       "AnnualType":      annualtype,
+                                                       "AnnualSeries":    annualseries,
+                                                       "ComicName":       csi['ComicName'],
+                                                       "AgeRating":       csi['AgeRating'],
+                                                       "Series":          fl['series_name'],
+                                                       "SeriesYear":      csi['ComicYear'],
+                                                       "AltSeries":       fl['alt_series'],
+                                                       "One-Off":         False,
+                                                       "ForcedMatch":     True}
 
-                                    if story_the_arcs is True:
-                                        if tmp_manual_list:
-                                            if tmp_manual_list['IssueID'] == tmp_the_arc['IssueID']:
-                                                tmp_manual_list['IssueArcID'] = ssi['IssueArcID']
-                                        else:
-                                            tmp_the_arc["ComicLocation"] = clocation
-                                            tmp_the_arc["Filename"] = nfilename
-                                    if tmp_oneoff is not None:
-                                        tmp_oneoff['ComicLocation'] = clocation
+                                if story_the_arcs is True:
+                                    if tmp_manual_list:
+                                        if tmp_manual_list['IssueID'] == tmp_the_arc['IssueID']:
+                                            tmp_manual_list['IssueArcID'] = ssi['IssueArcID']
+                                    else:
+                                        tmp_the_arc["ComicLocation"] = clocation
+                                        tmp_the_arc["Filename"] = nfilename
+                                if tmp_oneoff is not None:
+                                    tmp_oneoff['ComicLocation'] = clocation
 
                             if tmp_manual_list:
                                 manual_list.append(tmp_manual_list)
