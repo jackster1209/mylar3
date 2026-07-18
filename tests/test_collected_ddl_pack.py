@@ -66,6 +66,19 @@ def test_ddl_pack_issue_bounds_handles_common_range_formats():
     assert PostProcessor._ddl_pack_issue_bounds('Volume 1') is None
 
 
+def test_recovered_pack_uses_inner_comic_filename():
+    assert PostProcessor._ddl_processed_source_name(
+        'Example 001-006[__issue-1__]',
+        {'ComicLocation': '/cache/job/Example 001-006.cbz'},
+    ) == 'Example 001-006.cbz'
+
+
+def test_direct_download_source_name_still_uses_download_name():
+    assert PostProcessor._ddl_processed_source_name(
+        'Example 001[__issue-1__].cbz', None
+    ) == 'Example 001[__issue-1__].cbz'
+
+
 def test_single_file_ddl_pack_credits_all_covered_issues(tmp_path):
     library_file = tmp_path / 'Collected 1.cbz'
     library_file.write_bytes(b'comic-data')

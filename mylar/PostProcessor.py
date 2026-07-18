@@ -193,6 +193,15 @@ def _ddl_pack_issue_bounds(pack_numbers):
     return (min(first, last), max(first, last))
 
 
+def _ddl_processed_source_name(nzb_name, manual_info):
+    """Return the comic filename represented by a post-processing item."""
+    if isinstance(manual_info, dict):
+        source_path = manual_info.get('ComicLocation')
+        if source_path:
+            return os.path.basename(source_path)
+    return os.path.basename(nzb_name) if nzb_name else nzb_name
+
+
 def _mark_single_file_ddl_pack(
     myDB, download_info, comicid, trigger_issueid, library_path, source_name=None
 ):
@@ -3596,14 +3605,14 @@ class PostProcessor(object):
                 logger.fdebug('writing: %s -- %s' % (newVal, ctrlVal))
                 myDB.upsert(updatetable, newVal, ctrlVal)
 
-            if self.ddl is True and self.nzb_name.lower().endswith(self.extensions):
+            if self.ddl is True:
                 collected_issueids = _mark_single_file_ddl_pack(
                     myDB,
                     self.download_info,
                     comicid,
                     issueid,
                     dst,
-                    source_name=self.nzb_name,
+                    source_name=_ddl_processed_source_name(self.nzb_name, ml),
                 )
                 if len(collected_issueids) > 1:
                     logger.info(
