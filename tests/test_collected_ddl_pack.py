@@ -1,4 +1,4 @@
-from mylar import PostProcessor
+from mylar import PostProcessor, updater
 
 
 class _Result:
@@ -101,3 +101,16 @@ def test_single_file_ddl_pack_requires_matching_completed_trigger(tmp_path):
         str(library_file),
     ) == []
     assert all(issue['Status'] == 'Snatched' for issue in database.issues)
+
+
+def test_rescan_recognizes_a_persisted_shared_location():
+    scan = {
+        'comiclist': [
+            {'ComicFilename': 'Collected 1.cbz'},
+            {'ComicFilename': 'Different 2.cbz'},
+        ]
+    }
+
+    assert updater._location_exists_in_scan(scan, 'Collected 1.cbz') is True
+    assert updater._location_exists_in_scan(scan, 'Missing 3.cbz') is False
+    assert updater._location_exists_in_scan(scan, None) is False

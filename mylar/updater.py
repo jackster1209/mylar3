@@ -26,6 +26,17 @@ import calendar
 import mylar
 from mylar import db, logger, helpers, filechecker
 
+
+def _location_exists_in_scan(file_catalog, location):
+    """Return whether a persisted issue location is present in this scan."""
+    if not location or not file_catalog:
+        return False
+    try:
+        comiclist = file_catalog['comiclist']
+    except (KeyError, TypeError):
+        return False
+    return any(item['ComicFilename'] == location for item in comiclist)
+
 def addvialist(queue):
     while True:
         if queue.qsize() >= 1:
@@ -1762,6 +1773,10 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
                     #elif old_status == "Archived":
                     #    issStatus = "Archived"
                     if old_status == "Downloaded":
+                        if _location_exists_in_scan(fc, chk['Location']):
+                            havefiles += 1
+                            issID_to_ignore.append(str(chk['IssueID']))
+                            continue
                         issStatus = "Archived"
                     else:
                         continue
@@ -1923,8 +1938,7 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
                 myDB.upsert(dtable, newValue, controlValue)
                 archivedissues+=1
             else:
-                tmp_location = [x['ComicLocation'] for x in fc['comiclist'] if x['ComicFilename'] == down['Location']]
-                if not tmp_location:
+                if not _location_exists_in_scan(fc, down['Location']):
                     logger.info(
                         '[%s] Changing status of #%s from Downloaded to Archived -'
                         ' cannot locate file %s' %
