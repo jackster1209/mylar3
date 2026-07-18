@@ -1,23 +1,12 @@
 FROM lscr.io/linuxserver/mylar3@sha256:1f76b1881ffcb6d7bd409ee0fd36113246ed68a935b249b43779e638f5a2ea95
 
-# Overlay only the files changed by the personal branch. The pinned LSIO base
-# supplies the runtime, dependencies, init system, and matching upstream code.
-COPY mylar/api.py /app/mylar3/mylar/api.py
-COPY mylar/config.py /app/mylar3/mylar/config.py
-COPY mylar/getcomics.py /app/mylar3/mylar/getcomics.py
-COPY mylar/helpers.py /app/mylar3/mylar/helpers.py
-COPY mylar/PostProcessor.py /app/mylar3/mylar/PostProcessor.py
-COPY mylar/process.py /app/mylar3/mylar/process.py
-COPY mylar/queues/ddl.py /app/mylar3/mylar/queues/ddl.py
-COPY mylar/updater.py /app/mylar3/mylar/updater.py
-COPY mylar/search.py /app/mylar3/mylar/search.py
-COPY mylar/search_filer.py /app/mylar3/mylar/search_filer.py
-COPY mylar/webserve.py /app/mylar3/mylar/webserve.py
-COPY mylar/weeklypull.py /app/mylar3/mylar/weeklypull.py
+# Overlay the complete application package so every custom module and import
+# stays in sync. Maintaining a hand-written changed-file list caused working
+# fixes to disappear from GHCR whenever their caller or helper was omitted.
+COPY mylar/ /app/mylar3/mylar/
 COPY data/interfaces/default/config.html /app/mylar3/data/interfaces/default/config.html
 
 # The local checkout may use a restrictive umask. Ensure copied source remains
 # readable by the unprivileged LinuxServer runtime user.
-RUN chmod 0644 /app/mylar3/mylar/*.py \
-    /app/mylar3/mylar/queues/*.py \
-    /app/mylar3/data/interfaces/default/config.html
+RUN find /app/mylar3/mylar -type f -name '*.py' -exec chmod 0644 {} + \
+    && chmod 0644 /app/mylar3/data/interfaces/default/config.html
