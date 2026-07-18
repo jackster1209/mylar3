@@ -1,4 +1,5 @@
 import queue
+from types import SimpleNamespace
 from unittest import mock
 
 from mylar.queues import ddl
@@ -64,3 +65,99 @@ def test_parallel_downloader_starts_configured_workers(monkeypatch):
     assert ddl.mylar.DDL_WORKER_COUNT == 3
     assert all(call[0] is work_queue for call in calls)
     assert len({id(call[1]) for call in calls}) == 1
+
+
+def test_startup_recovers_downloads_and_cached_postprocessing(
+    monkeypatch, tmp_path
+):
+    interrupted = {
+        'id': '100-comic',
+        'status': 'Downloading',
+        'link': 'encrypted-link',
+        'mainlink': '100',
+        'series': 'Series #1',
+        'year': '2024',
+        'size': '40 MB',
+        'comicid': 'comic',
+        'issueid': 'issue',
+        'link_type': 'GC-Pixel',
+        'filename': 'Series 001.cbr',
+        'tmp_filename': 'Series 001[__issue__].cbr',
+        'pack': 0,
+        'issues': None,
+        'site': 'DDL(GetComics)',
+        'remote_filesize': 123,
+    }
+    cached_name = 'Series 002[__cached__].cbz'
+    (tmp_path / cached_name).write_bytes(b'cached')
+    completed = {
+        **interrupted,
+        'id': '101-comic',
+        'status': 'Completed',
+        'issueid': 'cached',
+        'tmp_filename': cached_name,
+    }
+
+    class Result:
+        def __init__(self, row):
+            self.row = row
+
+        def fetchone(self):
+            return self.row
+
+    class FakeDB:
+        def __init__(self):
+            self.upserts = []
+
+        def select(self, sql, args=None):
+            if "status IN ('Queued', 'Downloading')" in sql:
+                return [interrupted]
+            if "d.status='Completed'" in sql:
+                return [completed]
+            return []
+
+        def selectone(self, sql, args=None):
+            if 'FROM comics' in sql:
+                return Result({
+                    'ComicName': 'Series',
+                    'Corrected_Type': None,
+                    'Type': 'Print',
+                })
+            if 'FROM issues' in sql:
+                return Result({
+                    'Issue_Number': '1',
+                    'IssueDate': '2024-01-01',
+                })
+            return Result(None)
+
+        def upsert(self, table, values, control):
+            self.upserts.append((table, values, control))
+
+    fake_db = FakeDB()
+    monkeypatch.setattr(ddl.db, 'DBConnection', lambda: fake_db)
+    monkeypatch.setattr(
+        ddl.mylar,
+        'CONFIG',
+        SimpleNamespace(
+            DDL_AUTORESUME=False,
+            DDL_LOCATION=str(tmp_path),
+        ),
+    )
+    monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
+    download_queue = queue.Queue()
+    postprocess_queue = queue.Queue()
+
+    recovered = ddl.recover_persisted_downloads(
+        download_queue, postprocess_queue
+    )
+
+    assert recovered == {'downloads': 1, 'postprocessing': 1}
+    payload = download_queue.get_nowait()
+    assert payload['id'] == '100-comic'
+    assert payload['comicinfo'][0]['IssueNumber'] == '1'
+    assert payload['remote_filesize'] == 123
+    pp_payload = postprocess_queue.get_nowait()
+    assert pp_payload['nzb_folder'] == str(tmp_path / cached_name)
+    assert fake_db.upserts == [
+        ('ddl_info', {'status': 'Queued'}, {'id': '100-comic'})
+    ]

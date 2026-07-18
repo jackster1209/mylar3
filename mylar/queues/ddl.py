@@ -36,6 +36,165 @@ def ddl_worker_count():
     return max(1, min(worker_count, 4))
 
 
+def _row_value(row, key, default=None):
+    try:
+        value = row[key]
+    except (KeyError, TypeError, IndexError):
+        return default
+    return default if value is None else value
+
+
+def _persisted_comicinfo(myDB, item):
+    """Rebuild the search context needed by a persisted DDL queue row."""
+    comic = myDB.selectone(
+        "SELECT * FROM comics WHERE ComicID=? AND ComicName != 'None'",
+        [item['comicid']],
+    ).fetchone()
+    issue = myDB.selectone(
+        'SELECT * FROM issues WHERE IssueID=?', [item['issueid']]
+    ).fetchone()
+    oneoff = False
+    if issue is None:
+        issue = myDB.selectone(
+            'SELECT * FROM annuals WHERE IssueID=?', [item['issueid']]
+        ).fetchone()
+    if comic is None:
+        oneoff = True
+
+    issue_number = _row_value(issue, 'Issue_Number')
+    if issue_number is None:
+        issue_number = _row_value(issue, 'IssueNumber')
+    comic_name = _row_value(comic, 'ComicName', item['series'])
+    comic_year = _row_value(item, 'year')
+    if issue is not None:
+        issue_date = _row_value(issue, 'IssueDate')
+        if issue_date not in (None, '0000-00-00'):
+            comic_year = str(issue_date)[:4]
+    booktype = _row_value(comic, 'Corrected_Type')
+    if booktype is None:
+        booktype = _row_value(comic, 'Type', 'Print')
+
+    return ([{
+        'ComicID': item['comicid'],
+        'IssueID': item['issueid'],
+        'ComicName': comic_name,
+        'ComicYear': comic_year,
+        'IssueNumber': issue_number,
+        'booktype': booktype,
+        'pack': bool(_row_value(item, 'pack', False)),
+        'pack_numbers': _row_value(item, 'issues'),
+        'pack_issuelist': None,
+        'oneoff': oneoff,
+        'nzbid': _row_value(item, 'mainlink'),
+    }], oneoff)
+
+
+def _persisted_queue_payload(myDB, item):
+    comicinfo, oneoff = _persisted_comicinfo(myDB, item)
+    is_pack = bool(_row_value(item, 'pack', False))
+    resume = None
+    if (
+        _row_value(item, 'link_type') in ('GC-Main', 'GC-Mirror')
+        and mylar.CONFIG.DDL_AUTORESUME is True
+    ):
+        filename = _row_value(item, 'filename')
+        if filename:
+            try:
+                resume = os.path.getsize(
+                    os.path.join(mylar.CONFIG.DDL_LOCATION, filename)
+                )
+            except OSError:
+                pass
+
+    return {
+        'link': item['link'],
+        'mainlink': item['mainlink'],
+        'series': item['series'],
+        'year': item['year'],
+        'size': item['size'],
+        'comicid': item['comicid'],
+        'issueid': item['issueid'],
+        'oneoff': oneoff,
+        'id': item['id'],
+        'link_type': item['link_type'],
+        'filename': _row_value(
+            item, 'filename', _row_value(item, 'tmp_filename')
+        ),
+        'comicinfo': comicinfo,
+        'packinfo': {
+            'pack': True,
+            'pack_numbers': _row_value(item, 'issues'),
+            'pack_issuelist': None,
+            'persisted_verified': True,
+        } if is_pack else None,
+        'site': item['site'],
+        'remote_filesize': _row_value(item, 'remote_filesize', 0),
+        'resume': resume,
+    }
+
+
+def recover_persisted_downloads(queue, pp_queue):
+    """Restore interrupted DDL and post-processing work after startup."""
+    myDB = db.DBConnection()
+    interrupted = myDB.select(
+        "SELECT * FROM ddl_info WHERE status IN ('Queued', 'Downloading') "
+        "AND jd2_job_id IS NULL ORDER BY rowid"
+    )
+    recovered = 0
+    for item in interrupted:
+        if item['id'] in mylar.DDL_QUEUED:
+            continue
+        if item['status'] == 'Downloading':
+            myDB.upsert('ddl_info', {'status': 'Queued'}, {'id': item['id']})
+        payload = _persisted_queue_payload(myDB, item)
+        mylar.DDL_QUEUED.append(item['id'])
+        queue.put(payload)
+        recovered += 1
+
+    postprocess_recovered = 0
+    completed = myDB.select(
+        "SELECT d.* FROM ddl_info d JOIN issues i ON i.IssueID=d.issueid "
+        "WHERE d.status='Completed' AND i.Status='Snatched' "
+        "UNION ALL "
+        "SELECT d.* FROM ddl_info d JOIN annuals a ON a.IssueID=d.issueid "
+        "WHERE d.status='Completed' AND a.Status='Snatched'"
+    )
+    seen_paths = set()
+    for item in completed:
+        filename = _row_value(
+            item, 'tmp_filename', _row_value(item, 'filename')
+        )
+        if not filename:
+            continue
+        path = os.path.join(mylar.CONFIG.DDL_LOCATION, filename)
+        if path in seen_paths or not os.path.isfile(path):
+            continue
+        seen_paths.add(path)
+        pp_queue.put({
+            'nzb_name': filename,
+            'nzb_folder': path,
+            'failed': False,
+            'issueid': item['issueid'],
+            'comicid': item['comicid'],
+            'apicall': True,
+            'ddl': True,
+            'download_info': {'provider': 'DDL', 'id': item['id']},
+        })
+        postprocess_recovered += 1
+
+    if recovered or postprocess_recovered:
+        logger.info(
+            '[DDL-STARTUP-RECOVERY] Restored %s download(s) and %s '
+            'post-processing item(s).',
+            recovered,
+            postprocess_recovered,
+        )
+    return {
+        'downloads': recovered,
+        'postprocessing': postprocess_recovered,
+    }
+
+
 def _single_file_pack_matches_trigger(item, filename):
     """Reject a pack response that is visibly a different single issue."""
     try:

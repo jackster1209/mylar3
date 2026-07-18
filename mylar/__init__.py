@@ -44,6 +44,7 @@ from mylar import logger, versioncheckit, rsscheckit, searchit, weeklypullit, Po
 from mylar.queues import (
     ddl_downloader,
     ddl_worker_count,
+    recover_persisted_downloads,
     jd2_queue_monitor,
     nzb_monitor,
     postprocess_main,
@@ -608,6 +609,7 @@ def start():
 
             if CONFIG.ENABLE_DDL is True:
                 queue_schedule('ddl_queue', 'start')
+                recover_persisted_downloads(DDL_QUEUE, PP_QUEUE)
 
             if getattr(CONFIG, 'JD2_ENABLE', False) is True:
                 queue_schedule('jd2_queue', 'start')

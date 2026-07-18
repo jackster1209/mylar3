@@ -1,6 +1,11 @@
 """Queue worker package."""
 
-from .ddl import ddl_cleanup, ddl_downloader, ddl_worker_count
+from .ddl import (
+    ddl_cleanup,
+    ddl_downloader,
+    ddl_worker_count,
+    recover_persisted_downloads,
+)
 from .jd2 import jd2_queue_monitor
 from .nzb import cdh_monitor, nzb_monitor
 from .postprocess import postprocess_main
@@ -12,6 +17,7 @@ __all__ = [
     "ddl_downloader",
     "ddl_cleanup",
     "ddl_worker_count",
+    "recover_persisted_downloads",
     "jd2_queue_monitor",
     "postprocess_main",
     "search_queue",
