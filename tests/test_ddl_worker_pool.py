@@ -40,6 +40,10 @@ def test_single_file_pack_rejects_a_different_issue():
         item,
         'Action Comics 001-011 (2011-2012).zip',
     )
+    assert not ddl._single_file_pack_matches_trigger(
+        item,
+        'Action Comics 658 (1990-1991)[__291123__].cbz',
+    )
 
 
 def test_parallel_downloader_starts_configured_workers(monkeypatch):

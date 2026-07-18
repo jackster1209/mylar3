@@ -2282,11 +2282,20 @@ def ddl_single_file_issue_number(filename):
         return None
     name = os.path.splitext(os.path.basename(str(filename)))[0]
     name = re.sub(r'\[__[^]]+__\]', '', name)
-    if re.search(
-        r'(?<!\d)\d{1,4}(?:\.\d+)?\s*[-\u2013\u2014]\s*'
-        r'\d{1,4}(?:\.\d+)?(?!\d)',
+    for range_match in re.finditer(
+        r'(?<!\d)(\d{1,4}(?:\.\d+)?)\s*[-\u2013\u2014]\s*'
+        r'(\d{1,4}(?:\.\d+)?)(?!\d)',
         name,
     ):
+        try:
+            first = float(range_match.group(1))
+            last = float(range_match.group(2))
+        except ValueError:
+            continue
+        # Publication-year ranges are metadata, not proof that the file is a
+        # collected issue archive.
+        if 1900 <= first <= 2099 and 1900 <= last <= 2099:
+            continue
         return None
     name = re.sub(r'\([^)]*\)|\[[^]]*\]', ' ', name)
     name = re.sub(r'\s+', ' ', name).strip()
