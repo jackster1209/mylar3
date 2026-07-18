@@ -335,13 +335,6 @@ def _select_pack_download(downloads, issue_number, series_name=None):
         matches.append(download)
 
     if target_series:
-        exact = [
-            download
-            for download in matches
-            if _pack_series_key(download.get('series')) == target_series
-        ]
-        if len(exact) == 1:
-            return exact[0]
         matches = [
             download
             for download in matches
@@ -351,6 +344,30 @@ def _select_pack_download(downloads, issue_number, series_name=None):
             )
         ]
 
+    if not matches:
+        return None
+    exact_issue = [
+        download
+        for download in matches
+        if len(
+            _issue_range_from_release(
+                download.get('issues'), download.get('series')
+            )
+            or []
+        ) == 1
+    ]
+    if len(exact_issue) == 1:
+        return exact_issue[0]
+    if len(exact_issue) > 1:
+        return None
+    if target_series:
+        exact_series = [
+            download
+            for download in matches
+            if _pack_series_key(download.get('series')) == target_series
+        ]
+        if len(exact_series) == 1:
+            return exact_series[0]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -434,6 +451,76 @@ def _parse_legacy_issue_pack_links(soup):
         if key not in seen:
             seen.add(key)
             links.append(link)
+    for link in _parse_legacy_exact_issue_links(soup):
+        key = (_pack_series_key(link['series']), link['links'])
+        if key not in seen:
+            seen.add(key)
+            links.append(link)
+    return links
+
+
+def _parse_legacy_exact_issue_links(soup):
+    """Parse exact issue downloads embedded beside a broader legacy pack."""
+    links = []
+    for strong in soup.find_all('strong'):
+        label = strong.get_text(' ', strip=True)
+        match = re.match(r'^(.*?)\s+#\s*(\d{1,4})\s*$', label)
+        if match is None:
+            continue
+
+        details = strong.parent.get_text(' ', strip=True)
+        download_link = None
+        node = strong.parent.find_next_sibling()
+        while node is not None and node.name != 'hr':
+            competing_heading = node.find('strong')
+            if competing_heading is not None:
+                competing_label = competing_heading.get_text(' ', strip=True)
+                if (
+                    _parse_issue_pack_title(competing_label) is not None
+                    or re.match(
+                        r'^.*?\s+#\s*\d{1,4}\s*$', competing_label
+                    )
+                ):
+                    break
+            download_link = next(
+                (
+                    anchor
+                    for anchor in node.find_all('a', href=True)
+                    if any(
+                        marker in (
+                            '%s %s'
+                            % (
+                                anchor.get('title', ''),
+                                anchor.get_text(' ', strip=True),
+                            )
+                        ).lower()
+                        for marker in ('download now', 'main server', 'link 1')
+                    )
+                ),
+                None,
+            )
+            if download_link is not None:
+                break
+            node = node.find_next_sibling()
+        if download_link is None:
+            continue
+
+        issue_number = int(match.group(2))
+        year_match = re.search(
+            r'\bYear\s*:\s*((?:19|20)\d{2})\b', details, re.IGNORECASE
+        )
+        size_match = re.search(
+            r'\bSize\s*:\s*([\d.]+\s*(?:MB|GB))', details, re.IGNORECASE
+        )
+        links.append({
+            'series': label,
+            'site': 'download now',
+            'year': year_match.group(1) if year_match else None,
+            'issues': '#%s - %s' % (issue_number, issue_number),
+            'size': size_match.group(1) if size_match else None,
+            'links': download_link['href'],
+            'pack': False,
+        })
     return links
 
 

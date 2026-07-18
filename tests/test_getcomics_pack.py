@@ -463,6 +463,28 @@ def test_collection_ambiguous_pack_subrange_is_rejected():
 
 
 @pytest.mark.unit
+def test_legacy_pack_prefers_exact_issue_download_on_same_page():
+    soup = BeautifulSoup(
+        '''
+        <p><strong>Aquaman 000 - 033 Plus Annual</strong></p>
+        <p><a title="Download Now" href="pack-url">Download Now</a></p>
+        <p><strong>Aquaman #29</strong><br/>
+        Language : English | Year : 2014 | Size : 42 MB</p>
+        <p><a title="Download Now" href="issue-url">Download Now</a></p>
+        ''',
+        'html.parser',
+    )
+
+    selected = getcomics._select_split_legacy_pack_download(
+        soup, '29', 'Aquaman'
+    )
+
+    assert selected['links'] == 'issue-url'
+    assert selected['issues'] == '#29 - 29'
+    assert selected['pack'] is False
+
+
+@pytest.mark.unit
 def test_collection_per_series_pack_setting_enables_pack_discovery(monkeypatch):
     monkeypatch.setattr(mylar, 'CONFIG', SimpleNamespace(PACK_PRIORITY=False))
 
