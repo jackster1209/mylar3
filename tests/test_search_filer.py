@@ -196,6 +196,52 @@ def test_explicit_wrong_volume_pack_is_rejected_when_enabled():
 
 
 @pytest.mark.unit
+def test_provider_volume_pack_is_accepted_when_watch_volume_is_missing(monkeypatch):
+    monkeypatch.setattr(
+        search_filer.helpers,
+        'issue_find_ids',
+        lambda *args: {
+            'valid': True,
+            'issue_range': list(range(53)),
+            'issues': [
+                {
+                    'issueid': '290431',
+                    'int_iss': 1000,
+                    'issuenumber': '1',
+                    'issue_date': '2011-10-31',
+                    'release_date': '2011-08-31',
+                },
+                {
+                    'issueid': '529617',
+                    'int_iss': 52000,
+                    'issuenumber': '52',
+                    'issue_date': '2016-07-01',
+                    'release_date': '2016-05-25',
+                },
+            ],
+        },
+    )
+    entry = pack_entry(
+        'Action Comics Vol. 2',
+        'Action Comics Vol. 2 #0 - 52 (2012-2016)',
+        '2012-2016',
+        '#0 - 52',
+        '94385',
+    )
+    entry['series'] = 'Action Comics'
+    entry['volume'] = '2'
+    info = search_info(allow_packs=True)
+    info['ComicName'] = 'Action Comics'
+    info['ComicID'] = '42563'
+    info['ComicVersion'] = None
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
+    assert result['nzbid'] == '94385'
+
+
+@pytest.mark.unit
 def test_pack_with_disjoint_years_is_rejected_when_enabled(monkeypatch):
     monkeypatch.setattr(
         search_filer.helpers,

@@ -901,6 +901,24 @@ class search_check(object):
                     or int(F_ComicVersion) == int(S_ComicVersion)
             ):
                 logger.fdebug("We matched on versions...%s" % fndcomicversion)
+            elif all(
+                    [
+                        'DDL' in nzbprov,
+                        pack is True,
+                        ComVersChk == 0,
+                    ]
+            ):
+                # ComicVine frequently leaves ComicVersion empty for rebooted
+                # series while GetComics accurately labels the pack as Vol. 2
+                # or later.  Pack issue IDs and advertised-year overlap are
+                # validated below, and download-range safety is enforced again
+                # before queueing, so a missing watched volume should not make
+                # the correct archive undiscoverable.
+                logger.info(
+                    '[DDL-PACKS] Accepting provider volume %s because the '
+                    'watched series has no explicit volume metadata.'
+                    % F_ComicVersion
+                )
             else:
                 if any(
                        [
