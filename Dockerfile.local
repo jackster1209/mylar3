@@ -15,3 +15,9 @@ COPY mylar/search_filer.py /app/mylar3/mylar/search_filer.py
 COPY mylar/webserve.py /app/mylar3/mylar/webserve.py
 COPY mylar/weeklypull.py /app/mylar3/mylar/weeklypull.py
 COPY data/interfaces/default/config.html /app/mylar3/data/interfaces/default/config.html
+
+# The local checkout may use a restrictive umask. Ensure copied source remains
+# readable by the unprivileged LinuxServer runtime user.
+RUN chmod 0644 /app/mylar3/mylar/*.py \
+    /app/mylar3/mylar/queues/*.py \
+    /app/mylar3/data/interfaces/default/config.html
