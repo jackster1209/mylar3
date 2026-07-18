@@ -164,7 +164,7 @@ def _ddl_pack_issue_bounds(pack_numbers):
 
 
 def _mark_single_file_ddl_pack(
-    myDB, download_info, comicid, trigger_issueid, library_path
+    myDB, download_info, comicid, trigger_issueid, library_path, source_name=None
 ):
     """Credit every covered issue when a DDL pack is one collected archive."""
     if (
@@ -210,6 +210,21 @@ def _mark_single_file_ddl_pack(
     issueids = [str(issue['IssueID']) for issue in issues]
     if len(issues) < 2 or str(trigger_issueid) not in issueids:
         return []
+
+    explicit_issue = helpers.ddl_single_file_issue_number(source_name)
+    if explicit_issue is not None:
+        # The provider returned one ordinary issue rather than a collected
+        # archive.  Keep the successfully processed trigger, but do not let it
+        # stand in for every issue in the advertised pack.
+        for issue in issues:
+            if (
+                str(issue['IssueID']) != str(trigger_issueid)
+                and issue['Status'] == 'Snatched'
+            ):
+                myDB.upsert(
+                    'issues', {'Status': 'Wanted'}, {'IssueID': issue['IssueID']}
+                )
+        return [str(trigger_issueid)]
 
     location = os.path.basename(library_path)
     size = os.path.getsize(library_path)
@@ -3503,6 +3518,7 @@ class PostProcessor(object):
                     comicid,
                     issueid,
                     dst,
+                    source_name=self.nzb_name,
                 )
                 if len(collected_issueids) > 1:
                     logger.info(

@@ -98,6 +98,44 @@ def test_selected_download_rejects_range_outside_candidate():
 
 
 @pytest.mark.unit
+def test_selected_download_rejects_wrong_volume_with_absurd_range(monkeypatch):
+    comicinfo, packinfo = pack_state(last_issue=52)
+    comicinfo[0]['ComicID'] = '42563'
+    database = mock.Mock()
+    database.select.return_value = [
+        {'Int_IssueNumber': issue * 1000} for issue in range(53)
+    ]
+    monkeypatch.setattr(getcomics.db, 'DBConnection', lambda: database)
+
+    assert not getcomics._reconcile_pack_download(
+        {
+            'issues': '#0 - 904',
+            'series': 'Action Comics #0 - 904 (1938-2011)',
+        },
+        comicinfo,
+        packinfo,
+    )
+
+
+@pytest.mark.unit
+def test_selected_download_allows_pack_slightly_larger_than_watchlist(monkeypatch):
+    comicinfo, packinfo = pack_state(last_issue=52)
+    comicinfo[0]['ComicID'] = 'example'
+    database = mock.Mock()
+    database.select.return_value = [
+        {'Int_IssueNumber': issue * 1000} for issue in range(53)
+    ]
+    monkeypatch.setattr(getcomics.db, 'DBConnection', lambda: database)
+    packinfo['pack_issuelist']['issue_range'] = list(range(58))
+
+    assert getcomics._reconcile_pack_download(
+        {'issues': '#0 - 57', 'series': 'Example #0 - 57'},
+        comicinfo,
+        packinfo,
+    )
+
+
+@pytest.mark.unit
 def test_selected_download_rejects_unverifiable_pack_range():
     comicinfo, packinfo = pack_state()
 

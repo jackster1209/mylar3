@@ -21,6 +21,27 @@ def test_ddl_worker_count_rejects_invalid_values(monkeypatch):
     assert ddl.ddl_worker_count() == 1
 
 
+def test_single_file_pack_rejects_a_different_issue():
+    item = {
+        'comicinfo': [
+            {'pack': True, 'IssueNumber': '1', 'ComicName': 'Action Comics'}
+        ]
+    }
+
+    assert not ddl._single_file_pack_matches_trigger(
+        item,
+        'Action Comics 658 (1990)[__291123__].cbz',
+    )
+    assert ddl._single_file_pack_matches_trigger(
+        item,
+        'Action Comics 001 (2011)[__291123__].cbz',
+    )
+    assert ddl._single_file_pack_matches_trigger(
+        item,
+        'Action Comics 001-011 (2011-2012).zip',
+    )
+
+
 def test_parallel_downloader_starts_configured_workers(monkeypatch):
     work_queue = queue.Queue()
     calls = []

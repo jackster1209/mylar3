@@ -2270,6 +2270,37 @@ def issue_find_ids(ComicName, ComicID, pack, IssueNumber, pack_id):
     issues['valid'] = valid
     return issues
 
+
+def ddl_single_file_issue_number(filename):
+    """Return an explicit single issue number from a downloaded DDL filename.
+
+    A range such as ``001-006`` or a filename with no trailing issue number is
+    treated as a collected archive and returns ``None``.  Parenthesized years
+    and Mylar's injected issue-id marker are ignored.
+    """
+    if not filename:
+        return None
+    name = os.path.splitext(os.path.basename(str(filename)))[0]
+    name = re.sub(r'\[__[^]]+__\]', '', name)
+    if re.search(
+        r'(?<!\d)\d{1,4}(?:\.\d+)?\s*[-\u2013\u2014]\s*'
+        r'\d{1,4}(?:\.\d+)?(?!\d)',
+        name,
+    ):
+        return None
+    name = re.sub(r'\([^)]*\)|\[[^]]*\]', ' ', name)
+    name = re.sub(r'\s+', ' ', name).strip()
+    match = re.search(r'(?:^|[#\s])(\d{1,4}(?:\.\d+)?)\s*$', name)
+    if match is None:
+        return None
+    prefix = name[:match.start(1)]
+    if re.search(r'\b(?:v|vol(?:ume)?)\.?\s*$', prefix, re.I):
+        return None
+    try:
+        return int(round(float(match.group(1)) * 1000))
+    except (TypeError, ValueError):
+        return None
+
 def reverse_the_pack_snatch(pack_id, comicid, trigger_issueid=None):
     """Return an exhausted DDL job's issues to Wanted, including after restart."""
     logger.info('[REVERSE UNO] Returning issues from an exhausted pack to Wanted.')

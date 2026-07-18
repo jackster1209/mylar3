@@ -189,6 +189,49 @@ def _reconcile_pack_download(download, comicinfo, packinfo):
         )
         return False
 
+    # A title can be rebooted at issue #1 while an older volume has hundreds
+    # of issues under the same name.  GetComics search can return that older
+    # archive first (for example, Action Comics #0-904 for the 2011 series).
+    # Refuse obviously oversized ranges before any issues are marked Snatched.
+    comicid = comicinfo[0].get('ComicID') if comicinfo else None
+    if comicid is not None:
+        try:
+            watched = db.DBConnection().select(
+                'SELECT Int_IssueNumber FROM issues WHERE ComicID=?', [comicid]
+            )
+            watched_numbers = sorted(
+                {
+                    _issue_base_number(issue.get('Int_IssueNumber'))
+                    for issue in watched
+                    if _issue_base_number(issue.get('Int_IssueNumber')) is not None
+                }
+            )
+        except Exception as e:
+            logger.warn(
+                '[DDL-PACK-SAFETY] Unable to check watched issue bounds for '
+                'ComicID %s: %s' % (comicid, e)
+            )
+            watched_numbers = []
+
+        if watched_numbers:
+            watched_span = max(watched_numbers) - min(watched_numbers) + 1
+            maximum_reasonable_span = max(watched_span * 2, watched_span + 10)
+            actual_span = actual_range[-1] - actual_range[0] + 1
+            if actual_span > maximum_reasonable_span:
+                logger.warn(
+                    '[DDL-PACK-SAFETY] Selected download range #%s - %s '
+                    'contains %s issues, far beyond the watched series span '
+                    'of #%s - %s. Refusing likely wrong-volume archive.'
+                    % (
+                        actual_range[0],
+                        actual_range[-1],
+                        actual_span,
+                        watched_numbers[0],
+                        watched_numbers[-1],
+                    )
+                )
+                return False
+
     if packinfo.get('persisted_verified') is True:
         packinfo['pack_numbers'] = '#%s - %s' % (
             actual_range[0], actual_range[-1]

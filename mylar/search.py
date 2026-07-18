@@ -1397,6 +1397,7 @@ def verification(verified_matches, is_info):
                     [
                         searchresult == 'downloadchk-fail',
                         searchresult == 'double-pp',
+                        searchresult == 'ddl-fail',
                     ]
                 ):
                     is_info['foundc']['status'] = False
@@ -1408,7 +1409,6 @@ def verification(verified_matches, is_info):
                         searchresult == 'nzbget-fail',
                         searchresult == 'sab-fail',
                         searchresult == 'blackhole-fail',
-                        searchresult == 'ddl-fail',
                     ]
                 ):
                     is_info['foundc']['status'] = False

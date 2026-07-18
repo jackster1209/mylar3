@@ -77,6 +77,7 @@ def test_single_file_ddl_pack_credits_all_covered_issues(tmp_path):
         'comic-1',
         'issue-1',
         str(library_file),
+        source_name='Collected (2024).cbz',
     )
 
     assert issueids == ['issue-1', 'issue-2', 'issue-3']
@@ -85,6 +86,29 @@ def test_single_file_ddl_pack_credits_all_covered_issues(tmp_path):
     assert all(issue['ComicSize'] == 10 for issue in database.issues)
     assert database.comic_updates[-1][0]['Have'] == 3
     assert len(database.actions) == 3
+
+
+def test_single_issue_file_does_not_credit_the_whole_pack(tmp_path):
+    library_file = tmp_path / 'Example 1.cbz'
+    library_file.write_bytes(b'comic-data')
+    database = _PackDB()
+    database.issues[0]['Status'] = 'Downloaded'
+
+    issueids = PostProcessor._mark_single_file_ddl_pack(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'issue-1',
+        str(library_file),
+        source_name='Example 001 (2024)[__issue-1__].cbz',
+    )
+
+    assert issueids == ['issue-1']
+    assert database.issues[0]['Status'] == 'Downloaded'
+    assert [issue['Status'] for issue in database.issues[1:]] == [
+        'Wanted',
+        'Wanted',
+    ]
 
 
 def test_single_file_ddl_pack_requires_matching_completed_trigger(tmp_path):

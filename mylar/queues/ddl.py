@@ -36,6 +36,27 @@ def ddl_worker_count():
     return max(1, min(worker_count, 4))
 
 
+def _single_file_pack_matches_trigger(item, filename):
+    """Reject a pack response that is visibly a different single issue."""
+    try:
+        if item['comicinfo'][0]['pack'] is not True:
+            return True
+        downloaded_issue = helpers.ddl_single_file_issue_number(filename)
+        if downloaded_issue is None:
+            return True
+        try:
+            requested_issue = helpers.issue_number_parser(
+                item['comicinfo'][0]['IssueNumber']
+            ).asInt
+        except Exception:
+            requested_issue = int(
+                round(float(item['comicinfo'][0]['IssueNumber']) * 1000)
+            )
+        return downloaded_issue == requested_issue
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
 def ddl_downloader(queue):
     """Supervise a small pool of direct-download workers."""
     worker_count = ddl_worker_count()
@@ -131,6 +152,34 @@ def _ddl_worker(queue, link_type_failure):
                     logger.warn(f"CRC Check: File {ddzstat['path']} failed condition check ({filecondition['quality']}).  Marking as failed.")
                     ddzstat['success'] = False
                     ddzstat['link_type_failure'] = item['link_type']
+
+            if (
+                ddzstat['success']
+                and ddzstat['filename'] is not None
+                and not _single_file_pack_matches_trigger(
+                    item, ddzstat['filename']
+                )
+            ):
+                logger.warn(
+                    '[DDL-PACK-SAFETY] Downloaded file %s is visibly a '
+                    'different issue from requested issue %s. Refusing to '
+                    'post-process it as the watched series.',
+                    ddzstat['filename'],
+                    item['comicinfo'][0].get('IssueNumber'),
+                )
+                try:
+                    os.remove(ddzstat['path'])
+                except FileNotFoundError:
+                    pass
+                except OSError as e:
+                    logger.warn(
+                        '[DDL-PACK-SAFETY] Unable to remove rejected file %s: %s',
+                        ddzstat['path'],
+                        e,
+                    )
+                ddzstat['success'] = False
+                ddzstat['links_exhausted'] = True
+                ddzstat['link_type_failure'] = item['link_type']
 
             if ddzstat['success'] is True:
                 tdnow = datetime.datetime.now()
