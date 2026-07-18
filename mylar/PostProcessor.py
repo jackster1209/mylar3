@@ -126,6 +126,19 @@ def _issues_for_number(myDB, comicid, issue_number):
     return matches
 
 
+def _trust_anchored_ddl_issue_year(
+    ddl, apicall, target_comicid, candidate_comicid, issue_candidates
+):
+    """Allow a bad filename year only for one unambiguous anchored DDL issue."""
+    return bool(
+        ddl
+        and apicall
+        and target_comicid is not None
+        and str(target_comicid) == str(candidate_comicid)
+        and len(issue_candidates) == 1
+    )
+
+
 def _cleanup_completed_ddl_pack(pack_path, ddl_location):
     """Remove a fully-accounted-for extracted DDL pack from the cache."""
     if not pack_path or not ddl_location:
@@ -1580,6 +1593,23 @@ class PostProcessor(object):
                                                     datematch = 'True'
                                     elif datematch == 'False' and watchmatch['issue_year'] is None and lonevol is True:
                                         logger.fdebug('%s[LONE-VOLUME/NO YEAR][MATCH] Only Volume on watchlist matches, no year present in filename. Assuming match based on volume and title.' % module)
+                                        datematch = 'True'
+
+                                    if datematch == 'False' and _trust_anchored_ddl_issue_year(
+                                        self.ddl,
+                                        self.apicall,
+                                        self.comicid,
+                                        cs['ComicID'],
+                                        issuechk,
+                                    ):
+                                        logger.warn(
+                                            '%s[ISSUE-VERIFY][ANCHORED DDL] Ignoring filename year %s '
+                                            'for the unique ComicID %s issue #%s match.',
+                                            module,
+                                            watchmatch['issue_year'],
+                                            cs['ComicID'],
+                                            temploc,
+                                        )
                                         datematch = 'True'
 
                                     if datematch == 'True':
