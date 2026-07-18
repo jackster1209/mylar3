@@ -578,6 +578,13 @@ def _ddl_queue_id(release_id, comicid, is_pack, position=None):
     return queue_id
 
 
+def _ddl_retry_queue_id(record_id, position=1):
+    """Reuse the persisted row for a retry instead of orphaning it."""
+    if position == 1:
+        return str(record_id)
+    return '%s-retry-%s' % (record_id, position)
+
+
 def _search_page_limit(queryline, query, is_info):
     """Bound only the broad title-only fallback for numbered issues."""
     if (
@@ -1717,12 +1724,18 @@ class GC(object):
         cnt = 1
         for x in links:
             queue_comicid = self.comicid or comicinfo[0].get('ComicID')
-            mod_id = _ddl_queue_id(
-                id,
-                queue_comicid,
-                x['pack'],
-                cnt if len(links) > 1 else None,
-            )
+            if link_type_failure is not None:
+                # ``id`` is already a ddl_info record ID when this parser is
+                # called after a failed link. Re-scoping it creates a second
+                # row and leaves the original stuck as Downloading forever.
+                mod_id = _ddl_retry_queue_id(id, cnt)
+            else:
+                mod_id = _ddl_queue_id(
+                    id,
+                    queue_comicid,
+                    x['pack'],
+                    cnt if len(links) > 1 else None,
+                )
 
             lt_site = x['site'].lower()
             if any([lt_site == 'main server', lt_site == 'download now']):

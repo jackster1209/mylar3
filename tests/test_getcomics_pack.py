@@ -156,6 +156,14 @@ def test_collection_queue_ids_are_scoped_to_watched_series():
     assert getcomics._ddl_queue_id('page', '2', False, 2) == 'page-2-2'
 
 
+def test_retry_queue_ids_reuse_the_existing_record():
+    assert getcomics._ddl_retry_queue_id('24781', 1) == '24781'
+    assert getcomics._ddl_retry_queue_id('24781-85318', 1) == '24781-85318'
+    assert getcomics._ddl_retry_queue_id('24781-85318', 2) == (
+        '24781-85318-retry-2'
+    )
+
+
 def test_only_numbered_title_only_fallback_has_page_limit():
     query = {'comicname': 'Nightwing', 'issue': '1', 'year': '2024'}
 
