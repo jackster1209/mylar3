@@ -191,6 +191,17 @@ def test_year_range_is_not_treated_as_issue_range():
 
 
 @pytest.mark.unit
+def test_pack_parser_extracts_volume_before_reboot_qualifier():
+    parsed = getcomics._parse_issue_pack_title(
+        'Action Comics Vol. 2 (New 52) #0 - 52 + Annuals (2012-2016)'
+    )
+
+    assert parsed['series'] == 'Action Comics'
+    assert parsed['volume'] == '2'
+    assert parsed['issues'] == '#0 - 52'
+
+
+@pytest.mark.unit
 def test_direct_download_ranges_are_bounded_and_contiguous():
     assert list(getcomics._iter_byte_ranges(5, 30, 10)) == [
         (5, 14),

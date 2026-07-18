@@ -126,12 +126,22 @@ def _parse_issue_pack_title(title):
         return None
 
     volume_match = re.search(
-        r'\bvol(?:ume)?\.?\s*(\d{1,3})\s*$', series, flags=re.IGNORECASE
+        r'\bvol(?:ume)?\.?\s*(\d{1,3})\b', series, flags=re.IGNORECASE
     )
     volume = None
     if volume_match:
         volume = str(int(volume_match.group(1)))
-        series = series[:volume_match.start()].rstrip(' ([{#-')
+        series = '%s %s' % (
+            series[:volume_match.start()],
+            series[volume_match.end():],
+        )
+        series = re.sub(
+            r'\(\s*(?:new\s*52|rebirth)\s*\)',
+            '',
+            series,
+            flags=re.IGNORECASE,
+        )
+        series = re.sub(r'\s+', ' ', series).strip(' ([{#-')
 
     booktype_match = re.search(
         r'\b(TPB|HC|GN|omnibus|collection)\b', normalized, flags=re.IGNORECASE
