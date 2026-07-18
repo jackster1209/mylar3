@@ -30,6 +30,27 @@ class search_check(object):
         pass
 
     @staticmethod
+    def _booktype_matches(booktype, parsed_booktype, ignore_booktype=False):
+        """Treat issue-based Print and Digital series as equivalent releases."""
+        return (
+            all([booktype is None, parsed_booktype == 'issue'])
+            or all([booktype in ('Print', 'Digital'), parsed_booktype == 'issue'])
+            or all(
+                [
+                    booktype == 'One-Shot',
+                    any(
+                        [
+                            parsed_booktype == 'issue',
+                            'One-Shot' in parsed_booktype,
+                        ]
+                    ),
+                ]
+            )
+            or all([booktype != parsed_booktype, ignore_booktype is True])
+            or re.sub('None', 'issue', str(booktype)) in parsed_booktype
+        )
+
+    @staticmethod
     def _ddl_pack_volume(entry):
         """Return an explicit numeric volume from a GetComics pack title."""
         explicit_volume = entry.get('volume')
@@ -586,21 +607,8 @@ class search_check(object):
             'booktype: %s / parsed_booktype: %s [ignore_booktype: %s]'
             % (booktype, parsed_comic['booktype'], ignore_booktype)
         )
-        if parsed_comic['parse_status'] == 'success' and (
-            all([booktype is None, parsed_comic['booktype'] == 'issue'])
-            or all([booktype == 'Print', parsed_comic['booktype'] == 'issue'])
-            or all(
-                [booktype == 'One-Shot', any(
-                    [parsed_comic['booktype'] == 'issue',
-                    'One-Shot' in parsed_comic['booktype']
-                     ]
-                )
-                ]
-            )
-            or all(
-                [booktype != parsed_comic['booktype'], ignore_booktype is True]
-            )
-            or re.sub('None', 'issue', str(booktype)) in parsed_comic['booktype']
+        if parsed_comic['parse_status'] == 'success' and self._booktype_matches(
+            booktype, parsed_comic['booktype'], ignore_booktype
         ):
             try:
                 fcomic = filechecker.FileChecker(watchcomic=ComicName)

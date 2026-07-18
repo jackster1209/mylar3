@@ -1,7 +1,7 @@
 import pytest
 
 import mylar
-from mylar import search
+from mylar import search, search_filer
 
 
 def _scenario(allow_packs=True):
@@ -52,3 +52,12 @@ def test_search_matrix_forwards_per_series_pack_flag(monkeypatch):
     search.search_the_matrix(_scenario(allow_packs=True))
 
     assert captured['allow_packs'] is True
+
+
+@pytest.mark.unit
+def test_getcomics_issue_pack_matches_digital_series_booktype():
+    checker = search_filer.search_check()
+
+    assert checker._booktype_matches('Digital', 'issue') is True
+    assert checker._booktype_matches('Print', 'issue') is True
+    assert checker._booktype_matches('Digital', 'TPB') is False
