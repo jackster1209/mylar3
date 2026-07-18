@@ -1904,6 +1904,7 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
         pass
     else:
         archivedissues = 0 #set this to 0 so it tallies correctly.
+        retained_downloads = 0
         dvalues = []
 
         for down in downchk:
@@ -1937,6 +1938,11 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
                     except Exception as e:
                         logger.error('error: %s' % e)
                     archivedissues+=1
+                else:
+                    # A collected-edition file may intentionally satisfy several
+                    # issue rows. The parser finds the file once, but every row
+                    # whose persisted Location exists is physically accounted for.
+                    retained_downloads += 1
 
         if archivedissues > 0:
             logger.fdebug(
@@ -1944,7 +1950,7 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
                 ' as I now cannot locate them in the series directory.'
                 % (module, len(dvalues))
             )
-        havefiles = havefiles + archivedissues  #arcfiles already tallied in havefiles in above segment
+        havefiles = havefiles + archivedissues + retained_downloads  #arcfiles already tallied in havefiles in above segment
 
     #combined total for dispay total purposes only.
     combined_total = iscnt + anncnt

@@ -6,7 +6,9 @@ COPY mylar/config.py /app/mylar3/mylar/config.py
 COPY mylar/getcomics.py /app/mylar3/mylar/getcomics.py
 COPY mylar/helpers.py /app/mylar3/mylar/helpers.py
 COPY mylar/PostProcessor.py /app/mylar3/mylar/PostProcessor.py
+COPY mylar/process.py /app/mylar3/mylar/process.py
 COPY mylar/queues/ddl.py /app/mylar3/mylar/queues/ddl.py
+COPY mylar/updater.py /app/mylar3/mylar/updater.py
 COPY mylar/search.py /app/mylar3/mylar/search.py
 COPY mylar/search_filer.py /app/mylar3/mylar/search_filer.py
 COPY mylar/webserve.py /app/mylar3/mylar/webserve.py

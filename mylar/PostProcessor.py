@@ -25,6 +25,7 @@ import subprocess
 import urllib.request, urllib.error, urllib.parse
 import sys
 import pathlib
+from decimal import Decimal, InvalidOperation
 from xml.dom.minidom import parseString
 import mylar
 
@@ -129,6 +130,103 @@ def _cleanup_completed_ddl_pack(pack_path, ddl_location):
     return True
 
 
+def _ddl_pack_issue_bounds(pack_numbers):
+    """Return Mylar integer bounds for a persisted issue range."""
+    if not pack_numbers:
+        return None
+    normalized = re.sub(r'[\u2013\u2014]', '-', str(pack_numbers))
+    match = re.search(
+        r'#?\s*([0-9]+(?:\.[0-9]+)?)\s*'
+        r'(?:-|\bto\b)\s*#?\s*([0-9]+(?:\.[0-9]+)?)',
+        normalized,
+        re.I,
+    )
+    if match is None:
+        return None
+    try:
+        first = int(Decimal(match.group(1)) * 1000)
+        last = int(Decimal(match.group(2)) * 1000)
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return (min(first, last), max(first, last))
+
+
+def _mark_single_file_ddl_pack(
+    myDB, download_info, comicid, trigger_issueid, library_path
+):
+    """Credit every covered issue when a DDL pack is one collected archive."""
+    if (
+        not download_info
+        or download_info.get('provider') != 'DDL'
+        or not download_info.get('id')
+        or not library_path
+        or not os.path.isfile(library_path)
+        or os.path.splitext(library_path)[1].lower()
+        not in ('.cbr', '.cbz', '.pdf', '.cb7')
+    ):
+        return []
+
+    pack = myDB.selectone(
+        'SELECT * FROM ddl_info WHERE ID=?', [download_info['id']]
+    ).fetchone()
+    if (
+        pack is None
+        or not pack['pack']
+        or str(pack['comicid']) != str(comicid)
+        or str(pack['issueid']) != str(trigger_issueid)
+        or pack['status'] != 'Completed'
+    ):
+        return []
+
+    bounds = _ddl_pack_issue_bounds(pack['issues'])
+    if bounds is None:
+        return []
+    issues = []
+    for issue in myDB.select(
+        'SELECT * FROM issues WHERE ComicID=? ORDER BY Int_IssueNumber', [comicid]
+    ):
+        try:
+            issue_number = int(issue['Int_IssueNumber'])
+        except (KeyError, TypeError, ValueError):
+            try:
+                issue_number = int(Decimal(str(issue['Issue_Number'])) * 1000)
+            except (InvalidOperation, KeyError, TypeError, ValueError):
+                continue
+        if bounds[0] <= issue_number <= bounds[1]:
+            issues.append(issue)
+
+    issueids = [str(issue['IssueID']) for issue in issues]
+    if len(issues) < 2 or str(trigger_issueid) not in issueids:
+        return []
+
+    location = os.path.basename(library_path)
+    size = os.path.getsize(library_path)
+    for issue in issues:
+        myDB.upsert(
+            'issues',
+            {'Status': 'Downloaded', 'Location': location, 'ComicSize': size},
+            {'IssueID': issue['IssueID']},
+        )
+        myDB.action(
+            "UPDATE snatched SET Status='Post-Processed' "
+            "WHERE IssueID=? AND ComicID=? AND Status='Snatched' "
+            "AND Provider LIKE 'DDL%'",
+            [issue['IssueID'], comicid],
+        )
+
+    downloaded = myDB.selectone(
+        "SELECT COUNT(*) AS count FROM issues "
+        "WHERE ComicID=? AND Status='Downloaded'",
+        [comicid],
+    ).fetchone()
+    myDB.upsert(
+        'comics',
+        {'Have': downloaded['count'], 'FilesUpdated': helpers.now()},
+        {'ComicID': comicid},
+    )
+    return issueids
+
+
 class PostProcessor(object):
     """
     A class which will process a media file according to the post processing settings in the config.
@@ -143,7 +241,7 @@ class PostProcessor(object):
     FOLDER_NAME = 2
     FILE_NAME = 3
 
-    def __init__(self, nzb_name, nzb_folder, issueid=None, module=None, queue=None, comicid=None, apicall=False, ddl=False):
+    def __init__(self, nzb_name, nzb_folder, issueid=None, module=None, queue=None, comicid=None, apicall=False, ddl=False, download_info=None):
         """
         Creates a new post processor with the given file path and optionally an NZB name.
 
@@ -174,6 +272,7 @@ class PostProcessor(object):
             self.ddl = True
         else:
             self.ddl = False
+        self.download_info = download_info
 
         if mylar.CONFIG.FILE_OPTS == 'copy':
             self.fileop = shutil.copy
@@ -3364,6 +3463,22 @@ class PostProcessor(object):
                           "Location":     os.path.basename(dst)}
                 logger.fdebug('writing: %s -- %s' % (newVal, ctrlVal))
                 myDB.upsert(updatetable, newVal, ctrlVal)
+
+            if self.ddl is True and self.nzb_name.lower().endswith(self.extensions):
+                collected_issueids = _mark_single_file_ddl_pack(
+                    myDB,
+                    self.download_info,
+                    comicid,
+                    issueid,
+                    dst,
+                )
+                if len(collected_issueids) > 1:
+                    logger.info(
+                        '%s Credited collected DDL pack file %s to %s issues.',
+                        module,
+                        os.path.basename(dst),
+                        len(collected_issueids),
+                    )
 
             try:
                 if ml['IssueArcID']:

@@ -1,0 +1,103 @@
+from mylar import PostProcessor
+
+
+class _Result:
+    def __init__(self, row):
+        self.row = row
+
+    def fetchone(self):
+        return self.row
+
+
+class _PackDB:
+    def __init__(self):
+        self.pack = {
+            'ID': 'pack-42',
+            'pack': 1,
+            'comicid': 'comic-1',
+            'issueid': 'issue-1',
+            'status': 'Completed',
+            'issues': '#1 - 3',
+        }
+        self.issues = [
+            {
+                'IssueID': 'issue-%s' % number,
+                'Issue_Number': str(number),
+                'Int_IssueNumber': number * 1000,
+                'Status': 'Snatched',
+            }
+            for number in range(1, 4)
+        ]
+        self.comic_updates = []
+        self.actions = []
+
+    def selectone(self, sql, args):
+        if 'FROM ddl_info' in sql:
+            return _Result(self.pack if args == ['pack-42'] else None)
+        if 'COUNT(*) AS count' in sql:
+            count = sum(issue['Status'] == 'Downloaded' for issue in self.issues)
+            return _Result({'count': count})
+        raise AssertionError(sql)
+
+    def select(self, sql, args):
+        assert 'FROM issues' in sql
+        assert args == ['comic-1']
+        return self.issues
+
+    def upsert(self, table, values, controls):
+        if table == 'issues':
+            issue = next(
+                item for item in self.issues if item['IssueID'] == controls['IssueID']
+            )
+            issue.update(values)
+        elif table == 'comics':
+            self.comic_updates.append((values, controls))
+        else:
+            raise AssertionError(table)
+
+    def action(self, sql, args):
+        self.actions.append((sql, args))
+
+
+def test_ddl_pack_issue_bounds_handles_common_range_formats():
+    assert PostProcessor._ddl_pack_issue_bounds('#1 - 6') == (1000, 6000)
+    assert PostProcessor._ddl_pack_issue_bounds('3–1') == (1000, 3000)
+    assert PostProcessor._ddl_pack_issue_bounds('#1.5 to #2') == (1500, 2000)
+    assert PostProcessor._ddl_pack_issue_bounds('Volume 1') is None
+
+
+def test_single_file_ddl_pack_credits_all_covered_issues(tmp_path):
+    library_file = tmp_path / 'Collected 1.cbz'
+    library_file.write_bytes(b'comic-data')
+    database = _PackDB()
+
+    issueids = PostProcessor._mark_single_file_ddl_pack(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'issue-1',
+        str(library_file),
+    )
+
+    assert issueids == ['issue-1', 'issue-2', 'issue-3']
+    assert all(issue['Status'] == 'Downloaded' for issue in database.issues)
+    assert all(issue['Location'] == library_file.name for issue in database.issues)
+    assert all(issue['ComicSize'] == 10 for issue in database.issues)
+    assert database.comic_updates[-1][0]['Have'] == 3
+    assert len(database.actions) == 3
+
+
+def test_single_file_ddl_pack_requires_matching_completed_trigger(tmp_path):
+    library_file = tmp_path / 'Collected 1.cbz'
+    library_file.write_bytes(b'comic-data')
+    database = _PackDB()
+    database.pack['status'] = 'Downloading'
+
+    assert PostProcessor._mark_single_file_ddl_pack(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'issue-1',
+        str(library_file),
+    ) == []
+    assert all(issue['Status'] == 'Snatched' for issue in database.issues)
