@@ -1260,6 +1260,14 @@ class FileChecker(object):
                     if 'XCV' in alt_issue:
                         alt_issue = re.sub('XCV', x, alt_issue,1)
 
+        # A unicode dash used as an issue-title separator can be tokenized
+        # together with the preceding issue number (for example ``088–``).
+        # It is punctuation, not part of the issue identifier.
+        if issue_number:
+            issue_number = re.sub(
+                r'[\u2013\u2014\u2e3a\u2e3b]+$', '', issue_number
+            ).strip()
+
         series_name = re.sub('c11', '+', series_name)
         series_name = re.sub('f11', '&', series_name)
         series_name = re.sub('g11', '\'', series_name)
