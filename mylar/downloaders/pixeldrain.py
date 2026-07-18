@@ -64,12 +64,18 @@ class PixelDrain(object):
                 stream=True,
                 timeout=(30,30)
             )
-
-        file_id = os.path.basename(
-            urllib.parse.unquote(t.url)
-        )  # .decode('utf-8'))
-        logger.fdebug(t.url)
-        logger.fdebug(t)
+        try:
+            t.raise_for_status()
+            resolved_url = t.url
+            file_id = os.path.basename(
+                urllib.parse.unquote(resolved_url)
+            )  # .decode('utf-8'))
+        except requests.RequestException as e:
+            logger.warn('[PIXELDRAIN] Unable to resolve remote link: %s' % e)
+            return {"success": False, "filename": None, "path": None, "link_type_failure": 'GC-Pixel'}
+        finally:
+            t.close()
+        logger.fdebug(resolved_url)
         logger.fdebug('[PixelDrain] file_id: %s' % file_id)
 
         logger.fdebug('[PixelDrain] retrieving info for file_id: %s' % file_id)
@@ -79,12 +85,13 @@ class PixelDrain(object):
             logger.fdebug('[PixelDrain] pixeldrain_info_response: %s' % info)
             if any(
                     [
-                        info['availability'] == 'file_rate_limited_captcha_required',
-                        info['availability'] == 'virus_detected_captcha_required',
+                        info.get('availability') == 'file_rate_limited_captcha_required',
+                        info.get('availability') == 'virus_detected_captcha_required',
+                        info.get('can_download') is False,
                     ]
             ):
                 file_info = None
-                file_error = info['availability']
+                file_error = info.get('availability', 'download unavailable')
             else:
                 file_info = {'filename': info['name'],
                              'filesize': info['size'],
@@ -94,6 +101,7 @@ class PixelDrain(object):
             # should return null here - unobtainable link.
             file_info = None
             file_error = 'not found'
+        f_info.close()
 
         if not file_info:
             logger.warn('[PIXELDRAIN] Unable to retrieve remote link - %s' % file_error)
@@ -127,6 +135,7 @@ class PixelDrain(object):
             {'id': self.id},
         )
 
+        response = None
         try:
             response = self.session.get(
                     'https://pixeldrain.com/api/file/'+file_id,
@@ -135,6 +144,7 @@ class PixelDrain(object):
                     stream=True,
                     timeout=(30,30)
                 )
+            response.raise_for_status()
 
             logger.fdebug('[PixelDrain] now writing....')
             with open(filepath, 'wb') as f:
@@ -147,8 +157,34 @@ class PixelDrain(object):
             if 'EBLOCKED' in str(e):
                 logger.warn('[PixelDrain] Content has been removed - we should move on to the next one at this point.')
             return {"success": False, "filename": filename, "path": None, "link_type_failure": 'GC-Pixel'}
+        finally:
+            if response is not None:
+                response.close()
 
         logger.fdebug('[PixelDrain] download completed - donwloaded %s / %s' % (os.stat(filepath).st_size, filesize))
+
+        actual_size = os.stat(filepath).st_size
+        if filesize and actual_size != int(filesize):
+            logger.warn(
+                '[PixelDrain] Downloaded response size did not match the '
+                'advertised comic size (%s / %s). Rejecting it.',
+                actual_size,
+                filesize,
+            )
+            try:
+                os.remove(filepath)
+            except OSError as e:
+                logger.warn(
+                    '[PixelDrain] Unable to remove rejected response %s: %s',
+                    filepath,
+                    e,
+                )
+            return {
+                "success": False,
+                "filename": filename,
+                "path": filepath,
+                "link_type_failure": 'GC-Pixel',
+            }
 
         logger.info('[PixelDrain] ddl_linked - filename: %s' % filename)
 
