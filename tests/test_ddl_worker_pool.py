@@ -161,3 +161,45 @@ def test_startup_recovers_downloads_and_cached_postprocessing(
     assert fake_db.upserts == [
         ('ddl_info', {'status': 'Queued'}, {'id': '100-comic'})
     ]
+
+
+def test_startup_recovers_postprocessing_after_issue_suffix_was_removed(
+    monkeypatch, tmp_path
+):
+    clean_name = 'Series 002.cbz'
+    (tmp_path / clean_name).write_bytes(b'cached')
+    completed = {
+        'id': '101-comic',
+        'status': 'Completed',
+        'series': 'Series #2',
+        'comicid': 'comic',
+        'issueid': 'cached',
+        'filename': clean_name,
+        'tmp_filename': 'Series 002[__cached__].cbz',
+    }
+
+    class FakeDB:
+        def select(self, sql, args=None):
+            if "status IN ('Queued', 'Downloading')" in sql:
+                return []
+            if "d.status='Completed'" in sql:
+                return [completed]
+            return []
+
+    monkeypatch.setattr(ddl.db, 'DBConnection', FakeDB)
+    monkeypatch.setattr(
+        ddl.mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path)),
+    )
+    monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
+    postprocess_queue = queue.Queue()
+
+    recovered = ddl.recover_persisted_downloads(
+        queue.Queue(), postprocess_queue
+    )
+
+    assert recovered == {'downloads': 0, 'postprocessing': 1}
+    payload = postprocess_queue.get_nowait()
+    assert payload['nzb_name'] == clean_name
+    assert payload['nzb_folder'] == str(tmp_path / clean_name)

@@ -161,15 +161,21 @@ def recover_persisted_downloads(queue, pp_queue):
     )
     seen_paths = set()
     for item in completed:
-        filename = _row_value(
-            item, 'tmp_filename', _row_value(item, 'filename')
-        )
-        if not filename:
-            continue
-        path = os.path.join(mylar.CONFIG.DDL_LOCATION, filename)
-        if path in seen_paths or not os.path.isfile(path):
+        filenames = []
+        for key in ('tmp_filename', 'filename'):
+            filename = _row_value(item, key)
+            if filename and filename not in filenames:
+                filenames.append(filename)
+        path = None
+        for filename in filenames:
+            candidate = os.path.join(mylar.CONFIG.DDL_LOCATION, filename)
+            if os.path.isfile(candidate):
+                path = candidate
+                break
+        if path is None or path in seen_paths:
             continue
         seen_paths.add(path)
+        filename = os.path.basename(path)
         pp_queue.put({
             'nzb_name': filename,
             'nzb_folder': path,
