@@ -43,6 +43,11 @@ def _wait_for_rate_limit_backoff():
         time.sleep(min(remaining, 5))
 
 
+def _rate_limit_backoff_remaining():
+    with _RATE_LIMIT_GUARD:
+        return max(0.0, _RATE_LIMIT_UNTIL - time.monotonic())
+
+
 def _download_record_lock(record_id):
     """Return the process-local lock that serializes one ddl_info row."""
     with _DOWNLOAD_LOCKS_GUARD:
@@ -483,24 +488,58 @@ def _ddl_worker(queue, link_type_failure):
                         except KeyError:
                             link_type_failure[item['id']] = [item['link_type']]
                         logger.fdebug('[%s] link_type_failure: %s' % (item['id'], link_type_failure))
-                        ggc = getcomics.GC(comicid=item['comicid'], issueid=item['issueid'], oneoff=item['oneoff'])
-                        retry_result = ggc.parse_downloadresults(
-                            item['id'],
-                            item['mainlink'],
-                            item['comicinfo'],
-                            item['packinfo'],
-                            link_type_failure[item['id']],
-                        )
-                        if (
-                            retry_result
-                            and retry_result.get('links_exhausted') is not None
-                        ):
-                            _finalize_exhausted_getcomics(
-                                myDB,
-                                item,
-                                ctrlval,
-                                link_type_failure,
+                        if _rate_limit_backoff_remaining() > 0:
+                            myDB.upsert(
+                                'ddl_info', {'status': 'Queued'}, ctrlval
                             )
+                            queue.put(item)
+                            logger.warn(
+                                '[DDL-RATE-LIMIT] A sibling worker entered '
+                                'cooldown while %s failed. Requeued it '
+                                'without parsing or exhausting links.',
+                                item['series'],
+                            )
+                        else:
+                            ggc = getcomics.GC(comicid=item['comicid'], issueid=item['issueid'], oneoff=item['oneoff'])
+                            retry_result = ggc.parse_downloadresults(
+                                item['id'],
+                                item['mainlink'],
+                                item['comicinfo'],
+                                item['packinfo'],
+                                link_type_failure[item['id']],
+                            )
+                            if retry_result and retry_result.get('transient'):
+                                retry_after = retry_result.get(
+                                    'retry_after', 120
+                                )
+                                _extend_rate_limit_backoff(retry_after)
+                                myDB.upsert(
+                                    'ddl_info', {'status': 'Queued'}, ctrlval
+                                )
+                                queue.put(item)
+                                logger.warn(
+                                    '[DDL-RATE-LIMIT] Release-page retry for '
+                                    '%s was throttled. Requeued unchanged.',
+                                    item['series'],
+                                )
+                            elif (
+                                retry_result
+                                and retry_result.get('links_exhausted') is not None
+                            ):
+                                if _rate_limit_backoff_remaining() > 0:
+                                    myDB.upsert(
+                                        'ddl_info',
+                                        {'status': 'Queued'},
+                                        ctrlval,
+                                    )
+                                    queue.put(item)
+                                else:
+                                    _finalize_exhausted_getcomics(
+                                        myDB,
+                                        item,
+                                        ctrlval,
+                                        link_type_failure,
+                                    )
                     else:
                         _finalize_exhausted_getcomics(
                             myDB,

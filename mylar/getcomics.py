@@ -47,6 +47,17 @@ _GETCOMICS_DASHES = str.maketrans({
 _DIRECT_DOWNLOAD_SEGMENT_SIZE = 128 * 1024 * 1024
 
 
+def _rate_limit_retry_after(response, default=120):
+    """Return a bounded cooldown for a throttled HTTP response."""
+    try:
+        return max(
+            30,
+            min(int(response.headers.get('Retry-After', default)), 900),
+        )
+    except (AttributeError, TypeError, ValueError):
+        return default
+
+
 def _iter_byte_ranges(start, total, segment_size=_DIRECT_DOWNLOAD_SEGMENT_SIZE):
     """Yield bounded HTTP ranges so long downloads periodically reconnect."""
     offset = start
@@ -1220,10 +1231,33 @@ class GC(object):
            timeout=(30,30)
         )
 
+        if t.status_code == 429:
+            retry_after = _rate_limit_retry_after(t)
+            logger.warn(
+                '[DDL-RATE-LIMIT] GetComics throttled release-page loading. '
+                'Preserving any prior cache and retrying in %s seconds.',
+                retry_after,
+            )
+            t.close()
+            return {
+                'success': False,
+                'transient': True,
+                'retry_after': retry_after,
+            }
+        if t.status_code != 200:
+            logger.warn(
+                '[DDL] Unable to load release page %s (HTTP %s).',
+                id,
+                t.status_code,
+            )
+            t.close()
+            return {'success': False, 'status_code': t.status_code}
+
         with open(title + '.html', 'wb') as f:
             for chunk in t.iter_content(chunk_size=64 * 1024):
                 if chunk:  # filter out keep-alive new chunks
                     f.write(chunk)
+        return {'success': True}
 
     def perform_search_queries(self, queryline, max_pages=None):
         next_url = self.url
@@ -1462,7 +1496,14 @@ class GC(object):
 
         if not os.path.exists(title):
             logger.fdebug('Unable to locate local cached html file - attempting to retrieve page results again..')
-            self.loadsite(id, mainlink)
+            load_result = self.loadsite(id, mainlink)
+            if load_result and load_result.get('transient'):
+                return load_result
+            if load_result and load_result.get('success') is False:
+                return {
+                    'success': False,
+                    'links_exhausted': link_type_failure,
+                }
 
         soup = BeautifulSoup(open(title + '.html', encoding='utf-8'), 'html.parser')
 
@@ -2384,17 +2425,7 @@ class GC(object):
         except requests.exceptions.HTTPError as e:
             status_code = getattr(e.response, 'status_code', None)
             if status_code == 429:
-                retry_after = 120
-                try:
-                    retry_after = max(
-                        30,
-                        min(
-                            int(e.response.headers.get('Retry-After', retry_after)),
-                            900,
-                        ),
-                    )
-                except (TypeError, ValueError):
-                    pass
+                retry_after = _rate_limit_retry_after(e.response)
                 logger.warn(
                     '[DDL-RATE-LIMIT] GetComics returned HTTP 429. Pausing '
                     'direct-download workers for %s seconds without failing '

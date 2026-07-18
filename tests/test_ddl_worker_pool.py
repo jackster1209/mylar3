@@ -155,6 +155,39 @@ def test_getcomics_http_429_is_reported_as_transient(monkeypatch, tmp_path):
     assert result['success'] is False
 
 
+def test_release_page_429_preserves_cached_html(monkeypatch, tmp_path):
+    class Response:
+        status_code = 429
+        headers = {'Retry-After': '75'}
+
+        def close(self):
+            pass
+
+    gc = getcomics.GC.__new__(getcomics.GC)
+    gc.headers = {}
+    gc.session = SimpleNamespace(get=lambda *args, **kwargs: Response())
+    gc.cookie_receipt = lambda: None
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(CACHE_DIR=str(tmp_path)),
+    )
+    monkeypatch.setattr(getcomics.logger, 'warn', lambda *args, **kwargs: None)
+    html_cache = tmp_path / 'html_cache'
+    html_cache.mkdir()
+    cached = html_cache / 'getcomics-release.html'
+    cached.write_text('valid prior release page')
+
+    result = gc.loadsite('release', 'https://getcomics.example/release')
+
+    assert result == {
+        'success': False,
+        'transient': True,
+        'retry_after': 75,
+    }
+    assert cached.read_text() == 'valid prior release page'
+
+
 def test_single_file_pack_rejects_a_different_issue():
     item = {
         'comicinfo': [
