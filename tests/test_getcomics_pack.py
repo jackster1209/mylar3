@@ -118,6 +118,26 @@ def test_selected_download_rejects_wrong_volume_with_absurd_range(monkeypatch):
 
 
 @pytest.mark.unit
+def test_selected_download_fails_closed_when_watch_bounds_cannot_be_read(
+    monkeypatch,
+):
+    comicinfo, packinfo = pack_state(last_issue=52)
+    comicinfo[0]['ComicID'] = '42563'
+    database = mock.Mock()
+    database.select.side_effect = RuntimeError('database unavailable')
+    monkeypatch.setattr(getcomics.db, 'DBConnection', lambda: database)
+
+    assert not getcomics._reconcile_pack_download(
+        {
+            'issues': '#0 - 904',
+            'series': 'Action Comics #0 - 904 (1938-2011)',
+        },
+        comicinfo,
+        packinfo,
+    )
+
+
+@pytest.mark.unit
 def test_selected_download_allows_pack_slightly_larger_than_watchlist(monkeypatch):
     comicinfo, packinfo = pack_state(last_issue=52)
     comicinfo[0]['ComicID'] = 'example'

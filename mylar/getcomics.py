@@ -201,36 +201,42 @@ def _reconcile_pack_download(download, comicinfo, packinfo):
             )
             watched_numbers = sorted(
                 {
-                    _issue_base_number(issue.get('Int_IssueNumber'))
+                    _issue_base_number(issue['Int_IssueNumber'])
                     for issue in watched
-                    if _issue_base_number(issue.get('Int_IssueNumber')) is not None
+                    if _issue_base_number(issue['Int_IssueNumber']) is not None
                 }
             )
         except Exception as e:
             logger.warn(
                 '[DDL-PACK-SAFETY] Unable to check watched issue bounds for '
-                'ComicID %s: %s' % (comicid, e)
+                'ComicID %s: %s. Refusing the pack.' % (comicid, e)
             )
-            watched_numbers = []
+            return False
 
-        if watched_numbers:
-            watched_span = max(watched_numbers) - min(watched_numbers) + 1
-            maximum_reasonable_span = max(watched_span * 2, watched_span + 10)
-            actual_span = actual_range[-1] - actual_range[0] + 1
-            if actual_span > maximum_reasonable_span:
-                logger.warn(
-                    '[DDL-PACK-SAFETY] Selected download range #%s - %s '
-                    'contains %s issues, far beyond the watched series span '
-                    'of #%s - %s. Refusing likely wrong-volume archive.'
-                    % (
-                        actual_range[0],
-                        actual_range[-1],
-                        actual_span,
-                        watched_numbers[0],
-                        watched_numbers[-1],
-                    )
+        if not watched_numbers:
+            logger.warn(
+                '[DDL-PACK-SAFETY] No watched issue bounds were available for '
+                'ComicID %s. Refusing the pack.' % comicid
+            )
+            return False
+
+        watched_span = max(watched_numbers) - min(watched_numbers) + 1
+        maximum_reasonable_span = max(watched_span * 2, watched_span + 10)
+        actual_span = actual_range[-1] - actual_range[0] + 1
+        if actual_span > maximum_reasonable_span:
+            logger.warn(
+                '[DDL-PACK-SAFETY] Selected download range #%s - %s '
+                'contains %s issues, far beyond the watched series span '
+                'of #%s - %s. Refusing likely wrong-volume archive.'
+                % (
+                    actual_range[0],
+                    actual_range[-1],
+                    actual_span,
+                    watched_numbers[0],
+                    watched_numbers[-1],
                 )
-                return False
+            )
+            return False
 
     if packinfo.get('persisted_verified') is True:
         packinfo['pack_numbers'] = '#%s - %s' % (

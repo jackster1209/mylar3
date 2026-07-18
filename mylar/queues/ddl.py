@@ -256,11 +256,25 @@ def _ddl_worker(queue, link_type_failure):
             current = myDB.selectone(
                 'SELECT status FROM ddl_info WHERE id=?', [item['id']]
             ).fetchone()
-            if current is not None and current['status'] == 'Completed':
-                logger.info(
-                    '[DDL-QUEUE] Skipping duplicate completed queue item: %s',
-                    item['id'],
-                )
+            if current is None or current['status'] not in (
+                'Queued',
+                'Downloading',
+            ):
+                if current is not None and current['status'] == 'Completed':
+                    logger.info(
+                        '[DDL-QUEUE] Skipping duplicate completed queue item: %s',
+                        item['id'],
+                    )
+                else:
+                    logger.info(
+                        '[DDL-QUEUE] Skipping inactive queue item %s (status: %s)',
+                        item['id'],
+                        current['status'] if current is not None else 'missing',
+                    )
+                try:
+                    mylar.DDL_QUEUED.remove(item['id'])
+                except ValueError:
+                    pass
                 record_lock.release()
                 continue
 
