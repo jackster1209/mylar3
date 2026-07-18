@@ -224,6 +224,15 @@ def test_collection_queue_ids_are_scoped_to_watched_series():
         'page-comic-2'
     )
     assert getcomics._ddl_queue_id('page', '2', False, 2) == 'page-2-2'
+    assert getcomics._ddl_queue_id(
+        '13045', '71032', True, issue_range='#17 - 30'
+    ) == '13045-71032-17-30'
+    assert getcomics._ddl_queue_id(
+        '13045', '71032', True, issue_range='#31 - 37'
+    ) == '13045-71032-31-37'
+    assert getcomics._ddl_queue_id(
+        '13045-71032-17-30', '71032', True, issue_range='#17 - 30'
+    ) == '13045-71032-17-30'
 
 
 def test_retry_queue_ids_reuse_the_existing_record():

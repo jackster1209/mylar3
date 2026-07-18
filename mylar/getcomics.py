@@ -777,7 +777,9 @@ def _prefer_pack_search(is_info):
     )
 
 
-def _ddl_queue_id(release_id, comicid, is_pack, position=None):
+def _ddl_queue_id(
+    release_id, comicid, is_pack, position=None, issue_range=None
+):
     """Keep watched issues from colliding when one page serves many books."""
     queue_id = str(release_id)
     already_scoped = False
@@ -789,6 +791,12 @@ def _ddl_queue_id(release_id, comicid, is_pack, position=None):
         )
         if not already_scoped:
             queue_id = '%s%s' % (queue_id, comic_scope)
+    if is_pack and issue_range:
+        coverage = _issue_range_from_release(issue_range)
+        if coverage:
+            range_scope = '-%s-%s' % (coverage[0], coverage[-1])
+            if not queue_id.endswith(range_scope):
+                queue_id = '%s%s' % (queue_id, range_scope)
     if position is not None and not (
         already_scoped and queue_id.endswith('-%s' % position)
     ):
@@ -2100,6 +2108,7 @@ class GC(object):
                     queue_comicid,
                     x['pack'],
                     cnt if len(links) > 1 else None,
+                    x.get('issues') or x.get('series'),
                 )
 
             lt_site = x['site'].lower()
