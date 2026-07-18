@@ -92,3 +92,41 @@ def test_scheduler_limits_series_when_global_ddl_packs_are_enabled():
         False, 'want', '42488', queued_pack_series, global_allow_packs=True
     ) is True
     assert queued_pack_series == {'42488'}
+
+
+@pytest.mark.unit
+def test_scheduler_searches_oldest_missing_issue_first_for_pack_series():
+    results = [
+        {'ComicID': 'pack', 'StoreDate': '2024-03-01', 'mode': 'want'},
+        {'ComicID': 'normal', 'StoreDate': '2024-02-01', 'mode': 'want'},
+        {'ComicID': 'pack', 'StoreDate': '2024-01-01', 'mode': 'want'},
+        {'ComicID': 'normal', 'StoreDate': '2024-04-01', 'mode': 'want'},
+    ]
+
+    ordered = search._ordered_search_results(results, {'pack'})
+
+    assert [row['StoreDate'] for row in ordered if row['ComicID'] == 'pack'] == [
+        '2024-01-01',
+        '2024-03-01',
+    ]
+    assert [row['StoreDate'] for row in ordered if row['ComicID'] == 'normal'] == [
+        '2024-04-01',
+        '2024-02-01',
+    ]
+
+
+@pytest.mark.unit
+def test_global_packs_search_oldest_missing_issue_for_every_watched_series():
+    results = [
+        {'ComicID': '42488', 'StoreDate': '2014-12-01', 'mode': 'want'},
+        {'ComicID': '42488', 'StoreDate': '2011-09-01', 'mode': 'want'},
+    ]
+
+    ordered = search._ordered_search_results(
+        results, global_allow_packs=True
+    )
+
+    assert [row['StoreDate'] for row in ordered] == [
+        '2011-09-01',
+        '2014-12-01',
+    ]

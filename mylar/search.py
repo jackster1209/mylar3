@@ -1594,6 +1594,41 @@ def _skip_duplicate_pack_queue(
     return False
 
 
+def _ordered_search_results(
+    results,
+    pack_series_ids=None,
+    global_allow_packs=False,
+):
+    """Search ordinary issues newest-first and pack series oldest-first.
+
+    Collection posts commonly cover an older prefix of an ongoing series.  The
+    oldest missing issue is therefore the most useful trigger for pack-enabled
+    searches, while ordinary searches should retain Mylar's newest-first
+    priority.
+    """
+    ordered = sorted(results, key=itemgetter('StoreDate'), reverse=True)
+    pack_series_ids = set(pack_series_ids or ())
+    pack_indexes = {}
+    for index, result in enumerate(ordered):
+        if result['mode'] != 'want':
+            continue
+        if not (
+            global_allow_packs
+            or result['ComicID'] in pack_series_ids
+        ):
+            continue
+        pack_indexes.setdefault(result['ComicID'], []).append(index)
+
+    for indexes in pack_indexes.values():
+        series_results = sorted(
+            (ordered[index] for index in indexes),
+            key=itemgetter('StoreDate'),
+        )
+        for index, result in zip(indexes, series_results):
+            ordered[index] = result
+    return ordered
+
+
 def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
     if rsschecker == 'yes':
         while mylar.SEARCHLOCK is True:
@@ -1840,6 +1875,12 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
             # to-do: re-order the results list so it's most recent to least recent.
             rss_queue = []
             queued_pack_series = set()
+            pack_series_ids = {
+                row['ComicID']
+                for row in myDB.select(
+                    "SELECT ComicID FROM comics WHERE AllowPacks IN (1, '1')"
+                )
+            }
             if len(search_skip) > 0:
                 logger.info(
                     'The following series have been skipped due to either being'
@@ -1847,7 +1888,11 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                     ' Date-data in the database: %s' % (search_skip)
                 )
 
-            for result in sorted(results, key=itemgetter('StoreDate'), reverse=True):
+            for result in _ordered_search_results(
+                results,
+                pack_series_ids,
+                mylar.CONFIG.ALLOW_PACKS,
+            ):
 
                 try:
                     OneOff = False
