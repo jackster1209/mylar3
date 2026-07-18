@@ -19,12 +19,53 @@ import mylar
 from mylar import logger, notifiers
 
 
+COMICVINE_BACKOFF_SECONDS = 15 * 60
+_comicvine_backoff_until = 0
+
+
+def _sanitize_comictagger_output(output):
+    """Keep provider credentials out of logs and notifications."""
+    return re.sub(
+        r'([?&](?:api_key|apikey)=)[^&\s]+',
+        r'\1REDACTED',
+        str(output),
+        flags=re.IGNORECASE,
+    )
+
+
+def _comicvine_rate_limited(output):
+    output = str(output)
+    return (
+        '420 Client Error' in output
+        and 'comicvine.gamespot.com/api' in output
+    )
+
+
+def _start_comicvine_backoff(now=None, seconds=COMICVINE_BACKOFF_SECONDS):
+    global _comicvine_backoff_until
+    if now is None:
+        now = time.time()
+    _comicvine_backoff_until = max(_comicvine_backoff_until, now + seconds)
+
+
+def _comicvine_backoff_active(now=None):
+    if now is None:
+        now = time.time()
+    return now < _comicvine_backoff_until
+
+
 def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filename=None, module=None, manualmeta=False, readingorder=None, agerating=None):
     if module is None:
         module = ''
     module += '[META-TAGGER]'
 
     logger.fdebug(module + ' dirName:' + dirName)
+    if _comicvine_backoff_active() and not mylar.CONFIG.CBR2CBZ_ONLY:
+        logger.fdebug(
+            '%s Skipping metadata while the ComicVine rate-limit backoff is active.'
+            % module
+        )
+        return 'fail'
 
     # 2015-11-23: Recent CV API changes restrict the rate-limit to 1 api request / second.
     # ComicTagger has to be included now with the install as a timer had to be added to allow for the 1/second rule.
@@ -319,7 +360,14 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
                 return file_error
             else:
                 if 'Save complete' not in out:
-                    unknown_message = out
+                    unknown_message = _sanitize_comictagger_output(out)
+                    if _comicvine_rate_limited(out):
+                        _start_comicvine_backoff()
+                        logger.warn(
+                            '%s[COMIC-TAGGER] ComicVine rate limit detected; '
+                            'pausing metadata attempts for %s minutes.'
+                            % (module, COMICVINE_BACKOFF_SECONDS // 60)
+                        )
                     logger.warn('%s[COMIC-TAGGER][UNKNOWN-ERROR-DURING-METATAGGING] %s' % (module, unknown_message))
                     sendnotify('Error - %s' % (unknown_message), filename, module)
                     tidyup(og_filepath, new_filepath, new_folder, manualmeta)
