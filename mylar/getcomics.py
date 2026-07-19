@@ -1137,21 +1137,30 @@ class GC(object):
                     self.search_format.insert(0, self.query['comicname'])
                     logger.debug('setting no issue number query to be first due to no issue number')
 
+            search_steps = [(search_format, False) for search_format in self.search_format]
             if prefer_pack:
-                #t_sf = self.search_format.pop(len(self.search_format)-1) #pop the last search query ('%s %s')
-                #add it in 1st so that packs will get searched for (hopefully first)
-                self.search_format.insert(0, '%s %s' % (self.query['comicname'], self.query['year']))
+                # Exhaust issue-number searches before trying a broad
+                # collection query.  This keeps automatic pack recovery from
+                # replacing an available exact issue merely because a TPB was
+                # easier for WordPress search to rank.
+                search_steps.append(
+                    (
+                        '%s %s'
+                        % (self.query['comicname'], self.query['year']),
+                        True,
+                    )
+                )
 
             direct_matches = search_filer.search_check().check_for_results(
                 self.direct_issue_results(is_info),
                 is_info,
-                prefer_pack=prefer_pack,
+                prefer_pack=False,
                 deprioritize_keys=failed_releases,
             )
             direct_matches = _prioritize_release_candidates(
                 direct_matches,
                 failed_releases,
-                prefer_pack=prefer_pack,
+                prefer_pack=False,
             )
             if direct_matches and _release_candidate_key(
                 direct_matches[0]
@@ -1169,7 +1178,7 @@ class GC(object):
                 )
                 deferred_matches.extend(direct_matches)
 
-            for sf in self.search_format:
+            for sf, pack_fallback in search_steps:
                 verified_matches = []
                 sf_issue = self.query['issue']
                 if is_info['chktpb'] == 1 and self.query['comicname'] == sf:
@@ -1223,15 +1232,20 @@ class GC(object):
                 matches = sfs.check_for_results(
                     result_generator,
                     is_info,
-                    prefer_pack=prefer_pack,
+                    prefer_pack=pack_fallback,
                     deprioritize_keys=failed_releases,
                 )
+                if prefer_pack and not pack_fallback:
+                    # Pack-shaped results can appear in issue-specific search
+                    # pages.  Save collection handling for the final fallback
+                    # so every exact query gets a chance first.
+                    matches = [match for match in matches if not match['pack']]
                 if matches:
                     deferred_matches.extend(matches)
                     verified_matches = _prioritize_release_candidates(
                         deferred_matches,
                         failed_releases,
-                        prefer_pack=prefer_pack,
+                        prefer_pack=pack_fallback,
                     )
                     logger.fdebug('verified_matches: %s' % (verified_matches,))
                     if _release_candidate_key(

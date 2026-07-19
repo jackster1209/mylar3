@@ -199,6 +199,18 @@ class search_check(object):
             )
             return None
 
+        if pack is True and entry.get('site') == 'DDL(GetComics)':
+            edition_label = ' '.join(
+                str(entry.get(field) or '')
+                for field in ('title', 'filename', 'series')
+            )
+            if re.search(r'\bpanini\b', edition_label, re.IGNORECASE):
+                logger.warn(
+                    '[DDL-PACK-SAFETY] Refusing Panini collected edition: %s'
+                    % entry.get('filename', entry.get('title'))
+                )
+                return None
+
         alt_match = False
         #logger.fdebug('entry: %s' % (entry,))
 

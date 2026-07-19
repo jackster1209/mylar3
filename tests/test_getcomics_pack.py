@@ -138,6 +138,103 @@ def test_getcomics_search_uses_alternate_after_direct_release_exhaustion(
 
 
 @pytest.mark.unit
+def test_pack_enabled_search_exhausts_exact_queries_before_collection(
+    monkeypatch,
+):
+    exact = _release_candidate('https://getcomics.test/exact')
+    collection = _release_candidate(
+        'https://getcomics.test/collection', pack=True
+    )
+    collector = SimpleNamespace(
+        check_for_results=lambda entries, *args, **kwargs: list(entries)
+    )
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.query = {'comicname': 'Example', 'issue': '1', 'year': '2024'}
+    parser.issueid = None
+    parser.comicid = None
+    parser.search_format = ['%s #%s']
+    parser.cookie_receipt = lambda: None
+    parser.direct_issue_results = lambda is_info: iter([])
+    searches = []
+
+    def perform_search(query, max_pages=None):
+        searches.append(query)
+        if query == 'Example 2024':
+            return iter([collection])
+        return iter([exact])
+
+    parser.perform_search_queries = perform_search
+    monkeypatch.setattr(
+        getcomics.search_filer, 'search_check', lambda: collector
+    )
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(PACK_PRIORITY=False, DDL_QUERY_DELAY=0),
+    )
+
+    results = parser.search(
+        is_info={
+            'chktpb': 0,
+            'IssueID': None,
+            'ComicID': None,
+            'allow_packs': True,
+        }
+    )
+
+    assert results == [exact]
+    assert searches == ['Example #1']
+
+
+@pytest.mark.unit
+def test_pack_enabled_search_uses_collection_after_exact_queries_fail(
+    monkeypatch,
+):
+    collection = _release_candidate(
+        'https://getcomics.test/collection', pack=True
+    )
+    collector = SimpleNamespace(
+        check_for_results=lambda entries, *args, **kwargs: list(entries)
+    )
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.query = {'comicname': 'Example', 'issue': '1', 'year': '2024'}
+    parser.issueid = None
+    parser.comicid = None
+    parser.search_format = ['%s #%s']
+    parser.cookie_receipt = lambda: None
+    parser.direct_issue_results = lambda is_info: iter([])
+    searches = []
+
+    def perform_search(query, max_pages=None):
+        searches.append(query)
+        if query == 'Example 2024':
+            return iter([collection])
+        return iter([])
+
+    parser.perform_search_queries = perform_search
+    monkeypatch.setattr(
+        getcomics.search_filer, 'search_check', lambda: collector
+    )
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(PACK_PRIORITY=False, DDL_QUERY_DELAY=0),
+    )
+
+    results = parser.search(
+        is_info={
+            'chktpb': 0,
+            'IssueID': None,
+            'ComicID': None,
+            'allow_packs': True,
+        }
+    )
+
+    assert results == [collection]
+    assert searches == ['Example #1', 'Example 2024']
+
+
+@pytest.mark.unit
 def test_candidate_collector_keeps_multiple_verified_release_pages(
     monkeypatch,
 ):

@@ -8,6 +8,9 @@ branch.
 
 - Automatic GetComics issue packs are disabled by default and controlled by
   `DDL.allow_packs` in `config.ini` or the DDL settings page.
+- When packs are enabled, predictable URLs and every issue-number query are
+  exhausted before the broad same-series collection fallback runs. Panini-
+  branded collected editions are always rejected for this deployment.
 - Manual searches can still inspect pack results while automatic packs are off.
 - Pack titles with an explicit volume must match the watched series volume.
 - Pack year ranges must overlap the publication dates of the watched issues that

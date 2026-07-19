@@ -108,6 +108,21 @@ def test_automatic_getcomics_pack_is_rejected_when_disabled():
 
 
 @pytest.mark.unit
+def test_panini_getcomics_pack_is_rejected_when_enabled():
+    entry = pack_entry(
+        'Justice League by Scott Snyder Panini',
+        'Justice League by Scott Snyder - Panini Deluxe Edition #1 - 6',
+        '2019',
+        '#1 - 6',
+        'panini-pack',
+    )
+
+    assert search_filer.search_check()._process_entry(
+        entry, search_info(allow_packs=True)
+    ) is None
+
+
+@pytest.mark.unit
 def test_per_series_getcomics_pack_is_accepted_when_enabled(monkeypatch):
     monkeypatch.setattr(
         search_filer.helpers,
