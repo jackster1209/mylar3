@@ -1844,10 +1844,29 @@ def duplicate_filecheck(filename, ComicID=None, IssueID=None, StoryArcID=None, r
         logger.warn('[DUPECHECK] Make sure if you are using ComicRN, you do not have Completed Download Handling enabled (or vice-versa). Aborting')
         return {'action': None}
 
+    dupchk = None
     if IssueID:
-        dupchk = myDB.selectone("SELECT * FROM issues WHERE IssueID=?", [IssueID]).fetchone()
+        if ComicID is None:
+            dupchk = myDB.selectone(
+                "SELECT * FROM issues WHERE IssueID=?", [IssueID]
+            ).fetchone()
+        else:
+            dupchk = myDB.selectone(
+                "SELECT * FROM issues WHERE IssueID=? AND ComicID=?",
+                [IssueID, ComicID],
+            ).fetchone()
     if dupchk is None:
-        dupchk = myDB.selectone("SELECT * FROM annuals WHERE IssueID=? AND NOT Deleted", [IssueID]).fetchone()
+        if ComicID is None:
+            dupchk = myDB.selectone(
+                "SELECT * FROM annuals WHERE IssueID=? AND NOT Deleted",
+                [IssueID],
+            ).fetchone()
+        else:
+            dupchk = myDB.selectone(
+                "SELECT * FROM annuals WHERE IssueID=? AND ComicID=? "
+                "AND NOT Deleted",
+                [IssueID, ComicID],
+            ).fetchone()
         if dupchk is None:
             logger.info('[DUPECHECK] Unable to find corresponding Issue within the DB. Do you still have the series on your watchlist?')
             return {'action': None}

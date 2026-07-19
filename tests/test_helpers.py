@@ -2,6 +2,54 @@ import pytest
 from mockito import verify
 import mylar
 from mylar import helpers
+
+
+class _Cursor:
+    def __init__(self, row):
+        self.row = row
+
+    def fetchone(self):
+        return self.row
+
+
+class _DuplicateIssueDB:
+    def __init__(self):
+        self.queries = []
+
+    def selectone(self, query, args):
+        self.queries.append((query, args))
+        if 'FROM issues' in query:
+            return _Cursor(None)
+        if 'FROM annuals' in query:
+            return _Cursor({
+                'IssueID': args[0],
+                'ComicID': args[-1],
+                'Status': 'Snatched',
+            })
+        if 'FROM comics' in query:
+            return _Cursor({'ComicID': args[0]})
+        raise AssertionError(query)
+
+
+def test_duplicate_issue_lookup_is_scoped_to_parent_comic(monkeypatch, tmp_path):
+    comic = tmp_path / 'annual.cbz'
+    comic.write_bytes(b'archive')
+    database = _DuplicateIssueDB()
+    monkeypatch.setattr(helpers.db, 'DBConnection', lambda: database)
+    monkeypatch.setattr(helpers.logger, 'info', lambda *args, **kwargs: None)
+
+    result = helpers.duplicate_filecheck(
+        str(comic), ComicID='134304', IssueID='895888'
+    )
+
+    assert result == {'action': 'write'}
+    issue_queries = [
+        (query, args)
+        for query, args in database.queries
+        if 'FROM issues' in query or 'FROM annuals' in query
+    ]
+    assert all('ComicID=?' in query for query, _ in issue_queries)
+    assert all(args == ['895888', '134304'] for _, args in issue_queries)
 import tests.fixtures
 from tests.fixtures import patch_datetime, patch_time
 
