@@ -1642,8 +1642,16 @@ class GC(object):
 
         self.cookie_receipt()
 
-        if (
+        # ``oneoff`` describes how the row was queued (weekly/story-arc), not
+        # whether its watched series is a ComicVine One-Shot. Provider title
+        # aliases and predictable one-shot URLs need the latter as well.
+        self.title_oneoff = bool(
             getattr(self, 'oneoff', False)
+            or (is_info or {}).get('booktype') == 'One-Shot'
+        )
+
+        if (
+            self.title_oneoff
             and self.query.get('issue') in (None, 'None')
             and (is_info or {}).get(
                 'requested_issue_number', (is_info or {}).get('IssueNumber')
@@ -1684,7 +1692,7 @@ class GC(object):
                     self.query.get('comicname'),
                     self.query.get('issue'),
                     self.query.get('year'),
-                    getattr(self, 'oneoff', False),
+                    self.title_oneoff,
                 ):
                     search_steps.append((oneoff_query, False))
             else:
@@ -1991,12 +1999,17 @@ class GC(object):
             elif publisher == 'dc' or publisher.startswith('dc '):
                 categories = ['dc']
 
+        title_oneoff = bool(
+            getattr(self, 'title_oneoff', False)
+            or getattr(self, 'oneoff', False)
+            or (is_info or {}).get('booktype') == 'One-Shot'
+        )
         for slug in _direct_issue_slugs(
             self.query.get('comicname'),
             requested_issue,
             self.query.get('year'),
             is_info.get('UseFuzzy'),
-            getattr(self, 'oneoff', False),
+            title_oneoff,
         ):
             for category in categories:
                 url = '%s/%s/%s/' % (self.url.rstrip('/'), category, slug)
@@ -2030,7 +2043,7 @@ class GC(object):
                 pack_info = _oneoff_alias_result(
                     title,
                     alias_query,
-                    oneoff=getattr(self, 'oneoff', False),
+                    oneoff=title_oneoff,
                 )
                 if pack_info is None:
                     pack_info = self.check_for_pack(
@@ -2440,7 +2453,13 @@ class GC(object):
 
             try:
                 pack_checker = _oneoff_alias_result(
-                    title, self.query, getattr(self, 'oneoff', False)
+                    title,
+                    self.query,
+                    getattr(
+                        self,
+                        'title_oneoff',
+                        getattr(self, 'oneoff', False),
+                    ),
                 )
                 if pack_checker is None:
                     pack_checker = _fcbd_exact_result(title, self.query)

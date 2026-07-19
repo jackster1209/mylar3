@@ -802,7 +802,9 @@ def test_oneoff_direct_probe_uses_safe_brand_adjective_slug():
     parser.session = mock.Mock()
     parser.session.get.side_effect = response_for
     parser.pack_receipts = []
-    parser.oneoff = True
+    # Normal watched issues use oneoff=False even when the ComicVine series
+    # itself is explicitly typed as a One-Shot.
+    parser.oneoff = False
 
     with mock.patch.object(getcomics.db, 'DBConnection', return_value=database):
         results = list(parser.direct_issue_results({
@@ -810,6 +812,7 @@ def test_oneoff_direct_probe_uses_safe_brand_adjective_slug():
             'ComicID': '159206',
             'IssueNumber': '1',
             'UseFuzzy': None,
+            'booktype': 'One-Shot',
         }))
 
     assert len(results) == 1
