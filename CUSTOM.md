@@ -37,6 +37,9 @@ branch.
   Transient GetComics throttling defers the affected issue for a bounded retry
   without blocking the search worker or turning the source outage into a false
   not-found result.
+- MediaFire files use four independently verified byte ranges when the CDN
+  advertises range support, then enforce the advertised final size. Unsupported
+  or failed range requests fall back to the single-stream downloader.
 - The custom image is published only after the complete regression suite passes.
 
 ## Image
