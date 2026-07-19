@@ -66,6 +66,115 @@ def test_getcomics_release_labels_use_canonical_queue_link_types():
     assert getcomics.link_type_for_site('Unrecognized Host') is None
 
 
+def _release_candidate(link, pack=False):
+    return {
+        'pack': pack,
+        'entry': {'id': link.rsplit('/', 1)[-1], 'link': link},
+    }
+
+
+@pytest.mark.unit
+def test_exhausted_release_is_ranked_after_fresh_matching_release():
+    exhausted = _release_candidate('https://getcomics.test/exhausted')
+    alternate = _release_candidate('https://getcomics.test/alternate')
+
+    assert getcomics._prioritize_release_candidates(
+        [exhausted, alternate],
+        {'https://getcomics.test/exhausted'},
+    ) == [alternate, exhausted]
+
+
+@pytest.mark.unit
+def test_getcomics_search_uses_alternate_after_direct_release_exhaustion(
+    monkeypatch,
+):
+    exhausted = _release_candidate('https://getcomics.test/exhausted')
+    alternate = _release_candidate('https://getcomics.test/alternate')
+
+    class Database:
+        def select(self, sql, args=None):
+            assert "status='Failed'" in sql
+            assert args == ['comic', 'issue']
+            return [{'mainlink': exhausted['entry']['link']}]
+
+    collector = SimpleNamespace(
+        check_for_results=lambda entries, *args, **kwargs: list(entries)
+    )
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.query = {'comicname': 'Example', 'issue': '1', 'year': '2024'}
+    parser.issueid = None
+    parser.comicid = None
+    parser.search_format = ['%s %s']
+    parser.cookie_receipt = lambda: None
+    parser.direct_issue_results = lambda is_info: iter([exhausted])
+    searches = []
+
+    def perform_search(query, max_pages=None):
+        searches.append((query, max_pages))
+        return iter([alternate])
+
+    parser.perform_search_queries = perform_search
+    monkeypatch.setattr(getcomics.db, 'DBConnection', lambda: Database())
+    monkeypatch.setattr(
+        getcomics.search_filer, 'search_check', lambda: collector
+    )
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(PACK_PRIORITY=False, DDL_QUERY_DELAY=0),
+    )
+
+    results = parser.search(
+        is_info={
+            'chktpb': 0,
+            'IssueID': 'issue',
+            'ComicID': 'comic',
+            'allow_packs': False,
+        }
+    )
+
+    assert results == [alternate, exhausted]
+    assert searches
+
+
+@pytest.mark.unit
+def test_candidate_collector_keeps_multiple_verified_release_pages(
+    monkeypatch,
+):
+    checker = search_filer.search_check()
+    candidates = [
+        _release_candidate('https://getcomics.test/single'),
+        _release_candidate('https://getcomics.test/pack', pack=True),
+        _release_candidate('https://getcomics.test/single'),
+    ]
+    monkeypatch.setattr(
+        checker, '_process_entry', lambda entry, is_info: entry
+    )
+
+    assert checker.check_for_results(
+        candidates, {}, prefer_pack=True
+    ) == [candidates[1], candidates[0]]
+
+
+@pytest.mark.unit
+def test_candidate_collector_scans_past_exhausted_preferred_release(
+    monkeypatch,
+):
+    checker = search_filer.search_check()
+    exhausted = _release_candidate('https://getcomics.test/exhausted')
+    fresh = _release_candidate('https://getcomics.test/fresh')
+    monkeypatch.setattr(
+        checker, '_process_entry', lambda entry, is_info: entry
+    )
+
+    assert checker.check_for_results(
+        [exhausted, fresh],
+        {},
+        max_results=1,
+        deprioritize_keys={'https://getcomics.test/exhausted'},
+    ) == [fresh]
+
+
 @pytest.mark.unit
 def test_selected_download_narrows_advertised_pack_range(monkeypatch):
     comicinfo, packinfo = pack_state()

@@ -28,6 +28,11 @@ branch.
   after every member is accounted for, including duplicate library files.
 - Numbered-issue searches cap only the final title-only fallback at five pages;
   issue/year and collected-edition queries keep their full search coverage.
+- GetComics searches retain several verified release candidates. If every host
+  on one release page is exhausted, later searches rank another exact matching
+  release first while keeping the exhausted page as a last-resort retry.
+- GetComics release labels and downloader dispatch share one canonical host
+  map, including Main, Mirror, Mega, MediaFire, and PixelDrain.
 - The custom image is published only after the complete regression suite passes.
 
 ## Image

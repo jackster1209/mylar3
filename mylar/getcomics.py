@@ -840,6 +840,74 @@ def _ddl_retry_queue_id(record_id, position=1):
     return '%s-retry-%s' % (record_id, position)
 
 
+def _release_candidate_key(candidate):
+    """Return the stable release-page key for a verified search result."""
+    try:
+        entry = candidate.get('entry', candidate)
+        value = entry.get('link') or entry.get('id')
+    except AttributeError:
+        return None
+    if value is None:
+        return None
+    return str(value).rstrip('/')
+
+
+def _failed_release_keys(issueid, comicid, dbconn=None):
+    """Return exhausted release pages relevant to this issue or series."""
+    if issueid is None and comicid is None:
+        return set()
+    myDB = dbconn or db.DBConnection()
+    try:
+        rows = myDB.select(
+            "SELECT mainlink FROM ddl_info WHERE status='Failed' "
+            'AND (comicid=? OR issueid=?)',
+            [comicid, issueid],
+        )
+    except Exception as err:
+        logger.warn(
+            '[DDL-CANDIDATES] Unable to read exhausted release history: %s',
+            err,
+        )
+        return set()
+    return {
+        str(row['mainlink']).rstrip('/')
+        for row in rows
+        if row['mainlink']
+    }
+
+
+def _prioritize_release_candidates(
+    candidates, failed_release_keys, prefer_pack=False
+):
+    """Put fresh matching releases before previously exhausted releases."""
+    unique = []
+    seen = set()
+    for candidate in candidates:
+        key = _release_candidate_key(candidate)
+        if key is not None and key in seen:
+            continue
+        if key is not None:
+            seen.add(key)
+        unique.append(candidate)
+
+    by_pack = sorted(
+        unique,
+        key=itemgetter('pack'),
+        reverse=prefer_pack,
+    )
+    fresh = [
+        candidate
+        for candidate in by_pack
+        if _release_candidate_key(candidate) not in failed_release_keys
+    ]
+    exhausted = [
+        candidate
+        for candidate in by_pack
+        if _release_candidate_key(candidate) in failed_release_keys
+    ]
+    return fresh + exhausted
+
+
 def _search_page_limit(queryline, query, is_info):
     """Bound only the broad title-only fallback for numbered issues."""
     if (
@@ -994,6 +1062,12 @@ class GC(object):
 
         try:
             prefer_pack = _prefer_pack_search(is_info)
+            failed_releases = _failed_release_keys(
+                self.issueid or (is_info or {}).get('IssueID'),
+                self.comicid or (is_info or {}).get('ComicID'),
+            )
+            deferred_matches = []
+            verified_matches = []
             reversed_order = True
             if is_info is not None:
                 if is_info['chktpb'] == 0:
@@ -1007,21 +1081,32 @@ class GC(object):
                 #add it in 1st so that packs will get searched for (hopefully first)
                 self.search_format.insert(0, '%s %s' % (self.query['comicname'], self.query['year']))
 
-            direct_match = search_filer.search_check().check_for_first_result(
+            direct_matches = search_filer.search_check().check_for_results(
                 self.direct_issue_results(is_info),
                 is_info,
                 prefer_pack=prefer_pack,
+                deprioritize_keys=failed_releases,
             )
-            if direct_match is not None:
+            direct_matches = _prioritize_release_candidates(
+                direct_matches,
+                failed_releases,
+                prefer_pack=prefer_pack,
+            )
+            if direct_matches and _release_candidate_key(
+                direct_matches[0]
+            ) not in failed_releases:
                 logger.info(
                     '[DDL-DIRECT-ISSUE] Found predictable issue page for %s #%s.',
                     self.query.get('comicname'),
                     self.query.get('issue'),
                 )
-                verified_matches = [direct_match]
-                if prefer_pack:
-                    return sorted(verified_matches, key=itemgetter('pack'), reverse=True)
-                return sorted(verified_matches, key=itemgetter('pack'), reverse=False)
+                return direct_matches
+            if direct_matches:
+                logger.info(
+                    '[DDL-CANDIDATES] Predictable issue page was previously '
+                    'exhausted; searching for another matching release.'
+                )
+                deferred_matches.extend(direct_matches)
 
             for sf in self.search_format:
                 verified_matches = []
@@ -1074,15 +1159,33 @@ class GC(object):
                     max_pages=_search_page_limit(queryline, self.query, is_info),
                 )
                 sfs = search_filer.search_check()
-                match = sfs.check_for_first_result(
-                    result_generator, is_info, prefer_pack=prefer_pack
+                matches = sfs.check_for_results(
+                    result_generator,
+                    is_info,
+                    prefer_pack=prefer_pack,
+                    deprioritize_keys=failed_releases,
                 )
-                if match is not None:
-                    verified_matches = [match]
+                if matches:
+                    deferred_matches.extend(matches)
+                    verified_matches = _prioritize_release_candidates(
+                        deferred_matches,
+                        failed_releases,
+                        prefer_pack=prefer_pack,
+                    )
                     logger.fdebug('verified_matches: %s' % (verified_matches,))
-                    break
+                    if _release_candidate_key(
+                        verified_matches[0]
+                    ) not in failed_releases:
+                        break
                 logger.fdebug('sleep...%s%s' % (mylar.CONFIG.DDL_QUERY_DELAY, 's'))
                 time.sleep(mylar.CONFIG.DDL_QUERY_DELAY)
+
+            if not verified_matches:
+                verified_matches = _prioritize_release_candidates(
+                    deferred_matches,
+                    failed_releases,
+                    prefer_pack=prefer_pack,
+                )
 
         except requests.exceptions.Timeout as e:
             logger.warn(
@@ -1145,12 +1248,11 @@ class GC(object):
 
             return 'no results'
         else:
-            if prefer_pack:
-                #logger.fdebug('[PACK_PRIORITY:True] %s' % (sorted(verified_matches, key=itemgetter('pack'), reverse=True)))
-                return sorted(verified_matches, key=itemgetter('pack'), reverse=True)
-            else:
-                #logger.fdebug('[PACK_PRIORITY:False] %s' % (sorted(verified_matches, key=itemgetter('pack'), reverse=False)))
-                return sorted(verified_matches, key=itemgetter('pack'), reverse=False)
+            return _prioritize_release_candidates(
+                verified_matches,
+                failed_releases,
+                prefer_pack=prefer_pack,
+            )
 
     def direct_issue_results(self, is_info):
         """Probe predictable issue URLs before relying on WordPress search."""

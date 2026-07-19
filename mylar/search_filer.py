@@ -1346,3 +1346,65 @@ class search_check(object):
                 candidate = maybe_value
         logger.info('candidate: %s' % candidate)
         return candidate
+
+    def check_for_results(
+        self,
+        entries,
+        is_info,
+        prefer_pack=False,
+        max_results=5,
+        deprioritize_keys=None,
+    ):
+        """Return a bounded set of verified candidates in preference order.
+
+        Direct-download providers can discover several release pages for the
+        same issue. Keeping a small candidate set lets the caller rotate away
+        from an exhausted page without accepting a weaker title match.
+        """
+        deprioritize_keys = deprioritize_keys or set()
+        fresh_preferred = []
+        fresh_fallbacks = []
+        old_preferred = []
+        old_fallbacks = []
+        seen = set()
+        for entry in entries:
+            try:
+                maybe_value = self._process_entry(entry, is_info)
+            except Exception as err:
+                logger.warn(
+                    '[SEARCH-PARSER] Ignoring malformed result %s: %s'
+                    % (entry.get('title', entry), err)
+                )
+                continue
+            if maybe_value is None:
+                continue
+
+            result_entry = maybe_value.get('entry', {})
+            result_key = (
+                result_entry.get('link'),
+                result_entry.get('id'),
+            )
+            if result_key in seen:
+                continue
+            seen.add(result_key)
+
+            is_pack = maybe_value['pack']
+            release_key = result_entry.get('link') or result_entry.get('id')
+            if release_key is not None:
+                release_key = str(release_key).rstrip('/')
+            is_old = release_key in deprioritize_keys
+            if prefer_pack == is_pack:
+                bucket = old_preferred if is_old else fresh_preferred
+            else:
+                bucket = old_fallbacks if is_old else fresh_fallbacks
+            if len(bucket) < max_results:
+                bucket.append(maybe_value)
+            if len(fresh_preferred) >= max_results:
+                break
+
+        return (
+            fresh_preferred
+            + fresh_fallbacks
+            + old_preferred
+            + old_fallbacks
+        )[:max_results]
