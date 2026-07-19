@@ -223,6 +223,63 @@ def test_getcomics_dict_with_unusual_size_is_not_discarded(monkeypatch):
 
 
 @pytest.mark.unit
+def test_getcomics_zero_size_bypasses_optional_minimum(monkeypatch):
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(
+            IGNORE_SEARCH_WORDS=[],
+            USE_MINSIZE=True,
+            MINSIZE='10',
+            USE_MAXSIZE=False,
+            IGNORE_COVERS=True,
+            ZERO_LEVEL_N=None,
+        ),
+    )
+    monkeypatch.setattr(
+        search_filer.helpers,
+        'issue_find_ids',
+        lambda *args: {
+            'valid': True,
+            'issue_range': list(range(1, 22)),
+            'issues': [
+                {
+                    'issueid': '441406',
+                    'int_iss': 1000,
+                    'issuenumber': '1',
+                    'issue_date': '2014-03-31',
+                    'release_date': '2014-01-08',
+                }
+            ],
+        },
+    )
+    entry = pack_entry(
+        'Avengers World',
+        'Avengers World #1 - 21 (2014-2015)',
+        '2014-2015',
+        '#1 - 21',
+        'zero-size-pack',
+    )
+    entry['series'] = 'Avengers World'
+    entry['size'] = '0M'
+    info = search_info(allow_packs=True)
+    info.update({
+        'ComicName': 'Avengers World',
+        'ComicID': '70704',
+        'ComicVersion': None,
+        'ComicYear': '2014',
+        'SeriesYear': '2014',
+        'IssueDate': '2014-03-31',
+        'StoreDate': '2014-01-08',
+    })
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
+    assert result['nzbid'] == 'zero-size-pack'
+
+
+@pytest.mark.unit
 def test_cached_getcomics_pack_uses_numeric_rss_id(monkeypatch):
     monkeypatch.setattr(
         search_filer.helpers,

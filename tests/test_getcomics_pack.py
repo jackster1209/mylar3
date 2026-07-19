@@ -1553,6 +1553,7 @@ def test_fcbd_collection_direct_probe_requires_a_proven_archive_section():
         <html><head>
         <meta property="og:url" content="{url}">
         <meta property="og:title" content="FCBD 2024 Collection - GetComics">
+        <meta property="article:published_time" content="2024-05-18T12:00:00+00:00">
         </head><body class="postid-333333">
         <p><strong>FCBD 2024 Part 1</strong> | <strong>Size:</strong> 1.0 GB</p>
         <ul><li>FCBD 2024 Part 1 (1.0 GB):
@@ -1584,6 +1585,7 @@ def test_fcbd_collection_direct_probe_requires_a_proven_archive_section():
         'Absolute Power 2024 FCBD Special Edition #1 (2024)'
     )
     assert results[0]['filename'] == 'Absolute Power'
+    assert results[0]['pubdate'] == 'Sat, 18 May 2024 00:00:00'
 
 
 @pytest.mark.unit

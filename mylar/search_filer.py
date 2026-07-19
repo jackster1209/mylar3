@@ -317,9 +317,10 @@ class search_check(object):
                             comsize_b = entry['size']
                             if comsize_b is not None:
                                 cb2 = re.sub(r'[^0-9]', '', comsize_b).strip()
-                                if cb2 == '':
+                                if cb2 == '' or int(cb2) == 0:
                                     logger.warn(
-                                        'Invalid filesize encountered. Ignoring'
+                                        'Unknown filesize encountered. Ignoring '
+                                        'optional size limits.'
                                     )
                                     comsize_b = None
                                 else:

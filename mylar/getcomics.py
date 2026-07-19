@@ -153,6 +153,22 @@ def _getcomics_slug(value):
     return re.sub(r'-+', '-', re.sub(r'[^a-z0-9]+', '-', ascii_value.lower())).strip('-')
 
 
+def _getcomics_article_pubdate(soup, fallback_year):
+    """Return a provider page's publication date in search-result format."""
+    published = soup.find('meta', property='article:published_time')
+    published_date = (
+        published.get('content', '')[:10]
+        if published is not None
+        else '%s-01-01' % fallback_year
+    )
+    try:
+        return datetime.datetime.strptime(
+            published_date, '%Y-%m-%d'
+        ).strftime('%a, %d %b %Y %H:%M:%S')
+    except ValueError:
+        return 'Wed, 01 Jan %s 00:00:00' % fallback_year
+
+
 _ONEOFF_OPTIONAL_WORDS = {
     'amazing', 'astonishing', 'incredible', 'invincible', 'mighty',
     'uncanny',
@@ -1904,18 +1920,9 @@ class GC(object):
                     suffix = 'M' if size_match.group(2).upper() == 'MB' else 'G'
                     size = '%s%s' % (size_match.group(1), suffix)
 
-                published = soup.find('meta', property='article:published_time')
-                published_date = (
-                    published.get('content', '')[:10]
-                    if published is not None
-                    else '%s-01-01' % self.query.get('year')
+                pubdate = _getcomics_article_pubdate(
+                    soup, self.query.get('year')
                 )
-                try:
-                    pubdate = datetime.datetime.strptime(
-                        published_date, '%Y-%m-%d'
-                    ).strftime('%a, %d %b %Y %H:%M:%S')
-                except ValueError:
-                    pubdate = 'Wed, 01 Jan %s 00:00:00' % self.query.get('year')
 
                 yield {
                     'title': pack_info['title'],
@@ -2081,7 +2088,7 @@ class GC(object):
             label = selected[0].get('contained_item') or selected[0]['series']
             yield {
                 'title': '%s #%s (%s)' % (comicname, issue, year),
-                'pubdate': 'Wed, 01 Jan %s 00:00:00' % year,
+                'pubdate': _getcomics_article_pubdate(soup, year),
                 'filename': label,
                 'size': selected[0].get('size') or '0M',
                 'pack': False,

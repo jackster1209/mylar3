@@ -28,7 +28,8 @@ branch.
   parenthesized provider labels cannot be interpreted as regular expressions.
 - GetComics API results with a missing or nonstandard size remain eligible for
   title, issue, volume, and year validation; they simply bypass optional size
-  limits instead of being mistaken for feedparser objects and discarded.
+  limits instead of being mistaken for feedparser objects and discarded. The
+  provider's `0M` unknown-size sentinel follows the same path.
 - Plain configured ignore terms use word boundaries, so a filter such as
   `ebook` still rejects ebook releases without falsely rejecting legitimate
   titles such as `Guidebook`; extension-like filters remain literal.
@@ -66,7 +67,9 @@ branch.
   priority as a multi-issue pack. They isolate and validate exactly one
   matching comic, and discard the unrelated extracted files before
   post-processing; ambiguous or unlisted collection sections remain
-  fail-closed.
+  fail-closed. Collection candidates retain the provider page's actual
+  publication date so Mylar does not reject older specials using a fabricated
+  January date.
 - Provider-maintained universe indexes can act as a final fallback after exact
   issue and normal pack searches. The resolver only exposes an individually
   bounded sub-archive whose normalized series name matches exactly and whose
