@@ -789,6 +789,231 @@ def _collection_title_tokens(value):
     return {word for word in words if word not in ignored}
 
 
+def _fcbd_collection_result(title, query):
+    """Represent a yearly FCBD collection as the exact watched special.
+
+    Older GetComics FCBD pages expose each book as an individual link, while
+    newer pages expose a bounded archive plus an explicit file list. The
+    release title itself therefore cannot match a watched ComicVine title. We
+    only synthesize a searchable issue when both sides explicitly name the
+    same FCBD year; the release-page parser still has to prove that the
+    requested title is present before anything is queued.
+    """
+    comicname = (query or {}).get('comicname')
+    issue = (query or {}).get('issue')
+    requested_year = str((query or {}).get('year') or '')
+    if not comicname or issue in (None, 'None'):
+        return None
+    if not re.search(
+        r'\b(?:fcbd|free\s+comic\s+book\s+day)\b',
+        comicname,
+        re.IGNORECASE,
+    ):
+        return None
+
+    collection = re.search(
+        r'\bFCBD\s*((?:19|20)\d{2})\b.*\bCollection\b',
+        _normalize_getcomics_text(title),
+        re.IGNORECASE,
+    )
+    if collection is None or collection.group(1) != requested_year:
+        return None
+
+    return {
+        'title': '%s #%s (%s)' % (comicname, issue, requested_year),
+        'filename': title,
+        'series': comicname,
+        'year': requested_year,
+        'pack': False,
+        'volume': None,
+        'annuals': False,
+        'gc_booktype': 'issue',
+        'issues': None,
+    }
+
+
+def _fcbd_special_core(comicname, year=None):
+    """Return the publisher-facing title embedded in a watched FCBD name."""
+    normalized = _normalize_getcomics_text(comicname)
+    if not re.search(
+        r'\b(?:FCBD|Free\s+Comic\s+Book\s+Day)\b',
+        normalized,
+        re.IGNORECASE,
+    ):
+        return None
+    match = re.match(
+        r'^Free\s+Comic\s+Book\s+Day\s+(?:19|20)\d{2}\s*'
+        r'[\(\[:\-]*\s*(.*?)\s*[\)\]]*$',
+        normalized,
+        re.IGNORECASE,
+    )
+    if match is not None and match.group(1):
+        return match.group(1).strip()
+
+    core = re.sub(
+        r'\bFCBD\b(?:\s+Special\s+Edition)?(?:\s*:\s*(?:19|20)\d{2})?',
+        ' ',
+        normalized,
+        flags=re.IGNORECASE,
+    )
+    if year:
+        core = re.sub(r'\b%s\b' % re.escape(str(year)), ' ', core)
+    core = re.sub(r'\s+', ' ', core).strip(' ()[]:-')
+    return core or None
+
+
+def _fcbd_exact_result(title, query):
+    """Match alternate publisher naming for an exact FCBD one-shot."""
+    comicname = (query or {}).get('comicname')
+    issue = (query or {}).get('issue')
+    year = str((query or {}).get('year') or '')
+    core = _fcbd_special_core(comicname, year)
+    normalized = _normalize_getcomics_text(title)
+    if not core or issue in (None, 'None'):
+        return None
+    if not re.search(r'\bFCBD\b', normalized, re.IGNORECASE):
+        return None
+    if year not in normalized or _parse_issue_pack_title(normalized) is not None:
+        return None
+
+    requested = _collection_title_tokens(core)
+    candidate = _collection_title_tokens(normalized)
+    if not requested or not requested.issubset(candidate):
+        return None
+    explicit_issue = re.search(r'#\s*(\d{1,4})\b', normalized)
+    if explicit_issue is not None:
+        try:
+            if int(explicit_issue.group(1)) != int(str(issue)):
+                return None
+        except (TypeError, ValueError):
+            return None
+
+    return {
+        'title': '%s #%s (%s)' % (comicname, issue, year),
+        'filename': title,
+        'series': comicname,
+        'year': year,
+        'pack': False,
+        'volume': None,
+        'annuals': False,
+        'gc_booktype': 'issue',
+        'issues': None,
+    }
+
+
+def _fcbd_exact_queries(comicname, issue, year):
+    """Return narrow publisher-title queries for an FCBD special."""
+    core = _fcbd_special_core(comicname, year)
+    if not core or issue in (None, 'None'):
+        return []
+    queries = [
+        '%s #%s FCBD %s' % (core, issue, year),
+        '%s FCBD %s' % (core, year),
+    ]
+    return list(dict.fromkeys(queries))
+
+
+def _fcbd_collection_query(comicname, year):
+    """Return the narrow yearly-collection query for a watched FCBD book."""
+    if not comicname or not re.search(
+        r'\b(?:fcbd|free\s+comic\s+book\s+day)\b',
+        str(comicname),
+        re.IGNORECASE,
+    ):
+        return None
+    if not re.match(r'^(?:19|20)\d{2}$', str(year or '')):
+        return None
+    return 'FCBD %s Collection' % year
+
+
+def _fcbd_collection_page_matches(soup, series_name, year=None):
+    """Confirm that ``soup`` is the yearly FCBD page for this request."""
+    title = soup.find('meta', property='og:title')
+    if title is not None:
+        title = title.get('content', '')
+    else:
+        heading = soup.find('h1')
+        title = heading.get_text(' ', strip=True) if heading else ''
+    return _fcbd_collection_result(
+        title,
+        {'comicname': series_name, 'issue': '1', 'year': year},
+    ) is not None
+
+
+def _select_legacy_collection_archive(soup, series_name, year=None):
+    """Select a bounded FCBD archive whose file list names the watched book."""
+    requested = _collection_title_tokens(series_name)
+    if not requested:
+        return []
+
+    matches = []
+    for heading in soup.find_all('h3'):
+        if heading.get_text(' ', strip=True).upper() != 'FILE LIST':
+            continue
+        file_list = heading.find_next_sibling('ul')
+        if file_list is None:
+            continue
+
+        item_matches = []
+        for item in file_list.find_all('li', recursive=False):
+            label = item.get_text(' ', strip=True)
+            candidate = _collection_title_tokens(label)
+            if candidate and requested.issubset(candidate):
+                item_matches.append((len(candidate - requested), label))
+        if not item_matches:
+            continue
+        item_matches.sort(key=lambda match: match[0])
+        if (
+            len(item_matches) > 1
+            and item_matches[0][0] == item_matches[1][0]
+        ):
+            continue
+
+        download_container = None
+        node = heading.find_previous_sibling()
+        while node is not None:
+            if node.name in ('h2', 'h3', 'hr'):
+                break
+            if any(
+                _getcomics_anchor_site(anchor) is not None
+                for anchor in node.find_all('a', href=True)
+            ):
+                download_container = node
+                break
+            node = node.find_previous_sibling()
+        if download_container is None:
+            continue
+
+        details = download_container.get_text(' ', strip=True)
+        size_match = re.search(
+            r'([\d.]+\s*(?:MB|GB))', details, re.IGNORECASE
+        )
+        links = []
+        for anchor in download_container.find_all('a', href=True):
+            site = _getcomics_anchor_site(anchor)
+            if site is None or 'sh.st' in anchor['href']:
+                continue
+            links.append({
+                'series': series_name,
+                'site': site,
+                'year': year,
+                'issues': None,
+                'size': size_match.group(1) if size_match else None,
+                'links': anchor['href'],
+                'pack': False,
+                'contained_item': item_matches[0][1],
+            })
+        if links:
+            matches.append((item_matches[0][0], links))
+
+    if not matches:
+        return []
+    matches.sort(key=lambda match: match[0])
+    if len(matches) > 1 and matches[0][0] == matches[1][0]:
+        return []
+    return matches[0][1]
+
+
 def _select_legacy_collection_item(soup, series_name, year=None):
     """Select an individually linked comic from a legacy collection page."""
     requested = _collection_title_tokens(series_name)
@@ -1138,6 +1363,20 @@ class GC(object):
                     logger.debug('setting no issue number query to be first due to no issue number')
 
             search_steps = [(search_format, False) for search_format in self.search_format]
+            for fcbd_exact_query in _fcbd_exact_queries(
+                self.query.get('comicname'),
+                self.query.get('issue'),
+                self.query.get('year'),
+            ):
+                search_steps.append((fcbd_exact_query, False))
+            fcbd_query = _fcbd_collection_query(
+                self.query.get('comicname'), self.query.get('year')
+            )
+            if fcbd_query is not None:
+                # Exact issue URLs and issue-number searches stay first. A
+                # yearly FCBD collection is a last exact-file lookup before
+                # broader same-series packs or collected editions.
+                search_steps.append((fcbd_query, False))
             if prefer_pack:
                 # Exhaust issue-number searches before trying a broad
                 # collection query.  This keeps automatic pack recovery from
@@ -1565,7 +1804,13 @@ class GC(object):
             title = titlefind.get_text(strip=True)
             title = _normalize_getcomics_text(title)
 
-            pack_checker = self.check_for_pack(title, issue_in_pack=self.query['issue'])
+            pack_checker = _fcbd_exact_result(title, self.query)
+            if pack_checker is None:
+                pack_checker = _fcbd_collection_result(title, self.query)
+            if pack_checker is None:
+                pack_checker = self.check_for_pack(
+                    title, issue_in_pack=self.query['issue']
+                )
             if pack_checker:
                 issues = pack_checker['issues']
                 gc_booktype = pack_checker['gc_booktype']
@@ -1857,16 +2102,34 @@ class GC(object):
             selected_collection_links = _select_legacy_collection_item(
                 soup, requested_series, requested_year
             )
+            if not selected_collection_links:
+                selected_collection_links = _select_legacy_collection_archive(
+                    soup, requested_series, requested_year
+                )
             if selected_collection_links:
                 logger.info(
                     '[DDL-COLLECTION-SAFETY] Selected the individually linked '
-                    'collection item for %s.' % requested_series
+                    'collection item or explicitly indexed archive for %s.'
+                    % requested_series
                 )
                 valid_links = {
                     'normal': {
                         'series': selected_collection_links[0]['series'],
                         'links': selected_collection_links,
                     }
+                }
+            elif _fcbd_collection_page_matches(
+                soup, requested_series, requested_year
+            ):
+                logger.warn(
+                    '[DDL-COLLECTION-SAFETY] The yearly FCBD page does not '
+                    'uniquely list %s or expose a supported archive containing '
+                    'it. Refusing to queue an unrelated collection section.'
+                    % requested_series
+                )
+                return {
+                    'success': False,
+                    'links_exhausted': link_type_failure,
                 }
 
         if pack is True:

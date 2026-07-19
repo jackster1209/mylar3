@@ -49,6 +49,10 @@ branch.
 - A newly queued multi-issue pack jumps ahead of ordinary single-issue DDL work
   once. Any retry for that same pack returns to normal FIFO order so a broken
   collection cannot starve the rest of the queue.
+- FCBD specials fall back to the matching yearly GetComics collection only
+  after exact issue searches are exhausted. Mylar selects an individually
+  linked book when available or a uniquely indexed archive section on newer
+  pages, and refuses ambiguous or unlisted collection sections.
 - The custom image is published only after the complete regression suite passes.
 
 ## Image

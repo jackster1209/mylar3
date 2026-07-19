@@ -235,6 +235,107 @@ def test_pack_enabled_search_uses_collection_after_exact_queries_fail(
 
 
 @pytest.mark.unit
+def test_fcbd_search_checks_yearly_collection_after_exact_issue(monkeypatch):
+    collection = _release_candidate(
+        'https://getcomics.test/fcbd-2018-collection'
+    )
+    collector = SimpleNamespace(
+        check_for_results=lambda entries, *args, **kwargs: list(entries)
+    )
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.query = {
+        'comicname': 'Free Comic Book Day 2018 (Avengers/Captain America)',
+        'issue': '1',
+        'year': '2018',
+    }
+    parser.issueid = None
+    parser.comicid = None
+    parser.search_format = ['%s #%s']
+    parser.cookie_receipt = lambda: None
+    parser.direct_issue_results = lambda is_info: iter([])
+    searches = []
+
+    def perform_search(query, max_pages=None):
+        searches.append(query)
+        if query == 'FCBD 2018 Collection':
+            return iter([collection])
+        return iter([])
+
+    parser.perform_search_queries = perform_search
+    monkeypatch.setattr(
+        getcomics.search_filer, 'search_check', lambda: collector
+    )
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(PACK_PRIORITY=False, DDL_QUERY_DELAY=0),
+    )
+
+    results = parser.search(
+        is_info={
+            'chktpb': 0,
+            'IssueID': None,
+            'ComicID': None,
+            'allow_packs': False,
+        }
+    )
+
+    assert results == [collection]
+    assert searches == [
+        'Free Comic Book Day 2018 (Avengers/Captain America) #1',
+        'Avengers/Captain America #1 FCBD 2018',
+        'Avengers/Captain America FCBD 2018',
+        'FCBD 2018 Collection',
+    ]
+
+
+@pytest.mark.unit
+def test_fcbd_collection_result_is_scoped_to_same_year_and_special():
+    query = {
+        'comicname': 'Absolute Power 2024 FCBD Special Edition',
+        'issue': '1',
+        'year': '2024',
+    }
+
+    result = getcomics._fcbd_collection_result(
+        'FCBD 2024 Collection', query
+    )
+
+    assert result['title'] == (
+        'Absolute Power 2024 FCBD Special Edition #1 (2024)'
+    )
+    assert result['pack'] is False
+    assert getcomics._fcbd_collection_result(
+        'FCBD 2023 Collection', query
+    ) is None
+    assert getcomics._fcbd_collection_result(
+        'Absolute Power Collection (2024)', query
+    ) is None
+
+
+@pytest.mark.unit
+def test_fcbd_exact_result_accepts_publisher_title_but_not_event_pack():
+    query = {
+        'comicname': 'Free Comic Book Day 2015 (Secret Wars)',
+        'issue': '0',
+        'year': '2015',
+    }
+
+    result = getcomics._fcbd_exact_result(
+        'Secret Wars #0 (FCBD 2015)', query
+    )
+
+    assert result['series'] == query['comicname']
+    assert result['pack'] is False
+    assert getcomics._fcbd_exact_result(
+        'Secret Wars #1 - 10 + FCBD (2015)', query
+    ) is None
+    assert getcomics._fcbd_exact_result(
+        'Avengers #0 (FCBD 2015)', query
+    ) is None
+
+
+@pytest.mark.unit
 def test_candidate_collector_keeps_multiple_verified_release_pages(
     monkeypatch,
 ):
@@ -1055,6 +1156,60 @@ def test_legacy_collection_refuses_ambiguous_item_match():
     )
 
     assert getcomics._select_legacy_collection_item(soup, 'Batman') == []
+
+
+@pytest.mark.unit
+def test_fcbd_file_list_selects_only_archive_containing_requested_book():
+    soup = BeautifulSoup(
+        '''
+        <meta property="og:title" content="FCBD 2024 Collection - GetComics">
+        <p><strong>FCBD 2024 Part 1</strong> | <strong>Size:</strong> 1.0 GB</p>
+        <ul><li>FCBD 2024 Part 1 (1.0 GB):
+          <a href="https://example.test/part-1-pixel">PIXELDRAIN</a>
+          <a href="https://example.test/part-1-media">MEDIAFIRE</a>
+        </li></ul>
+        <h3>FILE LIST</h3>
+        <ul><li>Absolute Power</li><li>Barda</li></ul>
+        <p><strong>FCBD 2024 Part 2</strong> | <strong>Size:</strong> 2.6 GB</p>
+        <ul><li>FCBD 2024 Part 2 (2.6 GB):
+          <a href="https://example.test/part-2-pixel">PIXELDRAIN</a>
+        </li></ul>
+        <h3>FILE LIST</h3>
+        <ul><li>Energon Universe #1</li><li>Jonny Quest #1</li></ul>
+        ''',
+        'html.parser',
+    )
+
+    links = getcomics._select_legacy_collection_archive(
+        soup, 'Absolute Power 2024 FCBD Special Edition', '2024'
+    )
+
+    assert {link['links'] for link in links} == {
+        'https://example.test/part-1-pixel',
+        'https://example.test/part-1-media',
+    }
+    assert all(link['size'] == '1.0 GB' for link in links)
+    assert all(link['contained_item'] == 'Absolute Power' for link in links)
+    assert getcomics._fcbd_collection_page_matches(
+        soup, 'Absolute Power 2024 FCBD Special Edition', '2024'
+    )
+
+
+@pytest.mark.unit
+def test_fcbd_file_list_refuses_ambiguous_archive_sections():
+    soup = BeautifulSoup(
+        '''
+        <ul><li><a href="https://example.test/one">MEDIAFIRE</a></li></ul>
+        <h3>FILE LIST</h3><ul><li>Absolute Power</li></ul>
+        <ul><li><a href="https://example.test/two">PIXELDRAIN</a></li></ul>
+        <h3>FILE LIST</h3><ul><li>Absolute Power</li></ul>
+        ''',
+        'html.parser',
+    )
+
+    assert getcomics._select_legacy_collection_archive(
+        soup, 'Absolute Power 2024 FCBD Special Edition', '2024'
+    ) == []
 
 
 @pytest.mark.unit
