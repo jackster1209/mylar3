@@ -167,15 +167,25 @@ def _direct_issue_years(year, use_fuzzy=None):
 
 def _direct_issue_slugs(comicname, issue, year, use_fuzzy=None):
     """Return canonical issue-page slugs, including legacy no-year pages."""
-    comic_slug = _getcomics_slug(comicname)
+    comic_slugs = [_getcomics_slug(comicname)]
+    # A few legacy GetComics issue URLs omit the low-information preposition
+    # "on" even though the canonical page title retains it.  Probe that one
+    # deterministic variant and still require the returned page's canonical
+    # URL, issue, year, and title to pass normal result verification.
+    without_on = re.sub(r'\bon\b', ' ', str(comicname), flags=re.IGNORECASE)
+    without_on_slug = _getcomics_slug(without_on)
+    if without_on_slug and without_on_slug not in comic_slugs:
+        comic_slugs.append(without_on_slug)
     issue_slug = _getcomics_slug(issue)
-    if not comic_slug or not issue_slug:
+    if not comic_slugs[0] or not issue_slug:
         return []
-    slugs = [
-        '%s-%s-%s' % (comic_slug, issue_slug, candidate_year)
-        for candidate_year in _direct_issue_years(year, use_fuzzy)
-    ]
-    slugs.append('%s-%s' % (comic_slug, issue_slug))
+    slugs = []
+    for comic_slug in comic_slugs:
+        slugs.extend(
+            '%s-%s-%s' % (comic_slug, issue_slug, candidate_year)
+            for candidate_year in _direct_issue_years(year, use_fuzzy)
+        )
+        slugs.append('%s-%s' % (comic_slug, issue_slug))
     return list(dict.fromkeys(slugs))
 
 
@@ -1051,6 +1061,23 @@ def _fcbd_collection_query(comicname, year):
     return 'FCBD %s Collection' % year
 
 
+def _fcbd_collection_source_urls(comicname, year):
+    """Return canonical URL candidates for a yearly FCBD collection.
+
+    GetComics has used several predictable slugs over the years.  These are
+    only discovery hints: callers must still prove the canonical page URL,
+    matching year, and a unique contained item or archive section.
+    """
+    if _fcbd_collection_query(comicname, year) is None:
+        return []
+    base = 'https://getcomics.org/other-comics/'
+    return [
+        '%sfcbd-%s-collection/' % (base, year),
+        '%sfree-comic-book-day-fcbd-%s-collection/' % (base, year),
+        '%sfree-comic-book-day-%s-collection/' % (base, year),
+    ]
+
+
 def _fcbd_collection_page_matches(soup, series_name, year=None):
     """Confirm that ``soup`` is the yearly FCBD page for this request."""
     title = soup.find('meta', property='og:title')
@@ -1490,28 +1517,33 @@ class GC(object):
                     self.search_format.insert(0, self.query['comicname'])
                     logger.debug('setting no issue number query to be first due to no issue number')
 
-            search_steps = [(search_format, False) for search_format in self.search_format]
-            for oneoff_query in _oneoff_alias_queries(
-                self.query.get('comicname'),
-                self.query.get('issue'),
-                self.query.get('year'),
-                getattr(self, 'oneoff', False),
-            ):
-                search_steps.append((oneoff_query, False))
+            fcbd_query = _fcbd_collection_query(
+                self.query.get('comicname'), self.query.get('year')
+            )
+            if fcbd_query is None:
+                search_steps = [
+                    (search_format, False)
+                    for search_format in self.search_format
+                ]
+                for oneoff_query in _oneoff_alias_queries(
+                    self.query.get('comicname'),
+                    self.query.get('issue'),
+                    self.query.get('year'),
+                    getattr(self, 'oneoff', False),
+                ):
+                    search_steps.append((oneoff_query, False))
+            else:
+                # ComicVine's FCBD titles rarely match the publisher-facing
+                # release name.  Skip four redundant broad forms and try only
+                # the two exact core-title queries before the proven yearly
+                # collection page, reducing throttling and lookup latency.
+                search_steps = []
             for fcbd_exact_query in _fcbd_exact_queries(
                 self.query.get('comicname'),
                 self.query.get('issue'),
                 self.query.get('year'),
             ):
                 search_steps.append((fcbd_exact_query, False))
-            fcbd_query = _fcbd_collection_query(
-                self.query.get('comicname'), self.query.get('year')
-            )
-            if fcbd_query is not None:
-                # Exact issue URLs and issue-number searches stay first. A
-                # yearly FCBD collection is a last exact-file lookup before
-                # broader same-series packs or collected editions.
-                search_steps.append((fcbd_query, False))
             if prefer_pack:
                 # Exhaust issue-number searches before trying a broad
                 # collection query.  This keeps automatic pack recovery from
@@ -1634,6 +1666,32 @@ class GC(object):
                 and _release_candidate_key(verified_matches[0])
                 not in failed_releases
             )
+            if not has_fresh_match and fcbd_query is not None:
+                collection_matches = (
+                    search_filer.search_check().check_for_results(
+                        self.fcbd_collection_results(is_info),
+                        is_info,
+                        prefer_pack=False,
+                        deprioritize_keys=failed_releases,
+                    )
+                )
+                if collection_matches:
+                    logger.info(
+                        '[DDL-FCBD-COLLECTION] Found a verified yearly '
+                        'collection section for %s.',
+                        self.query.get('comicname'),
+                    )
+                    deferred_matches.extend(collection_matches)
+                    verified_matches = _prioritize_release_candidates(
+                        deferred_matches,
+                        failed_releases,
+                        prefer_pack=False,
+                    )
+                    has_fresh_match = bool(
+                        verified_matches
+                        and _release_candidate_key(verified_matches[0])
+                        not in failed_releases
+                    )
             if prefer_pack and not has_fresh_match:
                 indexed_matches = search_filer.search_check().check_for_results(
                     self.indexed_collection_results(is_info),
@@ -1950,6 +2008,64 @@ class GC(object):
                 'id': post_id.group(1),
                 'site': 'DDL(GetComics)',
                 'indexed_collection': True,
+            }
+
+    def fcbd_collection_results(self, is_info):
+        """Yield only a proven item or bounded archive from an FCBD page."""
+        comicname = self.query.get('comicname')
+        year = self.query.get('year')
+        issue = self.query.get('issue')
+        if issue in (None, 'None'):
+            issue = (is_info or {}).get(
+                'requested_issue_number', (is_info or {}).get('IssueNumber')
+            )
+        if issue in (None, 'None'):
+            return
+
+        for url in _fcbd_collection_source_urls(comicname, year):
+            response = self.session.get(
+                url,
+                verify=True,
+                headers=self.headers,
+                timeout=(30, 30),
+            )
+            if response.status_code != 200:
+                continue
+            soup = BeautifulSoup(response.text, 'html.parser')
+            canonical = soup.find('meta', property='og:url')
+            body_classes = soup.body.get('class', []) if soup.body else []
+            post_id = re.search(r'postid-(\d+)', str(body_classes))
+            if (
+                canonical is None
+                or canonical.get('content', '').rstrip('/') != url.rstrip('/')
+                or post_id is None
+                or not _fcbd_collection_page_matches(soup, comicname, year)
+            ):
+                continue
+
+            selected = _select_legacy_collection_item(soup, comicname, year)
+            if not selected:
+                selected = _select_legacy_collection_archive(
+                    soup, comicname, year
+                )
+            if not selected:
+                continue
+            label = selected[0].get('contained_item') or selected[0]['series']
+            yield {
+                'title': '%s #%s (%s)' % (comicname, issue, year),
+                'pubdate': 'Wed, 01 Jan %s 00:00:00' % year,
+                'filename': label,
+                'size': selected[0].get('size') or '0M',
+                'pack': False,
+                'series': comicname,
+                'volume': None,
+                'gc_booktype': 'issue',
+                'issues': None,
+                'link': url,
+                'year': year,
+                'id': post_id.group(1),
+                'site': 'DDL(GetComics)',
+                'fcbd_collection': True,
             }
 
     def loadsite(self, id, link):
@@ -2957,6 +3073,7 @@ class GC(object):
                 'mainlink': mainlink,
                 'site': 'DDL(GetComics)',
                 'pack': x['pack'],
+                'contained_item': x.get('contained_item'),
                 'link_type': link_type,
                 'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
                 'status': 'Queued',
@@ -2985,6 +3102,7 @@ class GC(object):
                 'filename': tmp_filename,
                 'comicinfo': comicinfo,
                 'packinfo': packinfo,
+                'contained_item': x.get('contained_item'),
                 'site': 'DDL(GetComics)',
                 'remote_filesize': 0,
                 'resume': None,

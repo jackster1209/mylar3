@@ -3,6 +3,7 @@
 import datetime
 import os
 import re
+import shutil
 import threading
 import time
 import zipfile
@@ -160,6 +161,7 @@ def _persisted_queue_payload(myDB, item):
             'pack_issuelist': None,
             'persisted_verified': True,
         } if is_pack else None,
+        'contained_item': _row_value(item, 'contained_item'),
         'site': item['site'],
         'remote_filesize': _row_value(item, 'remote_filesize', 0),
         'resume': resume,
@@ -292,6 +294,143 @@ def _single_file_pack_matches_trigger(item, filename):
         return downloaded_issue == requested_issue
     except (KeyError, TypeError, ValueError):
         return True
+
+
+def _remove_cache_tree(path):
+    """Remove an extracted provider directory only inside the DDL cache."""
+    if not path or not os.path.isdir(path):
+        return False
+    cache = os.path.realpath(mylar.CONFIG.DDL_LOCATION)
+    tree = os.path.realpath(path)
+    try:
+        inside_cache = os.path.commonpath([cache, tree]) == cache
+    except ValueError:
+        return False
+    if not inside_cache or tree == cache:
+        return False
+    try:
+        shutil.rmtree(tree)
+    except OSError as error:
+        logger.warn(
+            '[DDL-CACHE] Unable to remove extracted collection %s: %s',
+            tree,
+            error,
+        )
+        return False
+    return True
+
+
+def _isolate_contained_collection_item(item, download):
+    """Keep the one proven comic from a bounded multi-title collection.
+
+    Newer FCBD pages offer explicit file lists but download each part as a
+    ZIP.  Match the provider's contained-item label against archive filenames,
+    require one best valid comic, move only that file to the cache root, and
+    discard the rest before post-processing sees it.
+    """
+    label = item.get('contained_item')
+    if not label or not download.get('success'):
+        return download
+    extracted = download.get('path')
+    if not extracted or not os.path.isdir(extracted):
+        return {
+            'success': False,
+            'filename': download.get('filename'),
+            'path': None,
+            'links_exhausted': True,
+            'link_type_failure': item.get('link_type'),
+        }
+
+    requested = getcomics._collection_title_tokens(label)
+    ranked = []
+    for root, _, filenames in os.walk(extracted):
+        for filename in filenames:
+            if os.path.splitext(filename)[1].lower() not in (
+                '.cbz', '.cbr', '.pdf', '.cb7'
+            ):
+                continue
+            candidate = os.path.join(root, filename)
+            if os.path.islink(candidate):
+                continue
+            tokens = getcomics._collection_title_tokens(filename)
+            if requested and requested.issubset(tokens):
+                ranked.append((len(tokens - requested), candidate))
+
+    ranked.sort(key=lambda match: (match[0], match[1].lower()))
+    best = []
+    if ranked:
+        best = [candidate for extra, candidate in ranked if extra == ranked[0][0]]
+    if len(best) != 1:
+        logger.warn(
+            '[DDL-COLLECTION-SAFETY] Expected one extracted file matching %s '
+            'but found %s. Refusing the archive.',
+            label,
+            len(best),
+        )
+        _remove_cache_tree(extracted)
+        return {
+            'success': False,
+            'filename': download.get('filename'),
+            'path': None,
+            'links_exhausted': True,
+            'link_type_failure': item.get('link_type'),
+        }
+
+    source = best[0]
+    condition = helpers.check_file_condition(source)
+    if not condition['status']:
+        logger.warn(
+            '[DDL-COLLECTION-SAFETY] Extracted item %s failed archive '
+            'validation: %s.',
+            source,
+            condition['quality'],
+        )
+        _remove_cache_tree(extracted)
+        return {
+            'success': False,
+            'filename': os.path.basename(source),
+            'path': None,
+            'links_exhausted': True,
+            'link_type_failure': item.get('link_type'),
+        }
+
+    base, extension = os.path.splitext(os.path.basename(source))
+    base = re.sub(r'\[__[^]]+__\]$', '', base)
+    target_name = '%s[__%s__]%s' % (base, item['issueid'], extension)
+    target = os.path.join(mylar.CONFIG.DDL_LOCATION, target_name)
+    if os.path.isfile(target):
+        existing = helpers.check_file_condition(target)
+        if not existing['status']:
+            os.remove(target)
+        else:
+            _remove_cache_tree(extracted)
+            return {
+                'success': True,
+                'filename': target_name,
+                'path': target,
+            }
+    elif os.path.exists(target):
+        logger.warn(
+            '[DDL-COLLECTION-SAFETY] Refusing to replace non-file cache '
+            'target %s.',
+            target,
+        )
+        _remove_cache_tree(extracted)
+        return {
+            'success': False,
+            'filename': target_name,
+            'path': None,
+            'links_exhausted': True,
+            'link_type_failure': item.get('link_type'),
+        }
+    shutil.move(source, target)
+    _remove_cache_tree(extracted)
+    logger.info(
+        '[DDL-COLLECTION-SAFETY] Isolated %s from the bounded collection and '
+        'discarded unrelated files.',
+        target_name,
+    )
+    return {'success': True, 'filename': target_name, 'path': target}
 
 
 def _download_getcomics_item(item, remote_filesize=0):
@@ -450,6 +589,34 @@ def _ddl_worker(queue, link_type_failure):
                         remote_filesize = 0
 
                 ddzstat = _download_getcomics_item(item, remote_filesize)
+
+                if item.get('contained_item'):
+                    try:
+                        ddzstat = _isolate_contained_collection_item(
+                            item, ddzstat
+                        )
+                    except Exception as error:
+                        logger.error(
+                            '[DDL-COLLECTION-SAFETY] Unable to isolate %s '
+                            'from queue item %s: %s',
+                            item['contained_item'],
+                            item['id'],
+                            error,
+                        )
+                        _remove_cache_tree(ddzstat.get('path'))
+                        ddzstat = {
+                            'success': False,
+                            'filename': ddzstat.get('filename'),
+                            'path': None,
+                            'links_exhausted': True,
+                            'link_type_failure': item.get('link_type'),
+                        }
+                    if ddzstat.get('success'):
+                        myDB.upsert(
+                            'ddl_info',
+                            {'filename': ddzstat.get('filename')},
+                            ctrlval,
+                        )
 
             elif item['site'] == 'DDL(External)':
                 meganz = mega.MegaNZ()

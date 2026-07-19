@@ -1,3 +1,4 @@
+import os
 import queue
 import zipfile
 from types import SimpleNamespace
@@ -340,6 +341,69 @@ def test_failed_download_artifact_is_removed(monkeypatch, tmp_path):
     assert ddl._remove_failed_download_artifact(str(artifact)) is False
 
 
+def _write_valid_cbz(path):
+    with zipfile.ZipFile(path, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+
+
+def test_bounded_collection_keeps_only_unique_matching_comic(
+    monkeypatch, tmp_path
+):
+    extracted = tmp_path / 'FCBD 2024 Part 1'
+    extracted.mkdir()
+    _write_valid_cbz(extracted / 'Absolute Power FCBD 2024.cbz')
+    _write_valid_cbz(extracted / 'Barda FCBD 2024.cbz')
+    monkeypatch.setattr(
+        ddl.mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path)),
+    )
+    monkeypatch.setattr(ddl.logger, 'info', lambda *args, **kwargs: None)
+
+    result = ddl._isolate_contained_collection_item(
+        {
+            'contained_item': 'Absolute Power',
+            'issueid': '1054262',
+            'link_type': 'GC-Media',
+        },
+        {'success': True, 'filename': None, 'path': str(extracted)},
+    )
+
+    assert result['success'] is True
+    assert result['filename'] == 'Absolute Power FCBD 2024[__1054262__].cbz'
+    assert os.path.isfile(result['path'])
+    assert not extracted.exists()
+    assert not any('Barda' in path.name for path in tmp_path.iterdir())
+
+
+def test_bounded_collection_refuses_ambiguous_matching_files(
+    monkeypatch, tmp_path
+):
+    extracted = tmp_path / 'FCBD 2024 Part 1'
+    extracted.mkdir()
+    _write_valid_cbz(extracted / 'Absolute Power A.cbz')
+    _write_valid_cbz(extracted / 'Absolute Power B.cbz')
+    monkeypatch.setattr(
+        ddl.mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path)),
+    )
+    monkeypatch.setattr(ddl.logger, 'warn', lambda *args, **kwargs: None)
+
+    result = ddl._isolate_contained_collection_item(
+        {
+            'contained_item': 'Absolute Power',
+            'issueid': '1054262',
+            'link_type': 'GC-Media',
+        },
+        {'success': True, 'filename': None, 'path': str(extracted)},
+    )
+
+    assert result['success'] is False
+    assert result['links_exhausted'] is True
+    assert not extracted.exists()
+
+
 def test_parallel_downloader_starts_configured_workers(monkeypatch):
     work_queue = queue.Queue()
     calls = []
@@ -378,6 +442,7 @@ def test_startup_recovers_downloads_and_cached_postprocessing(
         'tmp_filename': 'Series 001[__issue__].cbr',
         'pack': 0,
         'issues': None,
+        'contained_item': 'Absolute Power',
         'site': 'DDL(GetComics)',
         'remote_filesize': 123,
     }
@@ -452,6 +517,7 @@ def test_startup_recovers_downloads_and_cached_postprocessing(
     assert payload['id'] == '100-comic'
     assert payload['comicinfo'][0]['IssueNumber'] == '1'
     assert payload['remote_filesize'] == 123
+    assert payload['contained_item'] == 'Absolute Power'
     pp_payload = postprocess_queue.get_nowait()
     assert pp_payload['nzb_folder'] == str(tmp_path / cached_name)
     assert fake_db.upserts == [

@@ -253,12 +253,11 @@ def test_fcbd_search_checks_yearly_collection_after_exact_issue(monkeypatch):
     parser.search_format = ['%s #%s']
     parser.cookie_receipt = lambda: None
     parser.direct_issue_results = lambda is_info: iter([])
+    parser.fcbd_collection_results = lambda is_info: iter([collection])
     searches = []
 
     def perform_search(query, max_pages=None):
         searches.append(query)
-        if query == 'FCBD 2018 Collection':
-            return iter([collection])
         return iter([])
 
     parser.perform_search_queries = perform_search
@@ -282,10 +281,8 @@ def test_fcbd_search_checks_yearly_collection_after_exact_issue(monkeypatch):
 
     assert results == [collection]
     assert searches == [
-        'Free Comic Book Day 2018 (Avengers/Captain America) #1',
         'Avengers/Captain America #1 FCBD 2018',
         'Avengers/Captain America FCBD 2018',
-        'FCBD 2018 Collection',
     ]
 
 
@@ -603,6 +600,14 @@ def test_predictable_issue_slug_and_fuzzy_year_candidates():
     ) == [
         'dc-universe-rebirth-1-2016',
         'dc-universe-rebirth-1',
+    ]
+    assert getcomics._direct_issue_slugs(
+        'Avengers Standoff: Assault On Pleasant Hill Omega', '1', '2016'
+    ) == [
+        'avengers-standoff-assault-on-pleasant-hill-omega-1-2016',
+        'avengers-standoff-assault-on-pleasant-hill-omega-1',
+        'avengers-standoff-assault-pleasant-hill-omega-1-2016',
+        'avengers-standoff-assault-pleasant-hill-omega-1',
     ]
 
 
@@ -1420,6 +1425,74 @@ def test_fcbd_file_list_refuses_ambiguous_archive_sections():
     assert getcomics._select_legacy_collection_archive(
         soup, 'Absolute Power 2024 FCBD Special Edition', '2024'
     ) == []
+
+
+@pytest.mark.unit
+def test_fcbd_collection_direct_probe_requires_a_proven_archive_section():
+    url = 'https://getcomics.org/other-comics/fcbd-2024-collection/'
+    html = f'''
+        <html><head>
+        <meta property="og:url" content="{url}">
+        <meta property="og:title" content="FCBD 2024 Collection - GetComics">
+        </head><body class="postid-333333">
+        <p><strong>FCBD 2024 Part 1</strong> | <strong>Size:</strong> 1.0 GB</p>
+        <ul><li>FCBD 2024 Part 1 (1.0 GB):
+          <a href="https://example.test/part-1-media">MEDIAFIRE</a>
+        </li></ul>
+        <h3>FILE LIST</h3>
+        <ul><li>Absolute Power</li><li>Barda</li></ul>
+        </body></html>
+    '''
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.query = {
+        'comicname': 'Absolute Power 2024 FCBD Special Edition',
+        'issue': '1',
+        'year': '2024',
+    }
+    parser.session = mock.Mock()
+    parser.session.get.side_effect = lambda candidate, **kwargs: mock.Mock(
+        status_code=200 if candidate == url else 404,
+        text=html if candidate == url else '',
+    )
+    parser.headers = {}
+
+    results = list(parser.fcbd_collection_results({'IssueNumber': '1'}))
+
+    assert len(results) == 1
+    assert results[0]['id'] == '333333'
+    assert results[0]['link'] == url
+    assert results[0]['title'] == (
+        'Absolute Power 2024 FCBD Special Edition #1 (2024)'
+    )
+    assert results[0]['filename'] == 'Absolute Power'
+
+
+@pytest.mark.unit
+def test_fcbd_collection_direct_probe_refuses_unlisted_book():
+    url = 'https://getcomics.org/other-comics/fcbd-2024-collection/'
+    html = f'''
+        <html><head>
+        <meta property="og:url" content="{url}">
+        <meta property="og:title" content="FCBD 2024 Collection - GetComics">
+        </head><body class="postid-333333">
+        <ul><li><a href="https://example.test/archive">MEDIAFIRE</a></li></ul>
+        <h3>FILE LIST</h3><ul><li>Barda</li></ul>
+        </body></html>
+    '''
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.query = {
+        'comicname': 'Absolute Power 2024 FCBD Special Edition',
+        'issue': '1',
+        'year': '2024',
+    }
+    parser.session = mock.Mock()
+    parser.session.get.side_effect = lambda candidate, **kwargs: mock.Mock(
+        status_code=200 if candidate == url else 404,
+        text=html if candidate == url else '',
+    )
+    parser.headers = {}
+
+    assert list(parser.fcbd_collection_results({'IssueNumber': '1'})) == []
 
 
 @pytest.mark.unit

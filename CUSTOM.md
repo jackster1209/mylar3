@@ -55,7 +55,13 @@ branch.
 - FCBD specials fall back to the matching yearly GetComics collection only
   after exact issue searches are exhausted. Mylar selects an individually
   linked book when available or a uniquely indexed archive section on newer
-  pages, and refuses ambiguous or unlisted collection sections.
+  pages. Predictable canonical collection URLs replace an unreliable broad
+  WordPress collection query, and FCBD searches skip redundant ComicVine-title
+  forms before that fallback. Multi-title archives persist the proven
+  contained-book label across
+  restarts, isolate and validate exactly one matching comic, and discard the
+  unrelated extracted files before post-processing; ambiguous or unlisted
+  collection sections remain fail-closed.
 - Provider-maintained universe indexes can act as a final fallback after exact
   issue and normal pack searches. The resolver only exposes an individually
   bounded sub-archive whose normalized series name matches exactly and whose
@@ -65,7 +71,9 @@ branch.
 - One-shots retain their issue number for predictable URL probes, try both
   current year-suffixed and legacy no-year release URLs, and allow a narrowly
   validated publisher-title alias when only a common branding adjective
-  differs. The canonical `#0`/`#1` also remains available to final result
+  differs. Legacy URLs may also omit the preposition `on`, but the returned
+  page still has to pass canonical title, issue, and year verification. The
+  canonical `#0`/`#1` also remains available to final result
   verification even while Mylar uses its historical unnumbered one-shot query,
   so exact FCBD collection members are not discovered and then rejected.
 - The custom image is published only after the complete regression suite passes.
