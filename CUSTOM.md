@@ -46,6 +46,9 @@ branch.
 - MediaFire files use four independently verified byte ranges when the CDN
   advertises range support, then enforce the advertised final size. Unsupported
   or failed range requests fall back to the single-stream downloader.
+- A newly queued multi-issue pack jumps ahead of ordinary single-issue DDL work
+  once. Any retry for that same pack returns to normal FIFO order so a broken
+  collection cannot starve the rest of the queue.
 - The custom image is published only after the complete regression suite passes.
 
 ## Image

@@ -155,7 +155,39 @@ SNATCHED_QUEUE = queue.Queue()
 NZB_QUEUE = queue.Queue()
 PP_QUEUE = queue.Queue()
 SEARCH_QUEUE = queue.Queue()
-DDL_QUEUE = queue.Queue()
+
+
+class DDLDownloadQueue(queue.Queue):
+    """Prioritize each newly discovered multi-issue download exactly once."""
+
+    def _init(self, maxsize):
+        super()._init(maxsize)
+        self._prioritized_pack_ids = set()
+
+    @staticmethod
+    def _pack_record(item):
+        if not isinstance(item, dict):
+            return None
+        packinfo = item.get('packinfo')
+        if isinstance(packinfo, dict) and packinfo.get('pack') is True:
+            return item.get('id') or item.get('ID')
+        try:
+            if item['comicinfo'][0].get('pack') is True:
+                return item.get('id') or item.get('ID')
+        except (IndexError, KeyError, TypeError, AttributeError):
+            pass
+        return None
+
+    def _put(self, item):
+        pack_id = self._pack_record(item)
+        if pack_id is not None and str(pack_id) not in self._prioritized_pack_ids:
+            self._prioritized_pack_ids.add(str(pack_id))
+            self.queue.appendleft(item)
+            return
+        self.queue.append(item)
+
+
+DDL_QUEUE = DDLDownloadQueue()
 JD2_QUEUE = queue.Queue()
 RETURN_THE_NZBQUEUE = queue.Queue()
 MASS_ADD = None
