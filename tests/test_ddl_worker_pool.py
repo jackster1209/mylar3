@@ -37,6 +37,97 @@ def test_rate_limit_backoff_only_extends(monkeypatch):
     assert ddl._extend_rate_limit_backoff(10) == 160.0
 
 
+def _getcomics_dispatch_item(link_type):
+    return {
+        'id': 'release-comic',
+        'link': 'download-link',
+        'mainlink': 'release-page',
+        'resume': None,
+        'issueid': 'issue',
+        'link_type': link_type,
+    }
+
+
+def test_getcomics_main_and_mirror_share_direct_downloader(monkeypatch):
+    direct = mock.Mock(return_value={'success': True})
+    monkeypatch.setattr(
+        ddl.getcomics,
+        'GC',
+        lambda: SimpleNamespace(downloadit=direct),
+    )
+
+    for link_type in ('GC-Main', 'GC-Mirror', 'GC_Mirror'):
+        result = ddl._download_getcomics_item(
+            _getcomics_dispatch_item(link_type), 123
+        )
+        assert result == {'success': True}
+
+    assert [call.kwargs['link_type'] for call in direct.call_args_list] == [
+        'GC-Main',
+        'GC-Mirror',
+        'GC-Mirror',
+    ]
+    assert all(call.args[-1] == 123 for call in direct.call_args_list)
+
+
+def test_getcomics_alternate_hosts_have_a_dispatch_path(monkeypatch):
+    mega_download = mock.Mock(return_value={'success': True, 'host': 'mega'})
+    media_download = mock.Mock(return_value={'success': True, 'host': 'media'})
+    pixel_download = mock.Mock(return_value={'success': True, 'host': 'pixel'})
+    monkeypatch.setattr(
+        ddl.mega,
+        'MegaNZ',
+        lambda: SimpleNamespace(ddl_download=mega_download),
+    )
+    monkeypatch.setattr(
+        ddl.mediafire,
+        'MediaFire',
+        lambda: SimpleNamespace(ddl_download=media_download),
+    )
+    monkeypatch.setattr(
+        ddl.pixeldrain,
+        'PixelDrain',
+        lambda: SimpleNamespace(ddl_download=pixel_download),
+    )
+
+    assert ddl._download_getcomics_item(
+        _getcomics_dispatch_item('GC-Mega')
+    )['host'] == 'mega'
+    assert ddl._download_getcomics_item(
+        _getcomics_dispatch_item('GC-Media')
+    )['host'] == 'media'
+    assert ddl._download_getcomics_item(
+        _getcomics_dispatch_item('GC-Pixel')
+    )['host'] == 'pixel'
+
+    mega_download.assert_called_once_with(
+        'download-link', None, 'release-comic', 'issue', 'GC-Mega'
+    )
+    media_download.assert_called_once_with(
+        'download-link', 'release-comic', 'issue'
+    )
+    pixel_download.assert_called_once_with(
+        'download-link', 'release-comic', 'issue'
+    )
+
+
+def test_unknown_getcomics_link_type_fails_cleanly(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        ddl.logger, 'warn', lambda *args, **kwargs: warnings.append(args)
+    )
+
+    assert ddl._download_getcomics_item(
+        _getcomics_dispatch_item('GC-NewHost')
+    ) == {
+        'success': False,
+        'filename': None,
+        'path': None,
+        'link_type_failure': 'GC-NewHost',
+    }
+    assert warnings
+
+
 def test_transient_download_is_requeued_without_link_rotation(monkeypatch):
     item = {
         'id': 'rate-limited-comic',

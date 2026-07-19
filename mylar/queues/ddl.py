@@ -294,6 +294,56 @@ def _single_file_pack_matches_trigger(item, filename):
         return True
 
 
+def _download_getcomics_item(item, remote_filesize=0):
+    """Dispatch a GetComics item through its canonical host downloader.
+
+    Keep this mapping in one place so every link type emitted by
+    ``getcomics.parse_downloadresults`` has a tested downloader path. The
+    underscore spelling is accepted for queue rows persisted by older builds,
+    while current rows use the canonical hyphenated value.
+    """
+    link_type = getcomics.canonical_link_type(item['link_type'])
+
+    if link_type in ('GC-Main', 'GC-Mirror'):
+        return getcomics.GC().downloadit(
+            item['id'],
+            item['link'],
+            item['mainlink'],
+            item['resume'],
+            item['issueid'],
+            remote_filesize,
+            link_type=link_type,
+        )
+    if link_type == 'GC-Mega':
+        return mega.MegaNZ().ddl_download(
+            item['link'],
+            None,
+            item['id'],
+            item['issueid'],
+            link_type,
+        )
+    if link_type == 'GC-Media':
+        return mediafire.MediaFire().ddl_download(
+            item['link'], item['id'], item['issueid']
+        )
+    if link_type == 'GC-Pixel':
+        return pixeldrain.PixelDrain().ddl_download(
+            item['link'], item['id'], item['issueid']
+        )
+
+    logger.warn(
+        '[DDL] Unsupported GetComics link type %s for queue item %s.',
+        link_type,
+        item['id'],
+    )
+    return {
+        'success': False,
+        'filename': None,
+        'path': None,
+        'link_type_failure': link_type,
+    }
+
+
 def ddl_downloader(queue):
     """Supervise a small pool of direct-download workers."""
     worker_count = ddl_worker_count()
@@ -381,18 +431,7 @@ def _ddl_worker(queue, link_type_failure):
                     except Exception:
                         remote_filesize = 0
 
-                if any([item['link_type'] == 'GC-Main', item['link_type'] == 'GC_Mirror']):
-                    ddz = getcomics.GC()
-                    ddzstat = ddz.downloadit(item['id'], item['link'], item['mainlink'], item['resume'], item['issueid'], remote_filesize)
-                elif item['link_type'] == 'GC-Mega':
-                    meganz = mega.MegaNZ()
-                    ddzstat = meganz.ddl_download(item['link'], None, item['id'], item['issueid'], item['link_type'])
-                elif item['link_type'] == 'GC-Media':
-                    mediaf = mediafire.MediaFire()
-                    ddzstat = mediaf.ddl_download(item['link'], item['id'], item['issueid'])
-                elif item['link_type'] == 'GC-Pixel':
-                    pdrain = pixeldrain.PixelDrain()
-                    ddzstat = pdrain.ddl_download(item['link'], item['id'], item['issueid'])
+                ddzstat = _download_getcomics_item(item, remote_filesize)
 
             elif item['site'] == 'DDL(External)':
                 meganz = mega.MegaNZ()

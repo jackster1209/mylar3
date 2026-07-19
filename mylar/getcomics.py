@@ -46,6 +46,35 @@ _GETCOMICS_DASHES = str.maketrans({
 
 _DIRECT_DOWNLOAD_SEGMENT_SIZE = 128 * 1024 * 1024
 
+GETCOMICS_LINK_TYPES = (
+    'GC-Main',
+    'GC-Mirror',
+    'GC-Mega',
+    'GC-Media',
+    'GC-Pixel',
+)
+
+_GETCOMICS_SITE_LINK_TYPES = {
+    'main server': 'GC-Main',
+    'download now': 'GC-Main',
+    'mirror download': 'GC-Mirror',
+    'mega': 'GC-Mega',
+    'mediafire': 'GC-Media',
+    'pixeldrain': 'GC-Pixel',
+}
+
+
+def canonical_link_type(link_type):
+    """Normalize persisted aliases to the link types emitted today."""
+    if link_type == 'GC_Mirror':
+        return 'GC-Mirror'
+    return link_type
+
+
+def link_type_for_site(site):
+    """Return the canonical queue link type for a release-page label."""
+    return _GETCOMICS_SITE_LINK_TYPES.get(str(site).strip().lower())
+
 
 def _rate_limit_retry_after(response, default=120):
     """Return a bounded cooldown for a throttled HTTP response."""
@@ -2112,17 +2141,8 @@ class GC(object):
                 )
 
             lt_site = x['site'].lower()
-            if any([lt_site == 'main server', lt_site == 'download now']):
-                link_type = 'GC-Main'
-            elif lt_site == 'mirror download':
-                link_type = 'GC-Mirror'
-            elif lt_site == 'mega':
-                link_type = 'GC-Mega'
-            elif lt_site == 'mediafire':
-                link_type = 'GC-Media'
-            elif lt_site == 'pixeldrain':
-                link_type = 'GC-Pixel'
-            else:
+            link_type = link_type_for_site(lt_site)
+            if link_type is None:
                 logger.warn('[GC-Site-Unknown] Unknown site detected...%s' % lt_site)
                 link_type = 'Unknown'
 

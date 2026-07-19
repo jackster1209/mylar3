@@ -43,6 +43,30 @@ def pack_state(last_issue=50):
 
 
 @pytest.mark.unit
+def test_getcomics_release_labels_use_canonical_queue_link_types():
+    assert {
+        label: getcomics.link_type_for_site(label)
+        for label in (
+            'Main Server',
+            'Download Now',
+            'Mirror Download',
+            'Mega',
+            'MediaFire',
+            'PixelDrain',
+        )
+    } == {
+        'Main Server': 'GC-Main',
+        'Download Now': 'GC-Main',
+        'Mirror Download': 'GC-Mirror',
+        'Mega': 'GC-Mega',
+        'MediaFire': 'GC-Media',
+        'PixelDrain': 'GC-Pixel',
+    }
+    assert getcomics.canonical_link_type('GC_Mirror') == 'GC-Mirror'
+    assert getcomics.link_type_for_site('Unrecognized Host') is None
+
+
+@pytest.mark.unit
 def test_selected_download_narrows_advertised_pack_range(monkeypatch):
     comicinfo, packinfo = pack_state()
     comicinfo[0]['nzbid'] = 'justice-league-pack'
