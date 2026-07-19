@@ -1,3 +1,5 @@
+import json
+import urllib.parse
 from types import SimpleNamespace
 
 import mylar
@@ -5,10 +7,11 @@ from mylar.downloaders import mega
 
 
 class Response:
-    def __init__(self, payload=None, body=b'', status_code=200):
+    def __init__(self, payload=None, body=b'', status_code=200, headers=None):
         self.payload = payload
         self.body = body
         self.status_code = status_code
+        self.headers = headers or {}
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -19,6 +22,10 @@ class Response:
 
     def iter_content(self, chunk_size):
         yield self.body
+
+    @property
+    def content(self):
+        return self.body
 
     def close(self):
         pass
@@ -101,6 +108,68 @@ def test_wut_premiumize_fallback_fails_closed_on_size_change(
 
     assert result is None
     assert list(tmp_path.iterdir()) == []
+
+
+def test_wut_premiumize_fallback_uses_verified_ranged_bridge(
+    monkeypatch, tmp_path
+):
+    payload = b'Rar!\x1a\x07\x00comic-data'
+    original_name = 'Series 003 (2024).cbr'
+    actions = []
+
+    class Session:
+        def post(self, url, **kwargs):
+            request = json.loads(kwargs['data'])
+            actions.append(request['action'])
+            if request['action'] == 'premiumize-direct-link':
+                return Response({
+                    'ok': True,
+                    'content': [{
+                        'path': original_name,
+                        'size': len(payload),
+                        'link': 'https://energy.test/signed-file',
+                    }],
+                })
+            assert request == {
+                'action': 'premiumize-comic-chunk',
+                'sourceUrl': 'https://mega.nz/file/example#key',
+                'offset': 0,
+                'length': len(payload),
+            }
+            return Response(
+                body=payload,
+                status_code=206,
+                headers={
+                    'Content-Range': 'bytes 0-%s/%s'
+                    % (len(payload) - 1, len(payload)),
+                    'X-Comic-Name': urllib.parse.quote(original_name),
+                    'X-Comic-Size': str(len(payload)),
+                },
+            )
+
+        def get(self, url, **kwargs):
+            raise RuntimeError('direct CDN timed out')
+
+    class Database:
+        def upsert(self, table, values, control):
+            pass
+
+    monkeypatch.setenv('MYLAR_WUT_AGENT_TOKEN', 'test-token')
+    monkeypatch.setattr(
+        mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(tmp_path))
+    )
+    monkeypatch.setattr(mega.db, 'DBConnection', Database)
+
+    result = mega.WUTPremiumizeFallback(Session()).ddl_download(
+        'https://mega.nz/file/example#key', 'record-1', 'issue-3'
+    )
+
+    assert result['success'] is True
+    assert (tmp_path / result['filename']).read_bytes() == payload
+    assert actions == [
+        'premiumize-direct-link',
+        'premiumize-comic-chunk',
+    ]
 
 
 def test_wut_premiumize_fallback_is_optional(monkeypatch, tmp_path):

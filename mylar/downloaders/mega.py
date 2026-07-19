@@ -30,6 +30,7 @@ from mylar import db, helpers, logger
 _WUT_AGENT_URL = 'https://wut.jimmyl.ai/api/agent/media'
 _WUT_TOKEN_FILE = '/run/secrets/wut-agent-token'
 _COMIC_EXTENSIONS = ('.cbz', '.cbr', '.cb7', '.pdf')
+_WUT_CHUNK_SIZE = 2 * 1024 * 1024
 
 
 def _wut_agent_token():
@@ -64,6 +65,58 @@ class WUTPremiumizeFallback(object):
         self.session = session or requests.Session()
         self.dl_location = os.path.join(mylar.CONFIG.DDL_LOCATION)
 
+    def _agent_headers(self, token):
+        return {
+            'Authorization': 'Bearer %s' % token,
+            'Content-Type': 'application/json',
+            'User-Agent': 'mylar3-premiumize-fallback/1.0',
+        }
+
+    def _download_chunked(
+        self, source_url, original_name, expected_size, temporary, token
+    ):
+        offset = 0
+        with open(temporary, 'wb') as stream:
+            while offset < expected_size:
+                length = min(_WUT_CHUNK_SIZE, expected_size - offset)
+                response = self.session.post(
+                    os.environ.get('MYLAR_WUT_AGENT_URL', _WUT_AGENT_URL),
+                    headers=self._agent_headers(token),
+                    data=json.dumps({
+                        'action': 'premiumize-comic-chunk',
+                        'sourceUrl': source_url,
+                        'offset': offset,
+                        'length': length,
+                    }),
+                    timeout=(30, 40),
+                )
+                try:
+                    response.raise_for_status()
+                    end = offset + length - 1
+                    expected_range = 'bytes %s-%s/%s' % (
+                        offset, end, expected_size
+                    )
+                    if response.status_code != 206:
+                        raise IOError('ranged bridge did not return HTTP 206')
+                    if response.headers.get('Content-Range') != expected_range:
+                        raise IOError('ranged bridge returned a mismatched range')
+                    if response.headers.get('X-Comic-Size') != str(
+                        expected_size
+                    ):
+                        raise IOError('ranged bridge returned a mismatched size')
+                    bridged_name = urllib.parse.unquote(
+                        response.headers.get('X-Comic-Name', '')
+                    )
+                    if bridged_name != original_name:
+                        raise IOError('ranged bridge returned a different comic')
+                    chunk = response.content
+                    if len(chunk) != length:
+                        raise IOError('ranged bridge returned a short chunk')
+                    stream.write(chunk)
+                    offset += length
+                finally:
+                    response.close()
+
     def ddl_download(self, source_url, record_id, issueid):
         token = _wut_agent_token()
         if not token:
@@ -94,11 +147,7 @@ class WUTPremiumizeFallback(object):
 
             response = self.session.post(
                 os.environ.get('MYLAR_WUT_AGENT_URL', _WUT_AGENT_URL),
-                headers={
-                    'Authorization': 'Bearer %s' % token,
-                    'Content-Type': 'application/json',
-                    'User-Agent': 'mylar3-premiumize-fallback/1.0',
-                },
+                headers=self._agent_headers(token),
                 data=json.dumps({
                     'action': 'premiumize-direct-link',
                     'sourceUrl': source_url,
@@ -136,22 +185,42 @@ class WUTPremiumizeFallback(object):
             filename = '%s[__%s__]%s' % (stem, issueid, extension)
             target = os.path.join(self.dl_location, filename)
             temporary = '%s.part' % target
-            download = self.session.get(
-                signed_url,
-                headers={'User-Agent': 'mylar3-premiumize-fallback/1.0'},
-                stream=True,
-                timeout=(30, 60),
-            )
             try:
-                download.raise_for_status()
-                with open(temporary, 'wb') as stream:
-                    for chunk in download.iter_content(
-                        chunk_size=1024 * 1024
-                    ):
-                        if chunk:
-                            stream.write(chunk)
-            finally:
-                download.close()
+                download = self.session.get(
+                    signed_url,
+                    headers={
+                        'User-Agent': 'mylar3-premiumize-fallback/1.0'
+                    },
+                    stream=True,
+                    timeout=(30, 60),
+                )
+                try:
+                    download.raise_for_status()
+                    with open(temporary, 'wb') as stream:
+                        for chunk in download.iter_content(
+                            chunk_size=1024 * 1024
+                        ):
+                            if chunk:
+                                stream.write(chunk)
+                finally:
+                    download.close()
+            except Exception as direct_error:
+                try:
+                    os.remove(temporary)
+                except OSError:
+                    pass
+                logger.info(
+                    '[WUT-PREMIUMIZE] Direct CDN download failed (%s); '
+                    'trying the authenticated ranged bridge.',
+                    direct_error,
+                )
+                self._download_chunked(
+                    source_url,
+                    original_name,
+                    expected_size,
+                    temporary,
+                    token,
+                )
 
             received_size = os.path.getsize(temporary)
             if received_size != expected_size:
