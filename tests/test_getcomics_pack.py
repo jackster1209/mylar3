@@ -751,6 +751,49 @@ def test_legacy_split_pack_selection_overrides_primary_subrange():
 
 
 @pytest.mark.unit
+def test_legacy_split_pack_uses_supported_mirrors_when_main_is_absent():
+    soup = BeautifulSoup(
+        '''
+        <h3>Outcast Regular Issues</h3>
+        <ul>
+          <li>Outcast #1 - 12 (2014-2015) (463 MB):
+            <a href="https://getcomics.org/dls/first">Main Server</a>
+          </li>
+          <li>Outcast #34 - 48 (2018-2021) (628 MB):
+            <a href="https://getcomics.org/dls/wetransfer">WETRANSFER</a>
+            <a href="https://getcomics.org/dls/terabox">TERABOX</a>
+            <a href="https://getcomics.org/dls/mega">Mega</a>
+            <a href="https://getcomics.org/dls/mediafire">Mediafire</a>
+          </li>
+        </ul>
+        <h3>Outcast TPBs</h3>
+        <ul>
+          <li>Outcast Vol. 1 - A Darkness Surrounds Him (2015):
+            <a href="https://getcomics.org/dls/tpb">Link 1</a>
+          </li>
+        </ul>
+        ''',
+        'html.parser',
+    )
+
+    selected = getcomics._select_split_legacy_pack_download(
+        soup, '37', 'Outcast by Kirkman & Azaceta'
+    )
+    mirrors = getcomics._matching_pack_downloads(
+        getcomics._parse_legacy_issue_pack_links(soup, include_mirrors=True),
+        '37',
+        'Outcast by Kirkman & Azaceta',
+    )
+
+    assert selected['issues'] == '#34 - 48'
+    assert [link['site'] for link in mirrors] == ['mega', 'mediafire']
+    assert all('tpb' not in link['links'] for link in mirrors)
+    assert getcomics._without_failed_getcomics_links(
+        mirrors, ['GC-Mega']
+    ) == [mirrors[1]]
+
+
+@pytest.mark.unit
 def test_unlabelled_legacy_list_accepts_link_one_and_disambiguates_series():
     soup = BeautifulSoup(
         '''

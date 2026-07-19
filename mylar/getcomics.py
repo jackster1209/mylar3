@@ -484,8 +484,39 @@ def _select_split_legacy_pack_download(soup, issue_number, series_name=None):
     return _select_pack_download(downloads, issue_number, series_name)
 
 
-def _parse_legacy_issue_pack_links(soup):
-    """Parse issue sub-packs listed under a ``Regular Issues`` heading."""
+def _getcomics_anchor_site(anchor):
+    """Return the supported GetComics site represented by an anchor."""
+    marker = '%s %s' % (
+        anchor.get('title', ''), anchor.get_text(' ', strip=True)
+    )
+    marker = marker.lower()
+    if 'pixeldrain' in marker:
+        return 'pixeldrain'
+    if 'mediafire' in marker:
+        return 'mediafire'
+    if 'mega' in marker:
+        return 'mega'
+    if 'main server' in marker or 'download now' in marker or 'link 1' in marker:
+        return 'download now'
+    if 'mirror download' in marker:
+        return 'mirror download'
+    return None
+
+
+def _without_failed_getcomics_links(downloads, link_type_failure):
+    """Remove mirror types already tried by the current DDL queue item."""
+    if not link_type_failure:
+        return downloads
+    failed = {canonical_link_type(item) for item in link_type_failure}
+    return [
+        download
+        for download in downloads
+        if link_type_for_site(download.get('site')) not in failed
+    ]
+
+
+def _parse_legacy_issue_pack_links(soup, include_mirrors=False):
+    """Parse bounded issue sub-packs from legacy collection-page lists."""
     heading = next(
         (
             node
@@ -508,35 +539,36 @@ def _parse_legacy_issue_pack_links(soup):
         if issue_range is None:
             continue
 
-        main_link = next(
-            (
-                anchor
-                for anchor in item.find_all('a', href=True)
-                if any(
-                    marker in anchor.get_text(' ', strip=True).lower()
-                    for marker in ('main server', 'download now', 'link 1')
-                )
-            ),
-            None,
-        )
-        if main_link is None:
+        download_links = [
+            (anchor, _getcomics_anchor_site(anchor))
+            for anchor in item.find_all('a', href=True)
+        ]
+        download_links = [
+            (anchor, site)
+            for anchor, site in download_links
+            if site is not None and 'sh.st' not in anchor['href']
+        ]
+        if not download_links:
             continue
+        if not include_mirrors:
+            download_links = download_links[:1]
 
         year_match = re.search(
             r'\(((?:19|20)\d{2}(?:\s*-\s*(?:19|20)\d{2})?)\)', label
         )
         size_match = re.search(r'\(([\d.]+\s*(?:MB|GB))\)', label, re.IGNORECASE)
-        links.append(
-            {
-                'series': label.split(' (', 1)[0].strip(),
-                'site': 'download now',
-                'year': year_match.group(1) if year_match else None,
-                'issues': '#%s - %s' % (issue_range[0], issue_range[-1]),
-                'size': size_match.group(1) if size_match else None,
-                'links': main_link['href'],
-                'pack': True,
-            }
-        )
+        for download_link, site in download_links:
+            links.append(
+                {
+                    'series': label.split(' (', 1)[0].strip(),
+                    'site': site,
+                    'year': year_match.group(1) if year_match else None,
+                    'issues': '#%s - %s' % (issue_range[0], issue_range[-1]),
+                    'size': size_match.group(1) if size_match else None,
+                    'links': download_link['href'],
+                    'pack': True,
+                }
+            )
     # The section parser can rediscover the same list item with its full
     # ``Link 1 | Link 2`` text appended to the label.  Compare normalized
     # series identities so one archive does not become two ambiguous matches.
@@ -1836,15 +1868,53 @@ class GC(object):
                 soup, requested_issue, requested_series
             )
             if selected_legacy_link is not None:
+                selected_range = _issue_range_from_release(
+                    selected_legacy_link.get('issues'),
+                    selected_legacy_link.get('series'),
+                )
+                selected_series = _pack_series_key(
+                    selected_legacy_link.get('series')
+                )
+                matching_legacy_links = [
+                    link
+                    for link in _parse_legacy_issue_pack_links(
+                        soup, include_mirrors=True
+                    )
+                    if (
+                        _issue_range_from_release(
+                            link.get('issues'), link.get('series')
+                        )
+                        == selected_range
+                        and _pack_series_key(link.get('series'))
+                        == selected_series
+                    )
+                ]
+                matching_legacy_links = _without_failed_getcomics_links(
+                    matching_legacy_links, link_type_failure
+                )
+                if not matching_legacy_links:
+                    logger.warn(
+                        '[DDL-PACK-SAFETY] Every supported mirror for legacy '
+                        'subrange %s has already failed.'
+                        % selected_legacy_link['issues']
+                    )
+                    return {
+                        'success': False,
+                        'links_exhausted': link_type_failure,
+                    }
                 logger.info(
-                    '[DDL-PACK-SAFETY] Selected legacy split-pack subrange %s '
-                    'for requested issue %s.'
-                    % (selected_legacy_link['issues'], requested_issue)
+                    '[DDL-PACK-SAFETY] Selected %s supported mirror(s) for '
+                    'legacy split-pack subrange %s and requested issue %s.'
+                    % (
+                        len(matching_legacy_links),
+                        selected_legacy_link['issues'],
+                        requested_issue,
+                    )
                 )
                 valid_links = {
                     'normal': {
                         'series': selected_legacy_link['series'],
-                        'links': [selected_legacy_link],
+                        'links': matching_legacy_links,
                     }
                 }
             elif not any(
