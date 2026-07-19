@@ -304,32 +304,50 @@ def _download_getcomics_item(item, remote_filesize=0):
     """
     link_type = getcomics.canonical_link_type(item['link_type'])
 
-    if link_type in ('GC-Main', 'GC-Mirror'):
-        return getcomics.GC().downloadit(
-            item['id'],
-            item['link'],
-            item['mainlink'],
-            item['resume'],
-            item['issueid'],
-            remote_filesize,
-            link_type=link_type,
-        )
-    if link_type == 'GC-Mega':
-        return mega.MegaNZ().ddl_download(
-            item['link'],
-            None,
-            item['id'],
-            item['issueid'],
+    try:
+        if link_type in ('GC-Main', 'GC-Mirror'):
+            return getcomics.GC().downloadit(
+                item['id'],
+                item['link'],
+                item['mainlink'],
+                item['resume'],
+                item['issueid'],
+                remote_filesize,
+                link_type=link_type,
+            )
+        if link_type == 'GC-Mega':
+            return mega.MegaNZ().ddl_download(
+                item['link'],
+                None,
+                item['id'],
+                item['issueid'],
+                link_type,
+            )
+        if link_type == 'GC-Media':
+            return mediafire.MediaFire().ddl_download(
+                item['link'], item['id'], item['issueid']
+            )
+        if link_type == 'GC-Pixel':
+            return pixeldrain.PixelDrain().ddl_download(
+                item['link'], item['id'], item['issueid']
+            )
+    except Exception as error:
+        # A host resolver performs network I/O before every downloader reaches
+        # its own streaming error handler.  Never let a transient DNS, TLS, or
+        # redirect failure terminate a long-lived queue worker; report the
+        # current host as failed so normal mirror rotation can take over.
+        logger.error(
+            '[DDL] %s downloader raised for queue item %s: %s',
             link_type,
+            item['id'],
+            error,
         )
-    if link_type == 'GC-Media':
-        return mediafire.MediaFire().ddl_download(
-            item['link'], item['id'], item['issueid']
-        )
-    if link_type == 'GC-Pixel':
-        return pixeldrain.PixelDrain().ddl_download(
-            item['link'], item['id'], item['issueid']
-        )
+        return {
+            'success': False,
+            'filename': None,
+            'path': None,
+            'link_type_failure': link_type,
+        }
 
     logger.warn(
         '[DDL] Unsupported GetComics link type %s for queue item %s.',

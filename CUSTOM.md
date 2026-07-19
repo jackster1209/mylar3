@@ -46,6 +46,9 @@ branch.
 - MediaFire files use four independently verified byte ranges when the CDN
   advertises range support, then enforce the advertised final size. Unsupported
   or failed range requests fall back to the single-stream downloader.
+- Resolver-stage host failures such as DNS, TLS, redirect, and initial read
+  timeouts are converted into ordinary mirror failures. They rotate to the
+  next available host instead of terminating a long-lived DDL worker.
 - A newly queued multi-issue pack jumps ahead of ordinary single-issue DDL work
   once. Any retry for that same pack returns to normal FIFO order so a broken
   collection cannot starve the rest of the queue.

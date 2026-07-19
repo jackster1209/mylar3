@@ -111,6 +111,30 @@ def test_getcomics_alternate_hosts_have_a_dispatch_path(monkeypatch):
     )
 
 
+def test_getcomics_host_exception_becomes_mirror_failure(monkeypatch):
+    monkeypatch.setattr(
+        ddl.mediafire,
+        'MediaFire',
+        lambda: SimpleNamespace(
+            ddl_download=mock.Mock(
+                side_effect=requests.exceptions.ReadTimeout(
+                    'TLS handshake timed out'
+                )
+            )
+        ),
+    )
+    monkeypatch.setattr(ddl.logger, 'error', lambda *args, **kwargs: None)
+
+    assert ddl._download_getcomics_item(
+        _getcomics_dispatch_item('GC-Media')
+    ) == {
+        'success': False,
+        'filename': None,
+        'path': None,
+        'link_type_failure': 'GC-Media',
+    }
+
+
 def test_unknown_getcomics_link_type_fails_cleanly(monkeypatch):
     warnings = []
     monkeypatch.setattr(
