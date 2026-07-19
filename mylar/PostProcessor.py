@@ -80,6 +80,14 @@ def _manual_issue_lookup(myDB, issueid):
     return annual, 'yes' if annual is not None else 'no'
 
 
+def _annual_filename_format(file_format, release_name):
+    """Avoid adding an annual token already present in the release series."""
+    if re.search(r'\b(?:biannual|annual|special)\b', release_name or '', re.I):
+        stripped = re.sub(r'\$Annual\b', '', file_format)
+        return re.sub(r'\s+', ' ', stripped).strip(), False
+    return file_format, '$Annual' not in file_format
+
+
 def _issue_number_matches(issue, issue_number):
     """Match a parsed filename number to canonical or alternate numbering."""
     try:
@@ -3235,7 +3243,10 @@ class PostProcessor(object):
 
             else:
                 logger.fdebug('%s Chunk_file_format is: %s' % (module, chunk_file_format))
-                if '$Annual' not in chunk_file_format:
+                chunk_file_format, prefix_annual_issue = _annual_filename_format(
+                    chunk_file_format, series
+                )
+                if prefix_annual_issue:
                 #if it's an annual, but $Annual isn't specified in file_format, we need to
                 #force it in there, by default in the format of $Annual $Issue
                     prettycomiss = "Annual %s" % prettycomiss

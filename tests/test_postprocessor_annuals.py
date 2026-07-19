@@ -49,3 +49,30 @@ def test_manual_issue_lookup_does_not_query_annuals_for_regular_issue():
     assert result == issue
     assert annual_check == 'no'
     assert len(database.queries) == 1
+
+
+def test_annual_filename_format_does_not_repeat_release_type():
+    file_format, prefix_issue = PostProcessor._annual_filename_format(
+        '$Series $Annual $Issue ($Year)', 'Batman 2021 Annual'
+    )
+
+    assert file_format == '$Series $Issue ($Year)'
+    assert prefix_issue is False
+
+
+def test_annual_filename_format_keeps_type_for_plain_release_name():
+    file_format, prefix_issue = PostProcessor._annual_filename_format(
+        '$Series $Annual $Issue ($Year)', 'Batman'
+    )
+
+    assert file_format == '$Series $Annual $Issue ($Year)'
+    assert prefix_issue is False
+
+
+def test_annual_filename_format_injects_type_when_template_omits_it():
+    file_format, prefix_issue = PostProcessor._annual_filename_format(
+        '$Series $Issue ($Year)', 'Batman'
+    )
+
+    assert file_format == '$Series $Issue ($Year)'
+    assert prefix_issue is True
