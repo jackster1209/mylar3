@@ -285,9 +285,32 @@ class search_check(object):
                                 comsize_b = entry['size_bytes']
                             else:
                                 comsize_b = helpers.human2bytes(entry['size'])
-                    except Exception:
-                        tmpsz = entry.enclosures[0]
-                        comsize_b = tmpsz['length']
+                    except (
+                        AttributeError,
+                        AssertionError,
+                        IndexError,
+                        KeyError,
+                        TypeError,
+                        ValueError,
+                    ) as err:
+                        # feedparser entries expose ``enclosures`` as an
+                        # attribute, while GetComics/API entries are plain
+                        # dictionaries.  A missing or unusual size is not a
+                        # reason to discard an otherwise valid release: size
+                        # limits are explicitly skipped below when the value
+                        # cannot be determined.
+                        enclosures = getattr(entry, 'enclosures', None)
+                        if enclosures is None and isinstance(entry, dict):
+                            enclosures = entry.get('enclosures')
+                        try:
+                            comsize_b = enclosures[0]['length']
+                        except (IndexError, KeyError, TypeError):
+                            logger.warn(
+                                '[SEARCH-PARSER] Unable to determine the size '
+                                'for %s (%s). Continuing without a size check.'
+                                % (entry.get('title', entry), err)
+                            )
+                            comsize_b = None
 
             logger.fdebug('comsize_b: %s' % comsize_b)
             # file restriction limitation here
