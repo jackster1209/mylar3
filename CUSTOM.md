@@ -53,6 +53,12 @@ branch.
   after exact issue searches are exhausted. Mylar selects an individually
   linked book when available or a uniquely indexed archive section on newer
   pages, and refuses ambiguous or unlisted collection sections.
+- Provider-maintained universe indexes can act as a final fallback after exact
+  issue and normal pack searches. The resolver only exposes an individually
+  bounded sub-archive whose normalized series name matches exactly and whose
+  advertised issue range contains the request; unsupported mirrors, adjacent
+  similarly named series, whole-index downloads, and Panini editions remain
+  fail-closed.
 - One-shots retain their issue number for predictable URL probes, try both
   current year-suffixed and legacy no-year release URLs, and allow a narrowly
   validated publisher-title alias when only a common branding adjective

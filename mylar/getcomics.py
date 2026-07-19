@@ -803,6 +803,43 @@ def _collection_title_tokens(value):
     return {word for word in words if word not in ignored}
 
 
+_INDEXED_COLLECTION_SOURCES = (
+    {
+        'url': (
+            'https://getcomics.org/marvel/'
+            'ultimate-marvel-universe-collection-2000-2015/'
+        ),
+        'title_pattern': r'^(?:ultimate\b|ultimatum\b)',
+        'first_year': 2000,
+        'last_year': 2015,
+    },
+)
+
+
+def _indexed_collection_source_urls(comicname, year):
+    """Return aggregate pages eligible for a narrowly scoped title/year.
+
+    These are provider-maintained indexes with individually bounded downloads,
+    not omnibus links.  A URL is only a discovery hint: the page parser still
+    has to prove an exact series and issue range before it can be returned.
+    """
+    try:
+        requested_year = int(str(year)[:4])
+    except (TypeError, ValueError):
+        return []
+    normalized = _normalize_getcomics_text(comicname)
+    return [
+        source['url']
+        for source in _INDEXED_COLLECTION_SOURCES
+        if (
+            source['first_year'] <= requested_year <= source['last_year']
+            and re.search(
+                source['title_pattern'], normalized, re.IGNORECASE
+            )
+        )
+    ]
+
+
 def _fcbd_collection_result(title, query):
     """Represent a yearly FCBD collection as the exact watched special.
 
@@ -1118,19 +1155,8 @@ def _select_legacy_collection_item(soup, series_name, year=None):
         size_match = re.search(r'\(([\d.]+\s*(?:MB|GB))\)', label, re.IGNORECASE)
         links = []
         for anchor in item.find_all('a', href=True):
-            marker = '%s %s' % (
-                anchor.get('title', ''), anchor.get_text(' ', strip=True)
-            )
-            marker = marker.lower()
-            if 'main server' in marker or 'download now' in marker:
-                site = 'download now'
-            elif 'pixeldrain' in marker:
-                site = 'pixeldrain'
-            elif 'mediafire' in marker:
-                site = 'mediafire'
-            elif 'mega' in marker:
-                site = 'mega'
-            else:
+            site = _getcomics_anchor_site(anchor)
+            if site is None:
                 continue
             links.append(
                 {
@@ -1603,6 +1629,32 @@ class GC(object):
                 logger.fdebug('sleep...%s%s' % (mylar.CONFIG.DDL_QUERY_DELAY, 's'))
                 time.sleep(mylar.CONFIG.DDL_QUERY_DELAY)
 
+            has_fresh_match = bool(
+                verified_matches
+                and _release_candidate_key(verified_matches[0])
+                not in failed_releases
+            )
+            if prefer_pack and not has_fresh_match:
+                indexed_matches = search_filer.search_check().check_for_results(
+                    self.indexed_collection_results(is_info),
+                    is_info,
+                    prefer_pack=True,
+                    deprioritize_keys=failed_releases,
+                )
+                if indexed_matches:
+                    logger.info(
+                        '[DDL-INDEXED-COLLECTION] Found a verified bounded '
+                        'sub-archive for %s #%s.',
+                        self.query.get('comicname'),
+                        self.query.get('issue'),
+                    )
+                    deferred_matches.extend(indexed_matches)
+                    verified_matches = _prioritize_release_candidates(
+                        deferred_matches,
+                        failed_releases,
+                        prefer_pack=True,
+                    )
+
             if not verified_matches:
                 verified_matches = _prioritize_release_candidates(
                     deferred_matches,
@@ -1794,6 +1846,111 @@ class GC(object):
                     'id': post_id.group(1),
                     'site': 'DDL(GetComics)',
                 }
+
+    def indexed_collection_results(self, is_info):
+        """Yield exact downloads proven by a provider-maintained index."""
+        comicname = self.query.get('comicname')
+        requested_issue = self.query.get('issue')
+        if requested_issue in (None, 'None'):
+            requested_issue = (is_info or {}).get(
+                'requested_issue_number', (is_info or {}).get('IssueNumber')
+            )
+        if requested_issue in (None, 'None'):
+            return
+
+        for url in _indexed_collection_source_urls(
+            comicname, self.query.get('year')
+        ):
+            response = self.session.get(
+                url,
+                verify=True,
+                headers=self.headers,
+                timeout=(30, 30),
+            )
+            if response.status_code != 200:
+                continue
+            soup = BeautifulSoup(response.text, 'html.parser')
+            canonical = soup.find('meta', property='og:url')
+            body_classes = soup.body.get('class', []) if soup.body else []
+            post_id = re.search(r'postid-(\d+)', str(body_classes))
+            if (
+                canonical is None
+                or canonical.get('content', '').rstrip('/') != url.rstrip('/')
+                or post_id is None
+            ):
+                continue
+
+            downloads = _parse_legacy_issue_pack_links(
+                soup, include_mirrors=True
+            )
+            exact_series_key = _pack_series_key(comicname)
+            downloads = [
+                download
+                for download in downloads
+                if _pack_series_key(download.get('series'))
+                == exact_series_key
+            ]
+            selected = _select_pack_download(
+                _matching_pack_downloads(
+                    downloads, requested_issue, comicname
+                ),
+                requested_issue,
+                comicname,
+            )
+            if selected is not None:
+                filename = '%s %s (%s)' % (
+                    selected['series'],
+                    selected['issues'],
+                    selected['year'],
+                )
+                if re.search(r'\bpanini\b', filename, re.IGNORECASE):
+                    continue
+                yield {
+                    'title': '%s (%s)' % (
+                        selected['series'], selected['year']
+                    ),
+                    'pubdate': 'Fri, 10 Aug 2018 00:00:00',
+                    'filename': filename,
+                    'size': selected.get('size') or '0M',
+                    'pack': True,
+                    'series': selected['series'],
+                    'volume': None,
+                    'gc_booktype': 'issue',
+                    'issues': selected['issues'],
+                    'link': url,
+                    'year': selected['year'],
+                    'id': post_id.group(1),
+                    'site': 'DDL(GetComics)',
+                    'indexed_collection': True,
+                }
+                continue
+
+            selected_items = _select_legacy_collection_item(
+                soup, comicname, self.query.get('year')
+            )
+            if not selected_items:
+                continue
+            label = selected_items[0]['series']
+            if re.search(r'\bpanini\b', label, re.IGNORECASE):
+                continue
+            yield {
+                'title': '%s #%s (%s)' % (
+                    comicname, requested_issue, self.query.get('year')
+                ),
+                'pubdate': 'Fri, 10 Aug 2018 00:00:00',
+                'filename': label,
+                'size': selected_items[0].get('size') or '0M',
+                'pack': False,
+                'series': comicname,
+                'volume': None,
+                'gc_booktype': 'issue',
+                'issues': None,
+                'link': url,
+                'year': self.query.get('year'),
+                'id': post_id.group(1),
+                'site': 'DDL(GetComics)',
+                'indexed_collection': True,
+            }
 
     def loadsite(self, id, link):
 

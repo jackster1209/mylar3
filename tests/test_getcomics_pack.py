@@ -1277,6 +1277,98 @@ def test_legacy_collection_refuses_ambiguous_item_match():
 
 
 @pytest.mark.unit
+def test_legacy_collection_accepts_link_one_marker():
+    soup = BeautifulSoup(
+        '''
+        <ul><li>Ultimate Six (000-007) (2003-2004) (215 MB):
+          <a href="https://getcomics.org/dls/ultimate-six">Link 1</a>
+          <a href="https://unsupported.test/mirror">Link 2</a>
+        </li></ul>
+        ''',
+        'html.parser',
+    )
+
+    links = getcomics._select_legacy_collection_item(
+        soup, 'Ultimate Six', '2003'
+    )
+
+    assert len(links) == 1
+    assert links[0]['site'] == 'download now'
+    assert links[0]['links'].endswith('/ultimate-six')
+
+
+@pytest.mark.unit
+def test_indexed_collection_source_is_narrowly_scoped():
+    source = (
+        'https://getcomics.org/marvel/'
+        'ultimate-marvel-universe-collection-2000-2015/'
+    )
+
+    assert getcomics._indexed_collection_source_urls(
+        'Ultimate Six', '2003'
+    ) == [source]
+    assert getcomics._indexed_collection_source_urls(
+        'Ultimatum: Spider-Man - Requiem', '2009'
+    ) == [source]
+    assert getcomics._indexed_collection_source_urls(
+        'Ultimate Invasion', '2023'
+    ) == []
+    assert getcomics._indexed_collection_source_urls(
+        'Criminal: The Deluxe Edition', '2009'
+    ) == []
+
+
+@pytest.mark.unit
+def test_indexed_collection_yields_only_exact_bounded_subpack():
+    source = (
+        'https://getcomics.org/marvel/'
+        'ultimate-marvel-universe-collection-2000-2015/'
+    )
+    response = mock.Mock(
+        status_code=200,
+        text=f'''<html><head>
+        <meta property="og:url" content="{source}">
+        </head><body class="postid-17799"><ul>
+          <li>Ultimate Six (000-007) (2003-2004) (215 MB):
+            <a href="https://getcomics.org/dls/ultimate-six">Link 1</a>
+          </li>
+          <li>Ultimatum (001-005) (2009-2010) (238 MB):
+            <a href="https://getcomics.org/dls/ultimatum">Link 1</a>
+          </li>
+        </ul></body></html>''',
+    )
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.query = {
+        'comicname': 'Ultimate Six',
+        'issue': '1',
+        'year': '2003',
+    }
+    parser.session = mock.Mock()
+    parser.session.get.return_value = response
+    parser.headers = {}
+
+    results = list(parser.indexed_collection_results({
+        'IssueNumber': '1',
+        'requested_issue_number': '1',
+    }))
+
+    assert len(results) == 1
+    assert results[0]['pack'] is True
+    assert results[0]['series'] == 'Ultimate Six'
+    assert results[0]['issues'] == '#0 - 7'
+    assert results[0]['link'] == source
+    assert results[0]['id'] == '17799'
+
+    parser.query['comicname'] = 'Ultimatum: Fantastic Four Requiem'
+    parser.query['issue'] = '1'
+    parser.query['year'] = '2009'
+    assert list(parser.indexed_collection_results({
+        'IssueNumber': '1',
+        'requested_issue_number': '1',
+    })) == []
+
+
+@pytest.mark.unit
 def test_fcbd_file_list_selects_only_archive_containing_requested_book():
     soup = BeautifulSoup(
         '''
