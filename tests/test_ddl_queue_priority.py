@@ -55,3 +55,20 @@ def test_reconstructed_pack_payload_is_also_prioritized():
 
     assert downloads.get_nowait() is recovered_pack
     assert downloads.get_nowait() is issue
+
+
+def test_bounded_collection_archive_is_prioritized_once():
+    downloads = mylar.DDLDownloadQueue()
+    first = _download('first')
+    collection = {
+        **_download('fcbd-part-1'),
+        'contained_item': 'Absolute Power',
+    }
+
+    downloads.put(first)
+    downloads.put(collection)
+    assert downloads.get_nowait() is collection
+
+    downloads.put(dict(collection))
+    assert downloads.get_nowait() is first
+    assert downloads.get_nowait()['id'] == 'fcbd-part-1'

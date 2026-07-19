@@ -58,10 +58,11 @@ branch.
   pages. Predictable canonical collection URLs replace an unreliable broad
   WordPress collection query, and FCBD searches skip redundant ComicVine-title
   forms before that fallback. Multi-title archives persist the proven
-  contained-book label across
-  restarts, isolate and validate exactly one matching comic, and discard the
-  unrelated extracted files before post-processing; ambiguous or unlisted
-  collection sections remain fail-closed.
+  contained-book label across restarts and receive the same one-time queue
+  priority as a multi-issue pack. They isolate and validate exactly one
+  matching comic, and discard the unrelated extracted files before
+  post-processing; ambiguous or unlisted collection sections remain
+  fail-closed.
 - Provider-maintained universe indexes can act as a final fallback after exact
   issue and normal pack searches. The resolver only exposes an individually
   bounded sub-archive whose normalized series name matches exactly and whose

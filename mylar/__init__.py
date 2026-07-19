@@ -168,6 +168,8 @@ class DDLDownloadQueue(queue.Queue):
     def _pack_record(item):
         if not isinstance(item, dict):
             return None
+        if item.get('contained_item'):
+            return item.get('id') or item.get('ID')
         packinfo = item.get('packinfo')
         if isinstance(packinfo, dict) and packinfo.get('pack') is True:
             return item.get('id') or item.get('ID')
