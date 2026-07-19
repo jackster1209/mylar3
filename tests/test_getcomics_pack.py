@@ -1465,6 +1465,12 @@ def test_remote_zip_collection_source_is_narrowly_scoped():
         'Criminal: The Deluxe Edition', '2009'
     ) == []
 
+    fcbd_sources = getcomics._remote_zip_collection_sources(
+        'Free Comic Book Day 2017 (Secret Empire)', '2017'
+    )
+    assert len(fcbd_sources) == 1
+    assert 'Secret%20Empire' in fcbd_sources[0]['archive_url']
+
 
 @pytest.mark.unit
 def test_remote_zip_member_requires_one_exact_series_year_and_issue():
@@ -1533,6 +1539,51 @@ def test_remote_zip_member_refuses_ambiguous_exact_files():
         '1',
         '2009',
         256 * 1024 * 1024,
+    ) is None
+
+
+@pytest.mark.unit
+def test_remote_zip_member_supports_one_scoped_provider_filename_pattern():
+    members = [
+        SimpleNamespace(
+            filename=(
+                'root/Free Comic Book Day 2017 - Secret Empire 001 '
+                '(FCBD 2017) (digital) (Minutemen-Bookworm).cbz'
+            ),
+            file_size=39_585_313,
+            CRC=3_908_735_254,
+            is_dir=lambda: False,
+        ),
+        SimpleNamespace(
+            filename='root/Secret Empire 01 (of 09) (2017).cbr',
+            file_size=89_756_492,
+            CRC=888_934_751,
+            is_dir=lambda: False,
+        ),
+    ]
+    pattern = (
+        r'^Free Comic Book Day 2017\s*-\s*Secret Empire\s+0*1\s+'
+        r'\(FCBD 2017\).*\.cbz$'
+    )
+
+    selected = getcomics._select_remote_zip_member(
+        members,
+        'Free Comic Book Day 2017 (Secret Empire)',
+        '1',
+        '2017',
+        128 * 1024 * 1024,
+        pattern,
+    )
+
+    assert selected['size'] == 39_585_313
+    assert 'Free Comic Book Day 2017' in selected['member']
+    assert getcomics._select_remote_zip_member(
+        members,
+        'Free Comic Book Day 2017 (Secret Empire)',
+        '2',
+        '2017',
+        128 * 1024 * 1024,
+        pattern,
     ) is None
 
 

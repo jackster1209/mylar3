@@ -894,6 +894,30 @@ _REMOTE_ZIP_COLLECTION_SOURCES = (
         # is not. Keep this fallback bounded even if the provider index changes.
         'max_member_size': 256 * 1024 * 1024,
     },
+    {
+        'archive_url': (
+            'https://six.comicfiles.ru/Marvel/P%20-%20T/Secret%20Empire/'
+            'Secret%20Empire%20%28001-010%2BFCBD%29%20%282017%29%20'
+            'GetComics.INFO.zip'
+        ),
+        'discovery_url': (
+            'https://getcomics.org/marvel/'
+            'secret-empire-1-10-fcbd-2017/'
+        ),
+        'title_pattern': (
+            r'^free\s+comic\s+book\s+day\s+2017.*secret\s+empire'
+        ),
+        'first_year': 2017,
+        'last_year': 2017,
+        'max_member_size': 128 * 1024 * 1024,
+        # This provider names the one-shot with its issue before release tags,
+        # rather than at the end. The source scope and full filename pattern
+        # together remain stricter than a fuzzy collection match.
+        'member_pattern': (
+            r'^Free Comic Book Day 2017\s*-\s*Secret Empire\s+0*1\s+'
+            r'\(FCBD 2017\).*\.cbz$'
+        ),
+    },
 )
 
 
@@ -917,7 +941,7 @@ def _remote_zip_collection_sources(comicname, year):
 
 
 def _select_remote_zip_member(
-    members, comicname, issue, year, max_member_size
+    members, comicname, issue, year, max_member_size, member_pattern=None
 ):
     """Select one exact comic member from a remote provider ZIP.
 
@@ -959,6 +983,14 @@ def _select_remote_zip_member(
             continue
         years = re.findall(r'(?<!\d)((?:19|20)\d{2})(?!\d)', stem)
         if requested_year not in years:
+            continue
+
+        if member_pattern is not None:
+            if requested_issue != 1 or re.fullmatch(
+                member_pattern, basename, re.IGNORECASE
+            ) is None:
+                continue
+            matches.append(member)
             continue
 
         comparable = re.sub(
@@ -2227,6 +2259,7 @@ class GC(object):
                         issue,
                         year,
                         source['max_member_size'],
+                        source.get('member_pattern'),
                     )
             except Exception as error:
                 logger.warn(
