@@ -1233,6 +1233,9 @@ def test_legacy_split_pack_uses_supported_mirrors_when_main_is_absent():
     assert getcomics._without_failed_getcomics_links(
         mirrors, ['GC-Mega']
     ) == [mirrors[1]]
+    assert getcomics._without_failed_getcomics_links(
+        mirrors, ['GC-Mega', 'GC-Media']
+    ) == []
 
 
 @pytest.mark.unit

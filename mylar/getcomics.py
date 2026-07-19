@@ -2859,6 +2859,19 @@ class GC(object):
                     soup, requested_series, requested_year
                 )
             if selected_collection_links:
+                selected_collection_links = _without_failed_getcomics_links(
+                    selected_collection_links, link_type_failure
+                )
+                if not selected_collection_links:
+                    logger.warn(
+                        '[DDL-COLLECTION-SAFETY] Every supported mirror for '
+                        'the exact collection item %s has already failed.'
+                        % requested_series
+                    )
+                    return {
+                        'success': False,
+                        'links_exhausted': link_type_failure,
+                    }
                 logger.info(
                     '[DDL-COLLECTION-SAFETY] Selected the individually linked '
                     'collection item or explicitly indexed archive for %s.'

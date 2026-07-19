@@ -66,8 +66,10 @@ branch.
   contained-book label across restarts and receive the same one-time queue
   priority as a multi-issue pack. They isolate and validate exactly one
   matching comic, and discard the unrelated extracted files before
-  post-processing; ambiguous or unlisted collection sections remain
-  fail-closed. Collection candidates retain the provider page's actual
+  post-processing. Failed collection mirror types stay excluded during retry,
+  so a dead final host exhausts cleanly instead of being requeued in a tight
+  loop; ambiguous or unlisted collection sections remain fail-closed.
+  Collection candidates retain the provider page's actual
   publication date so Mylar does not reject older specials using a fabricated
   January date.
 - Provider-maintained universe indexes can act as a final fallback after exact
