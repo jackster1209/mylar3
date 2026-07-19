@@ -671,6 +671,48 @@ def test_startup_recovers_postprocessing_after_issue_suffix_was_removed(
     assert payload['nzb_folder'] == str(tmp_path / clean_name)
 
 
+def test_startup_recovers_when_only_database_filename_keeps_issue_suffix(
+    monkeypatch, tmp_path
+):
+    clean_name = 'Series 003.cbz'
+    (tmp_path / clean_name).write_bytes(b'cached')
+    completed = {
+        'id': '102-comic',
+        'status': 'Completed',
+        'series': 'Series #3',
+        'comicid': 'comic',
+        'issueid': 'cached',
+        'filename': 'Series 003[__cached__].cbz',
+        'tmp_filename': None,
+    }
+
+    class FakeDB:
+        def select(self, sql, args=None):
+            if "status IN ('Queued', 'Downloading')" in sql:
+                return []
+            if "d.status='Completed'" in sql:
+                return [completed]
+            return []
+
+    monkeypatch.setattr(ddl.db, 'DBConnection', FakeDB)
+    monkeypatch.setattr(
+        ddl.mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path)),
+    )
+    monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
+    postprocess_queue = queue.Queue()
+
+    recovered = ddl.recover_persisted_downloads(
+        queue.Queue(), postprocess_queue
+    )
+
+    assert recovered == {'downloads': 0, 'postprocessing': 1}
+    payload = postprocess_queue.get_nowait()
+    assert payload['nzb_name'] == clean_name
+    assert payload['nzb_folder'] == str(tmp_path / clean_name)
+
+
 def test_startup_recovers_extracted_zip_directory(monkeypatch, tmp_path):
     extracted_name = 'Aquaman 029 [__issue__]'
     extracted = tmp_path / extracted_name

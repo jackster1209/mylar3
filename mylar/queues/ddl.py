@@ -211,6 +211,15 @@ def recover_persisted_downloads(queue, pp_queue):
                     if extracted not in filenames:
                         filenames.append(extracted)
                 filenames.append(filename)
+                # Post-processing removes Mylar's issue-id suffix before it
+                # performs duplicate and metadata checks. If that later stage
+                # is interrupted, ddl_info can still contain the suffixed
+                # downloader name while only the clean file remains in cache.
+                clean_filename = re.sub(
+                    r'\[__[^]]+__\](?=\.[^.]+$)', '', filename
+                )
+                if clean_filename != filename and clean_filename not in filenames:
+                    filenames.append(clean_filename)
         path = None
         for filename in filenames:
             candidate = os.path.join(mylar.CONFIG.DDL_LOCATION, filename)
