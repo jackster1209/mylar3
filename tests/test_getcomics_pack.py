@@ -945,6 +945,52 @@ def test_check_for_pack_treats_parenthesized_provider_text_as_literal():
     )
 
 
+@pytest.mark.unit
+def test_search_page_skips_one_malformed_result_without_aborting():
+    def article(post_id, title):
+        return f'''
+        <article id="post-{post_id}">
+          <a href="https://getcomics.test/{post_id}">release</a>
+          <h1 class="post-title">{title}</h1>
+          <p style="text-align: center;">
+            <strong>Year :</strong> 2009 |
+            <strong>Size :</strong> 10 MB
+          </p>
+          <time datetime="2009-01-01">date</time>
+        </article>
+        '''
+
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.query = {
+        'comicname': 'Ultimatum',
+        'issue': '1',
+        'year': '2009',
+    }
+    parser.oneoff = False
+    valid = {
+        'title': 'Ultimatum #1 (2009)',
+        'filename': 'Ultimatum #1 (2009)',
+        'series': 'Ultimatum',
+        'year': '2009',
+        'pack': False,
+        'volume': None,
+        'gc_booktype': 'issue',
+        'issues': None,
+    }
+    parser.check_for_pack = mock.Mock(
+        side_effect=[ValueError('bad provider label'), valid]
+    )
+
+    results, _ = parser.parse_search_result(
+        article('1', 'Malformed Result') + article('2', 'Ultimatum #1 (2009)'),
+        200,
+    )
+
+    assert len(results) == 1
+    assert results[0]['id'] == '2'
+    assert results[0]['series'] == 'Ultimatum'
+
+
 @pytest.mark.parametrize(
     'downloads,issue_number,expected_series',
     [

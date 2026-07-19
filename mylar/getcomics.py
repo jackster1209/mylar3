@@ -2231,17 +2231,25 @@ class GC(object):
             title = titlefind.get_text(strip=True)
             title = _normalize_getcomics_text(title)
 
-            pack_checker = _oneoff_alias_result(
-                title, self.query, getattr(self, 'oneoff', False)
-            )
-            if pack_checker is None:
-                pack_checker = _fcbd_exact_result(title, self.query)
-            if pack_checker is None:
-                pack_checker = _fcbd_collection_result(title, self.query)
-            if pack_checker is None:
-                pack_checker = self.check_for_pack(
-                    title, issue_in_pack=self.query['issue']
+            try:
+                pack_checker = _oneoff_alias_result(
+                    title, self.query, getattr(self, 'oneoff', False)
                 )
+                if pack_checker is None:
+                    pack_checker = _fcbd_exact_result(title, self.query)
+                if pack_checker is None:
+                    pack_checker = _fcbd_collection_result(title, self.query)
+                if pack_checker is None:
+                    pack_checker = self.check_for_pack(
+                        title, issue_in_pack=self.query['issue']
+                    )
+            except Exception as error:
+                logger.warn(
+                    '[DDL-PARSER] Ignoring malformed search result %r: %s',
+                    title,
+                    error,
+                )
+                continue
             if pack_checker:
                 issues = pack_checker['issues']
                 gc_booktype = pack_checker['gc_booktype']
