@@ -112,6 +112,31 @@ class search_check(object):
             return None
 
     @staticmethod
+    def _ignored_search_words(title, ignored_words):
+        """Return configured reject terms that match the release title.
+
+        Plain words must occupy token boundaries so an ignored term such as
+        ``ebook`` does not reject a legitimate title such as ``Guidebook``.
+        Punctuation-bearing patterns such as ``.exe`` remain literal matches.
+        """
+        title = str(title or '').lower()
+        matched = []
+        for ignored in ignored_words or []:
+            term = str(ignored or '').strip().lower()
+            if not term:
+                continue
+            if re.match(r'^[a-z0-9]+$', term):
+                found = re.search(
+                    r'(?<![a-z0-9])%s(?![a-z0-9])' % re.escape(term),
+                    title,
+                )
+            else:
+                found = term in title
+            if found:
+                matched.append(ignored)
+        return matched
+
+    @staticmethod
     def _ddl_exact_issue_can_ignore_postdate(entry, issue_number, *issue_dates):
         """Allow a precise GetComics match to survive stale issue-date metadata.
 
@@ -266,10 +291,9 @@ class search_check(object):
             except Exception:
                 break
 
-        ignored = []
-        for x in mylar.CONFIG.IGNORE_SEARCH_WORDS:
-            if x.lower() in ComicTitle.lower():
-                ignored.append(x)
+        ignored = self._ignored_search_words(
+            ComicTitle, mylar.CONFIG.IGNORE_SEARCH_WORDS
+        )
 
         if ignored:
             logger.fdebug('[IGNORE_SEARCH_WORDS] %s exists within the search result (%s). Ignoring this result.' % (ignored, ComicTitle))

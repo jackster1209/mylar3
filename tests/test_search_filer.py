@@ -22,6 +22,23 @@ class DummyFileChecker:
         }
 
 
+def test_ignored_search_words_use_token_boundaries_for_plain_words():
+    matcher = search_filer.search_check()
+
+    assert matcher._ignored_search_words(
+        'Dark Nights - Death Metal Guidebook #1 (2020)',
+        ['ebook', 'pdf', '.exe'],
+    ) == []
+    assert matcher._ignored_search_words(
+        'Dark Nights companion ebook release',
+        ['ebook', 'pdf', '.exe'],
+    ) == ['ebook']
+    assert matcher._ignored_search_words(
+        'payload.exe',
+        ['ebook', 'pdf', '.exe'],
+    ) == ['.exe']
+
+
 def search_info(allow_packs):
     return {
         'ComicName': 'Justice League',

@@ -28,6 +28,9 @@ branch.
 - GetComics API results with a missing or nonstandard size remain eligible for
   title, issue, volume, and year validation; they simply bypass optional size
   limits instead of being mistaken for feedparser objects and discarded.
+- Plain configured ignore terms use word boundaries, so a filter such as
+  `ebook` still rejects ebook releases without falsely rejecting legitimate
+  titles such as `Guidebook`; extension-like filters remain literal.
 - Publisher-facing alternate issue numbers are honored during both search and
   post-processing, while Mylar keeps its canonical issue number in the library.
 - Successfully processed DDL packs remove their scoped extraction directory
