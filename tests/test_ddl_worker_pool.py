@@ -64,6 +64,7 @@ def test_transient_download_is_requeued_without_link_rotation(monkeypatch):
     class FakeDB:
         def __init__(self):
             self.upserts = []
+            self.completed_query = None
 
         def selectone(self, sql, args=None):
             return Result()
@@ -290,6 +291,7 @@ def test_startup_recovers_downloads_and_cached_postprocessing(
             if "status IN ('Queued', 'Downloading')" in sql:
                 return [interrupted]
             if "d.status='Completed'" in sql:
+                self.completed_query = sql
                 return [completed]
             return []
 
@@ -329,6 +331,8 @@ def test_startup_recovers_downloads_and_cached_postprocessing(
     )
 
     assert recovered == {'downloads': 1, 'postprocessing': 1}
+    assert 'i.ComicID=d.comicid' in fake_db.completed_query
+    assert 'a.ComicID=d.comicid' in fake_db.completed_query
     payload = download_queue.get_nowait()
     assert payload['id'] == '100-comic'
     assert payload['comicinfo'][0]['IssueNumber'] == '1'

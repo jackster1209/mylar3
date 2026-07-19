@@ -187,9 +187,11 @@ def recover_persisted_downloads(queue, pp_queue):
     postprocess_recovered = 0
     completed = myDB.select(
         "SELECT d.* FROM ddl_info d JOIN issues i ON i.IssueID=d.issueid "
+        "AND i.ComicID=d.comicid "
         "WHERE d.status='Completed' AND i.Status='Snatched' "
         "UNION ALL "
         "SELECT d.* FROM ddl_info d JOIN annuals a ON a.IssueID=d.issueid "
+        "AND a.ComicID=d.comicid "
         "WHERE d.status='Completed' AND a.Status='Snatched'"
     )
     seen_paths = set()
