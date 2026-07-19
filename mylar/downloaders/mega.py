@@ -19,10 +19,158 @@ import sys
 import os
 import datetime
 import time
+import json
+import urllib.parse
 from pathlib import Path
 from mega import Mega
 import mylar
 from mylar import db, helpers, logger
+
+
+_WUT_AGENT_URL = 'https://wut.jimmyl.ai/api/agent/media'
+_WUT_TOKEN_FILE = '/run/secrets/wut-agent-token'
+_COMIC_EXTENSIONS = ('.cbz', '.cbr', '.cb7', '.pdf')
+
+
+def _wut_agent_token():
+    """Load the agent credential without putting it in image or logs."""
+    token = os.environ.get('MYLAR_WUT_AGENT_TOKEN', '').strip()
+    if token:
+        return token
+    token_file = os.environ.get(
+        'MYLAR_WUT_AGENT_TOKEN_FILE', _WUT_TOKEN_FILE
+    )
+    try:
+        with open(token_file, encoding='utf-8') as stream:
+            return stream.read().strip()
+    except OSError:
+        return None
+
+
+def _premiumize_max_size():
+    raw_size = os.environ.get(
+        'MYLAR_PREMIUMIZE_MAX_SIZE', str(512 * 1024 * 1024)
+    )
+    try:
+        return max(1, int(raw_size))
+    except (TypeError, ValueError):
+        return 512 * 1024 * 1024
+
+
+class WUTPremiumizeFallback(object):
+    """Resolve an exact blocked Mega file through the private WUT API."""
+
+    def __init__(self, session=None):
+        self.session = session or requests.Session()
+        self.dl_location = os.path.join(mylar.CONFIG.DDL_LOCATION)
+
+    def ddl_download(self, source_url, record_id, issueid):
+        token = _wut_agent_token()
+        if not token:
+            return None
+
+        temporary = None
+        try:
+            response = self.session.post(
+                os.environ.get('MYLAR_WUT_AGENT_URL', _WUT_AGENT_URL),
+                headers={
+                    'Authorization': 'Bearer %s' % token,
+                    'Content-Type': 'application/json',
+                    'User-Agent': 'mylar3-premiumize-fallback/1.0',
+                },
+                data=json.dumps({
+                    'action': 'premiumize-direct-link',
+                    'sourceUrl': source_url,
+                }),
+                timeout=(30, 60),
+            )
+            response.raise_for_status()
+            result = response.json()
+            content = result.get('content') if result.get('ok') else None
+            if not isinstance(content, list) or len(content) != 1:
+                raise ValueError('resolver did not return one exact file')
+
+            entry = content[0]
+            original_name = os.path.basename(str(entry.get('path') or ''))
+            stem, extension = os.path.splitext(original_name)
+            if not stem or extension.lower() not in _COMIC_EXTENSIONS:
+                raise ValueError('resolver returned a non-comic filename')
+            try:
+                expected_size = int(entry.get('size'))
+            except (TypeError, ValueError):
+                raise ValueError('resolver did not return a verified file size')
+            if not 0 < expected_size <= _premiumize_max_size():
+                raise ValueError('resolver file size is outside the safe bound')
+
+            signed_url = str(entry.get('link') or '')
+            parsed_url = urllib.parse.urlparse(signed_url)
+            if (
+                parsed_url.scheme != 'https'
+                or not parsed_url.hostname
+                or parsed_url.username
+                or parsed_url.password
+            ):
+                raise ValueError('resolver returned an unsafe download URL')
+
+            filename = '%s[__%s__]%s' % (stem, issueid, extension)
+            target = os.path.join(self.dl_location, filename)
+            temporary = '%s.part' % target
+            download = self.session.get(
+                signed_url,
+                headers={'User-Agent': 'mylar3-premiumize-fallback/1.0'},
+                stream=True,
+                timeout=(30, 60),
+            )
+            try:
+                download.raise_for_status()
+                with open(temporary, 'wb') as stream:
+                    for chunk in download.iter_content(
+                        chunk_size=1024 * 1024
+                    ):
+                        if chunk:
+                            stream.write(chunk)
+            finally:
+                download.close()
+
+            received_size = os.path.getsize(temporary)
+            if received_size != expected_size:
+                raise IOError(
+                    'resolver download size changed (%s != %s)'
+                    % (received_size, expected_size)
+                )
+            os.replace(temporary, target)
+            temporary = None
+
+            db.DBConnection().upsert(
+                'ddl_info',
+                {
+                    'filename': filename,
+                    'tmp_filename': filename,
+                    'remote_filesize': str(expected_size),
+                    'size': helpers.human_size(expected_size),
+                },
+                {'id': record_id},
+            )
+            logger.info(
+                '[WUT-PREMIUMIZE] Downloaded one verified exact Mega file '
+                'after the direct host rejected this server.'
+            )
+            return {
+                'success': True,
+                'filename': filename,
+                'path': target,
+            }
+        except Exception as error:
+            logger.info(
+                '[WUT-PREMIUMIZE] Exact Mega fallback unavailable: %s',
+                error,
+            )
+            if temporary:
+                try:
+                    os.remove(temporary)
+                except OSError:
+                    pass
+            return None
 
 class MegaNZ(object):
 
@@ -79,6 +227,12 @@ class MegaNZ(object):
             logger.warn('[MEGA][ERROR] %s' % e)
             if 'EBLOCKED' in str(e):
                 logger.warn('Content has been removed - we should move on to the next one at this point.')
+            elif 'ETOOMANY' in str(e):
+                fallback = WUTPremiumizeFallback().ddl_download(
+                    link, id, issueid
+                )
+                if fallback is not None:
+                    return fallback
             return {"success": False, "filename": filename, "path": None, "link_type_failure": site}
         else:
             og_filepath = os.path.join(self.dl_location, filename) # just default
@@ -128,4 +282,3 @@ class MegaNZ(object):
 if __name__ == '__main__':
     test = MegaNZ(sys.argv[1])
     test.ddl_search()
-

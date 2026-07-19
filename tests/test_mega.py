@@ -1,0 +1,111 @@
+from types import SimpleNamespace
+
+import mylar
+from mylar.downloaders import mega
+
+
+class Response:
+    def __init__(self, payload=None, body=b'', status_code=200):
+        self.payload = payload
+        self.body = body
+        self.status_code = status_code
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError('HTTP %s' % self.status_code)
+
+    def json(self):
+        return self.payload
+
+    def iter_content(self, chunk_size):
+        yield self.body
+
+    def close(self):
+        pass
+
+
+def test_wut_premiumize_fallback_downloads_one_sized_comic(
+    monkeypatch, tmp_path
+):
+    payload = b'Rar!\x1a\x07\x00comic-data'
+    upserts = []
+
+    class Session:
+        def post(self, url, **kwargs):
+            assert kwargs['headers']['Authorization'] == 'Bearer test-token'
+            assert 'mega.nz/file/' in kwargs['data']
+            return Response({
+                'ok': True,
+                'content': [{
+                    'path': 'Series 003 (2024).cbr',
+                    'size': len(payload),
+                    'link': 'https://energy.test/signed-file',
+                }],
+            })
+
+        def get(self, url, **kwargs):
+            assert url == 'https://energy.test/signed-file'
+            return Response(body=payload)
+
+    class Database:
+        def upsert(self, table, values, control):
+            upserts.append((table, values, control))
+
+    monkeypatch.setenv('MYLAR_WUT_AGENT_TOKEN', 'test-token')
+    monkeypatch.setattr(
+        mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(tmp_path))
+    )
+    monkeypatch.setattr(mega.db, 'DBConnection', Database)
+
+    result = mega.WUTPremiumizeFallback(Session()).ddl_download(
+        'https://mega.nz/file/example#key', 'record-1', 'issue-3'
+    )
+
+    assert result['success'] is True
+    assert result['filename'] == 'Series 003 (2024)[__issue-3__].cbr'
+    assert (tmp_path / result['filename']).read_bytes() == payload
+    assert upserts[0][1]['remote_filesize'] == str(len(payload))
+
+
+def test_wut_premiumize_fallback_fails_closed_on_size_change(
+    monkeypatch, tmp_path
+):
+    class Session:
+        def post(self, url, **kwargs):
+            return Response({
+                'ok': True,
+                'content': [{
+                    'path': 'Series 003 (2024).cbr',
+                    'size': 100,
+                    'link': 'https://energy.test/signed-file',
+                }],
+            })
+
+        def get(self, url, **kwargs):
+            return Response(body=b'not-100-bytes')
+
+    monkeypatch.setenv('MYLAR_WUT_AGENT_TOKEN', 'test-token')
+    monkeypatch.setattr(
+        mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(tmp_path))
+    )
+
+    result = mega.WUTPremiumizeFallback(Session()).ddl_download(
+        'https://mega.nz/file/example#key', 'record-1', 'issue-3'
+    )
+
+    assert result is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_wut_premiumize_fallback_is_optional(monkeypatch, tmp_path):
+    monkeypatch.delenv('MYLAR_WUT_AGENT_TOKEN', raising=False)
+    monkeypatch.setenv(
+        'MYLAR_WUT_AGENT_TOKEN_FILE', str(tmp_path / 'missing-token')
+    )
+    monkeypatch.setattr(
+        mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(tmp_path))
+    )
+
+    assert mega.WUTPremiumizeFallback().ddl_download(
+        'https://mega.nz/file/example#key', 'record-1', 'issue-3'
+    ) is None

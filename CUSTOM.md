@@ -51,6 +51,11 @@ branch.
 - MediaFire files use four independently verified byte ranges when the CDN
   advertises range support, then enforce the advertised final size. Unsupported
   or failed range requests fall back to the single-stream downloader.
+- When Mega rejects this server with its shared-IP concurrency limit, Mylar can
+  ask the private WUT agent endpoint for a Premiumize-resolved copy. The agent
+  token is read from a mounted secret, the Premiumize key stays in WUT, and the
+  fallback accepts exactly one bounded comic file over HTTPS. It verifies the
+  advertised size before normal archive and issue-name validation continues.
 - Resolver-stage host failures such as DNS, TLS, redirect, and initial read
   timeouts are converted into ordinary mirror failures. They rotate to the
   next available host instead of terminating a long-lived DDL worker.
