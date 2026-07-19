@@ -33,6 +33,10 @@ branch.
   release first while keeping the exhausted page as a last-resort retry.
 - GetComics release labels and downloader dispatch share one canonical host
   map, including Main, Mirror, Mega, MediaFire, and PixelDrain.
+- Release-page HTML is fetched once and reused from the correct cache path.
+  Transient GetComics throttling defers the affected issue for a bounded retry
+  without blocking the search worker or turning the source outage into a false
+  not-found result.
 - The custom image is published only after the complete regression suite passes.
 
 ## Image

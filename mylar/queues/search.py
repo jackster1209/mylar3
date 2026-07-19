@@ -1,10 +1,44 @@
 """Search queue worker."""
 
+import threading
 import time
 from pathlib import Path
 
 import mylar
 from .. import logger, helpers
+
+
+_DEFERRED_RETRIES = set()
+_DEFERRED_RETRIES_LOCK = threading.Lock()
+
+
+def _defer_transient_retry(queue, item, retry_after):
+    """Requeue one transient search later without blocking the search worker."""
+    key = (item.get('comicid'), item.get('issueid'))
+    with _DEFERRED_RETRIES_LOCK:
+        if key in _DEFERRED_RETRIES:
+            return False
+        _DEFERRED_RETRIES.add(key)
+
+    def retry():
+        with _DEFERRED_RETRIES_LOCK:
+            _DEFERRED_RETRIES.discard(key)
+        queue.put(dict(item))
+
+    try:
+        delay = max(1, int(retry_after))
+    except (TypeError, ValueError):
+        delay = 120
+    timer = threading.Timer(delay, retry)
+    timer.daemon = True
+    timer.start()
+    logger.warn(
+        '[SEARCH-QUEUE] Deferring IssueID %s for %s seconds after a transient '
+        'provider failure.',
+        item.get('issueid'),
+        delay,
+    )
+    return True
 
 
 def search_queue(queue):
@@ -62,6 +96,12 @@ def search_queue(queue):
                             manual = False
                         try:
                             mylar.search.searchforissue(item['issueid'], manual=manual)
+                        except mylar.search.TransientSearchError as error:
+                            _defer_transient_retry(
+                                queue,
+                                item,
+                                error.retry_after,
+                            )
                         except Exception:
                             logger.exception(
                                 '[SEARCH-QUEUE] Search failed for IssueID %s; '

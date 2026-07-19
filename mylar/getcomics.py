@@ -1694,7 +1694,7 @@ class GC(object):
         size = None
         title = os.path.join(mylar.CONFIG.CACHE_DIR, 'html_cache', 'getcomics-' + id)
 
-        if not os.path.exists(title):
+        if not os.path.exists(title + '.html'):
             logger.fdebug('Unable to locate local cached html file - attempting to retrieve page results again..')
             load_result = self.loadsite(id, mainlink)
             if load_result and load_result.get('transient'):

@@ -55,6 +55,18 @@ from wsgiref.handlers import format_date_time
 import traceback
 
 
+class TransientSearchError(Exception):
+    """Signal that a provider failure should defer rather than exhaust a search."""
+
+    def __init__(self, retry_after=120, reason='temporary provider failure'):
+        try:
+            self.retry_after = max(1, int(retry_after))
+        except (TypeError, ValueError):
+            self.retry_after = 120
+        self.reason = reason
+        super().__init__('%s; retry in %s seconds' % (reason, self.retry_after))
+
+
 def _issue_search_number(issue, default_key='Issue_Number'):
     """Prefer an explicit alternate number while preserving canonical metadata."""
     try:
@@ -2608,6 +2620,8 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                     #)
                 return foundNZB
 
+            except TransientSearchError:
+                raise
             except Exception as err:
                 exc_type, exc_value, exc_tb = sys.exc_info()
                 filename, line_num, func_name, err_text = traceback.extract_tb(exc_tb)[
@@ -3303,9 +3317,13 @@ def searcher(
         if nzbprov == 'DDL(GetComics)':
             #GC requires an extra step - do it now.
             ggc = getcomics.GC(issueid=tmp_issueid, comicid=ComicID)
-            ggc.loadsite(nzbid, link)
             ddl_it = ggc.parse_downloadresults(nzbid, link, comicinfo, pack_info)
             tnzbprov = nzbprov
+            if ddl_it.get('transient'):
+                raise TransientSearchError(
+                    ddl_it.get('retry_after', 120),
+                    'GetComics throttled release-page loading',
+                )
             if ddl_it['success'] is True:
                 logger.info(
                     '[%s] Successfully snatched %s from DDL site. It is currently being queued'
