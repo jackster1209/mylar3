@@ -55,6 +55,26 @@ def test_search_matrix_forwards_per_series_pack_flag(monkeypatch):
 
 
 @pytest.mark.unit
+def test_search_matrix_forwards_canonical_one_shot_issue(monkeypatch):
+    captured = {}
+
+    def fake_nzb_search(*args, **kwargs):
+        captured.update(kwargs)
+        return {'status': False}
+
+    scenario = _scenario()
+    scenario['tmp_IssueNumber'] = None
+    scenario['requested_issue_number'] = '0'
+    scenario['oneoff'] = True
+    scenario['cmloopit'] = 4
+    monkeypatch.setattr(search, 'NZB_SEARCH', fake_nzb_search)
+
+    search.search_the_matrix(scenario)
+
+    assert captured['requested_issue_number'] == '0'
+
+
+@pytest.mark.unit
 def test_getcomics_issue_pack_matches_digital_series_booktype():
     checker = search_filer.search_check()
 

@@ -170,6 +170,12 @@ class search_check(object):
             IssueID = is_info['IssueID']
             ComicID = is_info['ComicID']
             IssueNumber = is_info['IssueNumber']
+            requested_issue_number = is_info.get('requested_issue_number')
+            if requested_issue_number not in (None, 'None'):
+                # The one-shot search loop may deliberately remove #0/#1 from
+                # the provider query.  Verification must still compare the
+                # candidate against the real watched issue number.
+                IssueNumber = requested_issue_number
             manual = is_info['manual']
             newznab_host = is_info['newznab_host']
             torznab_host = is_info['torznab_host']
@@ -180,6 +186,11 @@ class search_check(object):
             cmloopit = is_info['cmloopit']
             findcomiciss = is_info['findcomiciss']
             intIss = is_info['intIss']
+            if intIss is None and requested_issue_number not in (None, 'None'):
+                intIss = helpers.issue_number_parser(
+                    requested_issue_number
+                ).asInt
+                findcomiciss = str(requested_issue_number)
             chktpb = is_info['chktpb']
             provider_stat = is_info['provider_stat']
 
@@ -1137,25 +1148,31 @@ class search_check(object):
                         % intIss
                     )
                 else:
-                    if intIss is None and all(
-                        [
-                            booktype == 'One-Shot',
-                            helpers.issue_number_parser(parsed_comic['issue_number']).asInt
-                            == helpers.issue_number_to_int(1, None),
-                        ]
-                    ):
-                        intIss = helpers.issue_number_to_int(1,None)
-                    else:
-                        if annualize is True:
+                    if intIss is None:
+                        if all(
+                            [
+                                booktype == 'One-Shot',
+                                helpers.issue_number_parser(
+                                    parsed_comic['issue_number']
+                                ).asInt
+                                == helpers.issue_number_to_int(1, None),
+                            ]
+                        ):
+                            intIss = helpers.issue_number_to_int(1, None)
+                        elif annualize is True:
                             if parsed_comic['issue_number'] is None:
                                 # if issue_number is None, assume it's #1 of the annual
                                 intIss = helpers.issue_number_to_int(1, None)
                             elif len(re.sub('[^0-9]', '', parsed_comic['issue_number']).strip()) == 4:
                                 intIss = helpers.issue_number_to_int(1, None)
-                            elif parsed_comic['issue_number'] is not None:
-                                intIss = helpers.issue_number_parser(parsed_comic['issue_number']).asInt
+                            else:
+                                intIss = helpers.issue_number_parser(
+                                    parsed_comic['issue_number']
+                                ).asInt
                         else:
-                            # TODO: Does this special case still exist / get referenced anywhere after further clean up?
+                            # Historical unnumbered one-shots have no canonical
+                            # issue to compare.  Keep the old non-matching
+                            # sentinel only for that case.
                             intIss = 9999999999
                 if filecomic['justthedigits'] is not None:
                     logger.fdebug(

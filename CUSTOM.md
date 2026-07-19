@@ -56,7 +56,9 @@ branch.
 - One-shots retain their issue number for predictable URL probes, try both
   current year-suffixed and legacy no-year release URLs, and allow a narrowly
   validated publisher-title alias when only a common branding adjective
-  differs.
+  differs. The canonical `#0`/`#1` also remains available to final result
+  verification even while Mylar uses its historical unnumbered one-shot query,
+  so exact FCBD collection members are not discovered and then rejected.
 - The custom image is published only after the complete regression suite passes.
 
 ## Image

@@ -422,6 +422,70 @@ def test_exact_getcomics_issue_can_ignore_stale_postdate(monkeypatch):
 
 
 @pytest.mark.unit
+def test_one_shot_matcher_uses_canonical_zero_after_query_is_unnumbered(
+    monkeypatch,
+):
+    class ExactOneShotFileChecker:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def listFiles(self):
+            return {
+                'booktype': 'issue',
+                'parse_status': 'success',
+                'issue_number': '0',
+                'issue_year': '2015',
+                'series_volume': None,
+            }
+
+        def matchIT(self, parsed):
+            return {
+                'process_status': 'match',
+                'justthedigits': '0',
+                'booktype': parsed['booktype'],
+            }
+
+    monkeypatch.setattr(
+        search_filer.filechecker, 'FileChecker', ExactOneShotFileChecker
+    )
+    info = search_info(allow_packs=False)
+    info.update({
+        'ComicName': 'Free Comic Book Day 2015 (Secret Wars)',
+        'ComicYear': '2015',
+        'SeriesYear': '2015',
+        'IssueDate': '2015-05-01',
+        'StoreDate': '2015-05-06',
+        'booktype': 'One-Shot',
+        'ignore_booktype': False,
+        'IssueNumber': None,
+        'requested_issue_number': '0',
+        'oneoff': True,
+        'cmloopit': 4,
+        'findcomiciss': None,
+        'intIss': None,
+    })
+    entry = {
+        'title': 'Free Comic Book Day 2015 (Secret Wars) #0 (2015)',
+        'pubdate': 'Sun, 10 May 2015 00:00:00',
+        'filename': 'FCBD 2015 Collection',
+        'size': '30M',
+        'pack': False,
+        'series': info['ComicName'],
+        'gc_booktype': 'issue',
+        'issues': None,
+        'link': 'https://getcomics.org/other-comics/fcbd-2015-collection/',
+        'year': '2015',
+        'id': 'fcbd-2015',
+        'site': 'DDL(GetComics)',
+    }
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
+    assert result['IssueNumber'] == '0'
+
+
+@pytest.mark.unit
 def test_first_result_skips_malformed_entry(monkeypatch):
     checker = search_filer.search_check()
     valid = {'title': 'valid', 'pack': False}

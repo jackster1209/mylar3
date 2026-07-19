@@ -1437,12 +1437,16 @@ class GC(object):
         if (
             getattr(self, 'oneoff', False)
             and self.query.get('issue') in (None, 'None')
-            and (is_info or {}).get('IssueNumber') not in (None, 'None')
+            and (is_info or {}).get(
+                'requested_issue_number', (is_info or {}).get('IssueNumber')
+            ) not in (None, 'None')
         ):
             # Mylar historically blanked the issue component for one-shots,
             # even though ComicVine stores their real #0/#1. Preserve it for
             # exact URL and title matching.
-            self.query['issue'] = str(is_info['IssueNumber'])
+            self.query['issue'] = str(
+                is_info.get('requested_issue_number', is_info.get('IssueNumber'))
+            )
 
         try:
             prefer_pack = _prefer_pack_search(is_info)
@@ -1677,7 +1681,9 @@ class GC(object):
         """Probe predictable issue URLs before relying on WordPress search."""
         requested_issue = self.query.get('issue')
         if requested_issue in (None, 'None'):
-            requested_issue = (is_info or {}).get('IssueNumber')
+            requested_issue = (is_info or {}).get(
+                'requested_issue_number', (is_info or {}).get('IssueNumber')
+            )
         if (
             is_info is None
             or is_info.get('chktpb') != 0

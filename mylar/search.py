@@ -444,6 +444,7 @@ def search_init(
                 logger.info('tmp_cmloopit: %s [Issue #:%s]' % (tmp_cmloopit, tmp_IssueNumber))
 
                 scarios = {'tmp_IssueNumber': tmp_IssueNumber,
+                           'requested_issue_number': IssueNumber,
                            'ComicYear': ComicYear,
                            'SeriesYear': SeriesYear,
                            'Publisher': Publisher,
@@ -764,7 +765,8 @@ def NZB_SEARCH(
     booktype=None,
     chktpb=0,
     ignore_booktype=False,
-    smode=None
+    smode=None,
+    requested_issue_number=None,
 ):
     pack_search_requested = any(
         [allow_packs is True, allow_packs == 1, allow_packs == '1']
@@ -923,6 +925,11 @@ def NZB_SEARCH(
                'IssueID': IssueID,
                'ComicID': ComicID,
                'IssueNumber': IssueNumber,
+               # One-shots intentionally use an unnumbered provider query in
+               # the outer search loop, but downstream DDL verification still
+               # needs ComicVine's real #0/#1.  Keep that canonical value
+               # separate from the query-shaping value above.
+               'requested_issue_number': requested_issue_number,
                'manual': manual,
                'newznab_host': newznab_host,
                'torznab_host': torznab_host,
@@ -4351,6 +4358,7 @@ def search_the_matrix(scarios):
                 ignore_booktype=scarios['ignore_booktype'],
                 allow_packs=scarios['allow_packs'],
                 smode=scarios['smode'],
+                requested_issue_number=scarios.get('requested_issue_number'),
     )
 
 def gen_altnames(ComicName, AlternateSearch, filesafe, smode):

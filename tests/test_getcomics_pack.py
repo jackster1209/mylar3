@@ -690,6 +690,49 @@ def test_oneoff_direct_probe_uses_db_issue_and_legacy_no_year_url():
     assert results[0]['title'].endswith('(2016)')
 
 
+def test_oneoff_direct_probe_uses_separate_canonical_issue_context():
+    legacy_url = 'https://getcomics.org/dc/dc-universe-rebirth-1/'
+
+    def response_for(url, **kwargs):
+        if url != legacy_url:
+            return mock.Mock(status_code=404)
+        return mock.Mock(
+            status_code=200,
+            text=f'''<html><head>
+            <meta property="og:url" content="{legacy_url}">
+            <meta property="og:title" content="DC Universe - Rebirth #1 - GetComics">
+            </head><body class="postid-12345">Year : 2016 | Size : 132 MB</body></html>''',
+        )
+
+    database = mock.Mock()
+    database.selectone.return_value.fetchone.return_value = {
+        'ComicPublisher': 'DC'
+    }
+    gc = getcomics.GC.__new__(getcomics.GC)
+    gc.query = {
+        'comicname': 'DC Universe: Rebirth',
+        'issue': None,
+        'year': '2016',
+    }
+    gc.url = 'https://getcomics.org'
+    gc.headers = {}
+    gc.session = mock.Mock()
+    gc.session.get.side_effect = response_for
+    gc.pack_receipts = []
+
+    with mock.patch.object(getcomics.db, 'DBConnection', return_value=database):
+        results = list(gc.direct_issue_results({
+            'chktpb': 0,
+            'ComicID': '90597',
+            'IssueNumber': None,
+            'requested_issue_number': '1',
+            'UseFuzzy': None,
+        }))
+
+    assert len(results) == 1
+    assert results[0]['link'] == legacy_url
+
+
 @pytest.mark.unit
 def test_oneoff_alias_accepts_only_safe_brand_adjective_difference():
     query = {
