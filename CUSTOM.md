@@ -24,7 +24,8 @@ branch.
   remain fail-closed.
 - GetComics titles normalize Unicode dashes and safely parse issue ranges such
   as `#0–37 + Annual`, `000-040+`, and `Vol. 1 #1–16`. Malformed results are
-  skipped individually instead of aborting the entire search.
+  skipped individually instead of aborting the entire search, and literal
+  parenthesized provider labels cannot be interpreted as regular expressions.
 - GetComics API results with a missing or nonstandard size remain eligible for
   title, issue, volume, and year validation; they simply bypass optional size
   limits instead of being mistaken for feedparser objects and discarded.

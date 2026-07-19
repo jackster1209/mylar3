@@ -928,6 +928,23 @@ def test_check_for_pack_does_not_crash_on_plus_suffix():
     assert result['issues'] == '#0 - 40'
 
 
+@pytest.mark.unit
+def test_check_for_pack_treats_parenthesized_provider_text_as_literal():
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.pack_receipts = []
+    parser.query = {'issue': '1', 'year': '2009'}
+
+    result = parser.check_for_pack(
+        'Ultimatum (+ Extensive Prequels) (2008-2009)',
+        issue_in_pack='1',
+    )
+
+    assert result is not None
+    assert result['filename'] == (
+        'Ultimatum (+ Extensive Prequels) (2008-2009)'
+    )
+
+
 @pytest.mark.parametrize(
     'downloads,issue_number,expected_series',
     [

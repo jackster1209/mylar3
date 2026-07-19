@@ -3685,7 +3685,11 @@ class GC(object):
 
             crap = re.findall(r"\(.*?\)", title)
             for c in crap:
-                title = re.sub(c, '', title).strip()
+                # These are literal fragments captured from provider text, not
+                # regular expressions. A label such as ``(+ Extensive
+                # Prequels)`` otherwise raises ``nothing to repeat`` and
+                # aborts the entire search page before safe fallbacks run.
+                title = title.replace(c, '').strip()
             if crap:
                 title= re.sub(r'[\(\)\[\]]', '', title).strip()
 
