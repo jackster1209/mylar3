@@ -49,14 +49,19 @@ def _nested_comic_file(fl):
     return candidate if os.path.isfile(candidate) else None
 
 
-def _manual_issue_lookup(myDB, issueid):
+def _manual_issue_lookup(myDB, issueid, comicid=None):
     """Resolve an embedded issue ID against regular issues, then annuals."""
+    comic_filter = ''
+    query_args = [issueid]
+    if comicid is not None:
+        comic_filter = ' AND i.ComicID=?'
+        query_args.append(comicid)
     try:
         issue = myDB.selectone(
             'SELECT i.ComicID, i.IssueID, i.Issue_Number, c.ComicName, '
             'c.ComicYear, c.AgeRating FROM comics as c JOIN issues as i '
-            'ON c.ComicID = i.ComicID WHERE i.IssueID=?',
-            [issueid],
+            'ON c.ComicID = i.ComicID WHERE i.IssueID=?' + comic_filter,
+            query_args,
         ).fetchone()
     except Exception as e:
         logger.error(f"Database error when querying comics/issues: {e}")
@@ -70,8 +75,8 @@ def _manual_issue_lookup(myDB, issueid):
             'SELECT i.ComicID, i.IssueID, i.Issue_Number, c.ComicName, '
             'c.ComicYear, c.AgeRating, i.ReleaseComicName FROM comics as c '
             'JOIN annuals as i ON c.ComicID = i.ComicID '
-            'WHERE i.IssueID=? AND NOT i.Deleted',
-            [issueid],
+            'WHERE i.IssueID=?' + comic_filter + ' AND NOT i.Deleted',
+            query_args,
         ).fetchone()
     except Exception as e:
         logger.error(f"Database error when querying comics/annuals: {e}")
@@ -898,7 +903,9 @@ class PostProcessor(object):
                                               "Volume":          ssi['Volume'],
                                               "ComicName":       ssi['ComicName']}
 
-                            csi, annchk = _manual_issue_lookup(myDB, fl['issueid'])
+                            csi, annchk = _manual_issue_lookup(
+                                myDB, fl['issueid'], self.comicid
+                            )
 
                             osi = None
                             if all([csi is None, ssi is None]):

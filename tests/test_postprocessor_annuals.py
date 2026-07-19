@@ -18,9 +18,17 @@ class _DB:
     def selectone(self, query, args):
         self.queries.append((query, args))
         if 'JOIN issues' in query:
-            return _Cursor(self.issue)
+            row = self.issue
+            if len(args) > 1 and row is not None:
+                if str(row.get('ComicID')) != str(args[1]):
+                    row = None
+            return _Cursor(row)
         if 'JOIN annuals' in query:
-            return _Cursor(self.annual)
+            row = self.annual
+            if len(args) > 1 and row is not None:
+                if str(row.get('ComicID')) != str(args[1]):
+                    row = None
+            return _Cursor(row)
         raise AssertionError(query)
 
 
@@ -49,6 +57,25 @@ def test_manual_issue_lookup_does_not_query_annuals_for_regular_issue():
     assert result == issue
     assert annual_check == 'no'
     assert len(database.queries) == 1
+
+
+def test_manual_issue_lookup_scopes_duplicate_issue_id_to_parent_comic():
+    issue = {'IssueID': '895888', 'ComicID': '140256'}
+    annual = {
+        'IssueID': '895888',
+        'ComicID': '134304',
+        'Issue_Number': '1',
+        'ReleaseComicName': 'The Joker 2021 Annual',
+    }
+    database = _DB(issue=issue, annual=annual)
+
+    result, annual_check = PostProcessor._manual_issue_lookup(
+        database, '895888', '134304'
+    )
+
+    assert result == annual
+    assert annual_check == 'yes'
+    assert all(args == ['895888', '134304'] for _, args in database.queries)
 
 
 def test_annual_filename_format_does_not_repeat_release_type():
