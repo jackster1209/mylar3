@@ -1036,7 +1036,13 @@ def NZB_SEARCH(
                 fline = {'comicname': findcomic,
                          'issue':     isssearch,
                          'year':      comyear}
-                b = getcomics.GC(query=fline, provider_stat=provider_stat)
+                b = getcomics.GC(
+                    query=fline,
+                    issueid=IssueID,
+                    comicid=ComicID,
+                    oneoff=oneoff,
+                    provider_stat=provider_stat,
+                )
                 verified_matches = b.search(is_info=is_info)
             elif nzbprov == 'DDL(External)':
                 b = exs.MegaNZ(query='%s' % ComicName, provider_stat=provider_stat)

@@ -598,6 +598,12 @@ def test_predictable_issue_slug_and_fuzzy_year_candidates():
         2021,
         2025,
     ]
+    assert getcomics._direct_issue_slugs(
+        'DC Universe: Rebirth', '1', '2016'
+    ) == [
+        'dc-universe-rebirth-1-2016',
+        'dc-universe-rebirth-1',
+    ]
 
 
 def test_direct_issue_probe_builds_a_search_candidate():
@@ -637,6 +643,75 @@ def test_direct_issue_probe_builds_a_search_candidate():
     assert results[0]['id'] == '376439'
     assert results[0]['link'] == url
     assert results[0]['size'] == '44M'
+
+
+def test_oneoff_direct_probe_uses_db_issue_and_legacy_no_year_url():
+    legacy_url = 'https://getcomics.org/dc/dc-universe-rebirth-1/'
+
+    def response_for(url, **kwargs):
+        if url != legacy_url:
+            return mock.Mock(status_code=404)
+        return mock.Mock(
+            status_code=200,
+            text=f'''<html><head>
+            <meta property="og:url" content="{legacy_url}">
+            <meta property="og:title" content="DC Universe - Rebirth #1 - GetComics">
+            <meta property="article:published_time" content="2016-05-25T00:00:00+00:00">
+            </head><body class="postid-12345">Year : 2016 | Size : 132 MB</body></html>''',
+        )
+
+    database = mock.Mock()
+    database.selectone.return_value.fetchone.return_value = {
+        'ComicPublisher': 'DC'
+    }
+    gc = getcomics.GC.__new__(getcomics.GC)
+    gc.query = {
+        'comicname': 'DC Universe: Rebirth',
+        'issue': None,
+        'year': '2016',
+    }
+    gc.url = 'https://getcomics.org'
+    gc.headers = {}
+    gc.session = mock.Mock()
+    gc.session.get.side_effect = response_for
+    gc.pack_receipts = []
+
+    with mock.patch.object(getcomics.db, 'DBConnection', return_value=database):
+        results = list(gc.direct_issue_results({
+            'chktpb': 0,
+            'ComicID': '90597',
+            'IssueNumber': '1',
+            'UseFuzzy': None,
+        }))
+
+    assert len(results) == 1
+    assert results[0]['link'] == legacy_url
+    assert results[0]['year'] == '2016'
+    assert results[0]['title'].endswith('(2016)')
+
+
+@pytest.mark.unit
+def test_oneoff_alias_accepts_only_safe_brand_adjective_difference():
+    query = {
+        'comicname': 'Giant-Size Incredible Hulk',
+        'issue': '1',
+        'year': '2024',
+    }
+
+    result = getcomics._oneoff_alias_result(
+        'Giant-Size Hulk #1 (2024)', query, oneoff=True
+    )
+
+    assert result['series'] == 'Giant-Size Incredible Hulk'
+    assert getcomics._oneoff_alias_queries(
+        query['comicname'], '1', '2024', oneoff=True
+    ) == ['Giant-Size Hulk #1 (2024)']
+    assert getcomics._oneoff_alias_result(
+        'Giant-Size Thor #1 (2024)', query, oneoff=True
+    ) is None
+    assert getcomics._oneoff_alias_result(
+        'Giant-Size Hulk Deluxe Edition #1 (2024)', query, oneoff=True
+    ) is None
 
 
 def test_only_numbered_title_only_fallback_has_page_limit():

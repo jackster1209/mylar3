@@ -165,6 +165,20 @@ def _direct_issue_years(year, use_fuzzy=None):
     return years
 
 
+def _direct_issue_slugs(comicname, issue, year, use_fuzzy=None):
+    """Return canonical issue-page slugs, including legacy no-year pages."""
+    comic_slug = _getcomics_slug(comicname)
+    issue_slug = _getcomics_slug(issue)
+    if not comic_slug or not issue_slug:
+        return []
+    slugs = [
+        '%s-%s-%s' % (comic_slug, issue_slug, candidate_year)
+        for candidate_year in _direct_issue_years(year, use_fuzzy)
+    ]
+    slugs.append('%s-%s' % (comic_slug, issue_slug))
+    return list(dict.fromkeys(slugs))
+
+
 def _parse_issue_pack_title(title):
     """Parse the common GetComics issue-pack title formats safely."""
     normalized = _normalize_getcomics_text(title)
@@ -913,6 +927,80 @@ def _fcbd_exact_queries(comicname, issue, year):
     return list(dict.fromkeys(queries))
 
 
+def _oneoff_alias_queries(comicname, issue, year, oneoff=False):
+    """Try a narrowly relaxed title for common publisher-brand adjectives."""
+    if not oneoff or issue in (None, 'None'):
+        return []
+    optional = {
+        'amazing', 'astonishing', 'incredible', 'invincible', 'mighty',
+        'uncanny',
+    }
+    words = _normalize_getcomics_text(comicname).split()
+    queries = []
+    for position, word in enumerate(words):
+        if re.sub(r'[^a-z]', '', word.lower()) not in optional:
+            continue
+        reduced = ' '.join(words[:position] + words[position + 1:])
+        queries.append('%s #%s (%s)' % (reduced, issue, year))
+    return list(dict.fromkeys(queries))
+
+
+def _oneoff_alias_result(title, query, oneoff=False):
+    """Accept an exact one-shot whose title differs by one safe adjective."""
+    if not oneoff:
+        return None
+    parsed = _parse_issue_pack_title(title)
+    if parsed is not None or re.search(
+        r'\b(?:TPB|HC|GN|omnibus|collection|deluxe|panini)\b',
+        str(title),
+        re.IGNORECASE,
+    ):
+        return None
+
+    issue = str((query or {}).get('issue') or '')
+    year = str((query or {}).get('year') or '')
+    issue_match = re.search(r'#\s*(\d{1,4})\b', str(title))
+    try:
+        issue_matches = (
+            issue_match is not None
+            and int(issue_match.group(1)) == int(issue)
+        )
+    except (TypeError, ValueError):
+        issue_matches = False
+    if not issue or not year or not issue_matches or year not in str(title):
+        return None
+
+    ignored = {
+        'amazing', 'astonishing', 'incredible', 'invincible', 'mighty',
+        'uncanny',
+    }
+    requested = _collection_title_tokens((query or {}).get('comicname'))
+    candidate = _collection_title_tokens(
+        re.sub(r'#\s*\d{1,4}\b', ' ', str(title))
+    )
+    requested_core = requested - ignored
+    candidate_core = candidate - ignored
+    if (
+        requested_core != candidate_core
+        or len(requested & candidate) < 2
+        or len(requested ^ candidate) > 1
+    ):
+        return None
+
+    comicname = query['comicname']
+    return {
+        'title': '%s #%s (%s)' % (comicname, issue, year),
+        'filename': title,
+        'series': comicname,
+        'year': year,
+        'pack': False,
+        'volume': None,
+        'annuals': False,
+        'gc_booktype': 'issue',
+        'issues': None,
+    }
+
+
 def _fcbd_collection_query(comicname, year):
     """Return the narrow yearly-collection query for a watched FCBD book."""
     if not comicname or not re.search(
@@ -1346,6 +1434,16 @@ class GC(object):
 
         self.cookie_receipt()
 
+        if (
+            getattr(self, 'oneoff', False)
+            and self.query.get('issue') in (None, 'None')
+            and (is_info or {}).get('IssueNumber') not in (None, 'None')
+        ):
+            # Mylar historically blanked the issue component for one-shots,
+            # even though ComicVine stores their real #0/#1. Preserve it for
+            # exact URL and title matching.
+            self.query['issue'] = str(is_info['IssueNumber'])
+
         try:
             prefer_pack = _prefer_pack_search(is_info)
             failed_releases = _failed_release_keys(
@@ -1363,6 +1461,13 @@ class GC(object):
                     logger.debug('setting no issue number query to be first due to no issue number')
 
             search_steps = [(search_format, False) for search_format in self.search_format]
+            for oneoff_query in _oneoff_alias_queries(
+                self.query.get('comicname'),
+                self.query.get('issue'),
+                self.query.get('year'),
+                getattr(self, 'oneoff', False),
+            ):
+                search_steps.append((oneoff_query, False))
             for fcbd_exact_query in _fcbd_exact_queries(
                 self.query.get('comicname'),
                 self.query.get('issue'),
@@ -1570,16 +1675,14 @@ class GC(object):
 
     def direct_issue_results(self, is_info):
         """Probe predictable issue URLs before relying on WordPress search."""
+        requested_issue = self.query.get('issue')
+        if requested_issue in (None, 'None'):
+            requested_issue = (is_info or {}).get('IssueNumber')
         if (
             is_info is None
             or is_info.get('chktpb') != 0
-            or self.query.get('issue') in (None, 'None')
+            or requested_issue in (None, 'None')
         ):
-            return
-
-        comic_slug = _getcomics_slug(self.query.get('comicname'))
-        issue_slug = _getcomics_slug(self.query.get('issue'))
-        if not comic_slug or not issue_slug:
             return
 
         categories = ['other-comics', 'marvel', 'dc']
@@ -1594,10 +1697,12 @@ class GC(object):
             elif publisher == 'dc' or publisher.startswith('dc '):
                 categories = ['dc']
 
-        for year in _direct_issue_years(
-            self.query.get('year'), is_info.get('UseFuzzy')
+        for slug in _direct_issue_slugs(
+            self.query.get('comicname'),
+            requested_issue,
+            self.query.get('year'),
+            is_info.get('UseFuzzy'),
         ):
-            slug = '%s-%s-%s' % (comic_slug, issue_slug, year)
             for category in categories:
                 url = '%s/%s/%s/' % (self.url.rstrip('/'), category, slug)
                 response = self.session.get(
@@ -1626,12 +1731,27 @@ class GC(object):
                 )
                 title = re.sub(r'\s+-\s+GetComics$', '', title, flags=re.I)
                 pack_info = self.check_for_pack(
-                    title, issue_in_pack=self.query.get('issue')
+                    title, issue_in_pack=requested_issue
                 )
                 if pack_info is None:
                     continue
 
                 text_content = ' '.join(soup.get_text(' ', strip=True).split())
+                if pack_info.get('year') is None:
+                    page_year = re.search(
+                        r'\bYear\s*:\s*((?:19|20)\d{2})\b',
+                        text_content,
+                        re.IGNORECASE,
+                    )
+                    if (
+                        page_year is None
+                        or page_year.group(1) != str(self.query.get('year'))
+                    ):
+                        continue
+                    pack_info['year'] = page_year.group(1)
+                    pack_info['title'] = '%s (%s)' % (
+                        pack_info['title'], page_year.group(1)
+                    )
                 size_match = re.search(
                     r'Size\s*:\s*([0-9.]+)\s*(MB|GB)', text_content, re.I
                 )
@@ -1644,14 +1764,14 @@ class GC(object):
                 published_date = (
                     published.get('content', '')[:10]
                     if published is not None
-                    else '%s-01-01' % year
+                    else '%s-01-01' % self.query.get('year')
                 )
                 try:
                     pubdate = datetime.datetime.strptime(
                         published_date, '%Y-%m-%d'
                     ).strftime('%a, %d %b %Y %H:%M:%S')
                 except ValueError:
-                    pubdate = 'Wed, 01 Jan %s 00:00:00' % year
+                    pubdate = 'Wed, 01 Jan %s 00:00:00' % self.query.get('year')
 
                 yield {
                     'title': pack_info['title'],
@@ -1804,7 +1924,11 @@ class GC(object):
             title = titlefind.get_text(strip=True)
             title = _normalize_getcomics_text(title)
 
-            pack_checker = _fcbd_exact_result(title, self.query)
+            pack_checker = _oneoff_alias_result(
+                title, self.query, getattr(self, 'oneoff', False)
+            )
+            if pack_checker is None:
+                pack_checker = _fcbd_exact_result(title, self.query)
             if pack_checker is None:
                 pack_checker = _fcbd_collection_result(title, self.query)
             if pack_checker is None:
