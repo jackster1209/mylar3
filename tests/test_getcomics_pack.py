@@ -609,6 +609,14 @@ def test_predictable_issue_slug_and_fuzzy_year_candidates():
         'avengers-standoff-assault-pleasant-hill-omega-1-2016',
         'avengers-standoff-assault-pleasant-hill-omega-1',
     ]
+    assert getcomics._direct_issue_slugs(
+        'Giant-Size Incredible Hulk', '1', '2024', oneoff=True
+    ) == [
+        'giant-size-incredible-hulk-1-2024',
+        'giant-size-incredible-hulk-1',
+        'giant-size-hulk-1-2024',
+        'giant-size-hulk-1',
+    ]
 
 
 def test_direct_issue_probe_builds_a_search_candidate():
@@ -760,6 +768,54 @@ def test_oneoff_alias_accepts_only_safe_brand_adjective_difference():
     assert getcomics._oneoff_alias_result(
         'Giant-Size Hulk Deluxe Edition #1 (2024)', query, oneoff=True
     ) is None
+
+
+def test_oneoff_direct_probe_uses_safe_brand_adjective_slug():
+    exact_url = 'https://getcomics.org/marvel/giant-size-hulk-1-2024/'
+
+    def response_for(url, **kwargs):
+        if url != exact_url:
+            return mock.Mock(status_code=404)
+        return mock.Mock(
+            status_code=200,
+            text=f'''<html><head>
+            <meta property="og:url" content="{exact_url}">
+            <meta property="og:title" content="Giant-Size Hulk #1 (2024) – GetComics">
+            <meta property="article:published_time" content="2024-05-29T00:00:00+00:00">
+            </head><body class="postid-338427">Year : 2024 | Size : 96 MB</body></html>''',
+        )
+
+    database = mock.Mock()
+    database.selectone.return_value.fetchone.return_value = {
+        'ComicPublisher': 'Marvel'
+    }
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.query = {
+        'comicname': 'Giant-Size Incredible Hulk',
+        'issue': '1',
+        'year': '2024',
+    }
+    parser.url = 'https://getcomics.org'
+    parser.headers = {}
+    parser.session = mock.Mock()
+    parser.session.get.side_effect = response_for
+    parser.pack_receipts = []
+    parser.oneoff = True
+
+    with mock.patch.object(getcomics.db, 'DBConnection', return_value=database):
+        results = list(parser.direct_issue_results({
+            'chktpb': 0,
+            'ComicID': '159206',
+            'IssueNumber': '1',
+            'UseFuzzy': None,
+        }))
+
+    assert len(results) == 1
+    assert results[0]['link'] == exact_url
+    assert results[0]['series'] == 'Giant-Size Incredible Hulk'
+    assert results[0]['title'] == (
+        'Giant-Size Incredible Hulk #1 (2024)'
+    )
 
 
 def test_only_numbered_title_only_fallback_has_page_limit():

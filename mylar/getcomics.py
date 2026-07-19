@@ -153,6 +153,27 @@ def _getcomics_slug(value):
     return re.sub(r'-+', '-', re.sub(r'[^a-z0-9]+', '-', ascii_value.lower())).strip('-')
 
 
+_ONEOFF_OPTIONAL_WORDS = {
+    'amazing', 'astonishing', 'incredible', 'invincible', 'mighty',
+    'uncanny',
+}
+
+
+def _oneoff_alias_comicnames(comicname, oneoff=False):
+    """Return deterministic one-shot titles with one brand adjective removed."""
+    if not oneoff:
+        return []
+    words = _normalize_getcomics_text(comicname).split()
+    aliases = []
+    for position, word in enumerate(words):
+        if re.sub(r'[^a-z]', '', word.lower()) not in _ONEOFF_OPTIONAL_WORDS:
+            continue
+        reduced = ' '.join(words[:position] + words[position + 1:])
+        if reduced:
+            aliases.append(reduced)
+    return list(dict.fromkeys(aliases))
+
+
 def _direct_issue_years(year, use_fuzzy=None):
     """Return likely slug years, widening only for explicitly fuzzy series."""
     try:
@@ -165,7 +186,9 @@ def _direct_issue_years(year, use_fuzzy=None):
     return years
 
 
-def _direct_issue_slugs(comicname, issue, year, use_fuzzy=None):
+def _direct_issue_slugs(
+    comicname, issue, year, use_fuzzy=None, oneoff=False
+):
     """Return canonical issue-page slugs, including legacy no-year pages."""
     comic_slugs = [_getcomics_slug(comicname)]
     # A few legacy GetComics issue URLs omit the low-information preposition
@@ -176,6 +199,14 @@ def _direct_issue_slugs(comicname, issue, year, use_fuzzy=None):
     without_on_slug = _getcomics_slug(without_on)
     if without_on_slug and without_on_slug not in comic_slugs:
         comic_slugs.append(without_on_slug)
+    # ComicVine sometimes retains a publisher-brand adjective that the
+    # provider omits (for example, Giant-Size Incredible Hulk vs Giant-Size
+    # Hulk). Only one-shots receive this extra probe, and the returned page
+    # still has to pass canonical URL plus exact title/issue/year validation.
+    for alias in _oneoff_alias_comicnames(comicname, oneoff):
+        alias_slug = _getcomics_slug(alias)
+        if alias_slug and alias_slug not in comic_slugs:
+            comic_slugs.append(alias_slug)
     issue_slug = _getcomics_slug(issue)
     if not comic_slugs[0] or not issue_slug:
         return []
@@ -978,18 +1009,10 @@ def _oneoff_alias_queries(comicname, issue, year, oneoff=False):
     """Try a narrowly relaxed title for common publisher-brand adjectives."""
     if not oneoff or issue in (None, 'None'):
         return []
-    optional = {
-        'amazing', 'astonishing', 'incredible', 'invincible', 'mighty',
-        'uncanny',
-    }
-    words = _normalize_getcomics_text(comicname).split()
-    queries = []
-    for position, word in enumerate(words):
-        if re.sub(r'[^a-z]', '', word.lower()) not in optional:
-            continue
-        reduced = ' '.join(words[:position] + words[position + 1:])
-        queries.append('%s #%s (%s)' % (reduced, issue, year))
-    return list(dict.fromkeys(queries))
+    return [
+        '%s #%s (%s)' % (alias, issue, year)
+        for alias in _oneoff_alias_comicnames(comicname, oneoff)
+    ]
 
 
 def _oneoff_alias_result(title, query, oneoff=False):
@@ -1017,16 +1040,12 @@ def _oneoff_alias_result(title, query, oneoff=False):
     if not issue or not year or not issue_matches or year not in str(title):
         return None
 
-    ignored = {
-        'amazing', 'astonishing', 'incredible', 'invincible', 'mighty',
-        'uncanny',
-    }
     requested = _collection_title_tokens((query or {}).get('comicname'))
     candidate = _collection_title_tokens(
         re.sub(r'#\s*\d{1,4}\b', ' ', str(title))
     )
-    requested_core = requested - ignored
-    candidate_core = candidate - ignored
+    requested_core = requested - _ONEOFF_OPTIONAL_WORDS
+    candidate_core = candidate - _ONEOFF_OPTIONAL_WORDS
     if (
         requested_core != candidate_core
         or len(requested & candidate) < 2
@@ -1818,6 +1837,7 @@ class GC(object):
             requested_issue,
             self.query.get('year'),
             is_info.get('UseFuzzy'),
+            getattr(self, 'oneoff', False),
         ):
             for category in categories:
                 url = '%s/%s/%s/' % (self.url.rstrip('/'), category, slug)
@@ -1846,9 +1866,17 @@ class GC(object):
                     title_meta.get('content') if title_meta else ''
                 )
                 title = re.sub(r'\s+-\s+GetComics$', '', title, flags=re.I)
-                pack_info = self.check_for_pack(
-                    title, issue_in_pack=requested_issue
+                alias_query = dict(self.query)
+                alias_query['issue'] = requested_issue
+                pack_info = _oneoff_alias_result(
+                    title,
+                    alias_query,
+                    oneoff=getattr(self, 'oneoff', False),
                 )
+                if pack_info is None:
+                    pack_info = self.check_for_pack(
+                        title, issue_in_pack=requested_issue
+                    )
                 if pack_info is None:
                     continue
 

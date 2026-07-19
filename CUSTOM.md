@@ -75,7 +75,8 @@ branch.
 - One-shots retain their issue number for predictable URL probes, try both
   current year-suffixed and legacy no-year release URLs, and allow a narrowly
   validated publisher-title alias when only a common branding adjective
-  differs. Legacy URLs may also omit the preposition `on`, but the returned
+  differs. Those one-shots also probe the deterministic URL slug with that
+  single adjective omitted. Legacy URLs may omit the preposition `on`, but the returned
   page still has to pass canonical title, issue, and year verification. The
   canonical `#0`/`#1` also remains available to final result
   verification even while Mylar uses its historical unnumbered one-shot query,
