@@ -21,6 +21,7 @@ pystun>=0.1.0
 pytz>=2019.3
 rarfile>=4.0
 requests[socks]>=2.22.0
+remotezip==0.12.3
 simplejson>=3.17.0
 six>=1.13.0
 tenacity>=8.2.3

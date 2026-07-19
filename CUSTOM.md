@@ -76,6 +76,13 @@ branch.
   advertised issue range contains the request; unsupported mirrors, adjacent
   similarly named series, whole-index downloads, and Panini editions remain
   fail-closed.
+- A provider aggregate ZIP can be used without downloading the aggregate when
+  its server supports HTTP byte ranges. This last-resort resolver inspects only
+  an explicitly scoped provider archive, requires one exact series/year/issue
+  member below a bounded size, persists its path, byte size, and CRC across
+  restarts, and streams only that member. Changed, ambiguous, collected-edition,
+  or non-comic members fail closed; unrelated archive contents never enter the
+  download cache or post-processing queue.
 - One-shots retain their issue number for predictable URL probes, try both
   current year-suffixed and legacy no-year release URLs, and allow a narrowly
   validated publisher-title alias when only a common branding adjective

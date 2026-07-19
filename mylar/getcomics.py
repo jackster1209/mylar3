@@ -30,6 +30,7 @@ import requests
 import zipfile
 import json
 import mylar
+from remotezip import RemoteZip
 from operator import itemgetter
 from mylar import db, logger, helpers, search_filer
 from mylar.downloaders.jdownloader2 import JDownloader2
@@ -52,6 +53,7 @@ GETCOMICS_LINK_TYPES = (
     'GC-Mega',
     'GC-Media',
     'GC-Pixel',
+    'GC-RemoteZip',
 )
 
 _GETCOMICS_SITE_LINK_TYPES = {
@@ -61,6 +63,7 @@ _GETCOMICS_SITE_LINK_TYPES = {
     'mega': 'GC-Mega',
     'mediafire': 'GC-Media',
     'pixeldrain': 'GC-Pixel',
+    'remote zip member': 'GC-RemoteZip',
 }
 
 
@@ -871,6 +874,123 @@ _INDEXED_COLLECTION_SOURCES = (
         'last_year': 2015,
     },
 )
+
+
+_REMOTE_ZIP_COLLECTION_SOURCES = (
+    {
+        'archive_url': (
+            'https://light.getcomics.info/Comics%20Marvel/U%20-%20Z/'
+            'Ultimate%20Comics%20Ultimates_/Marvel%20Ultimate%20Comics/'
+            '1%29Marvel%20Ultimate%20Universe%20%282000-2009%29%20-%20Part%201.zip'
+        ),
+        'discovery_url': (
+            'https://getcomics.org/marvel/'
+            'marvel-ultimate-comics-collection/'
+        ),
+        'title_pattern': r'^(?:ultimate\b|ultimatum\b)',
+        'first_year': 2000,
+        'last_year': 2009,
+        # An exact member is useful; another aggregate hidden inside the ZIP
+        # is not. Keep this fallback bounded even if the provider index changes.
+        'max_member_size': 256 * 1024 * 1024,
+    },
+)
+
+
+def _remote_zip_collection_sources(comicname, year):
+    """Return byte-range archives eligible for an exact title and year."""
+    try:
+        requested_year = int(str(year)[:4])
+    except (TypeError, ValueError):
+        return []
+    normalized = _normalize_getcomics_text(comicname)
+    return [
+        source
+        for source in _REMOTE_ZIP_COLLECTION_SOURCES
+        if (
+            source['first_year'] <= requested_year <= source['last_year']
+            and re.search(
+                source['title_pattern'], normalized, re.IGNORECASE
+            )
+        )
+    ]
+
+
+def _select_remote_zip_member(
+    members, comicname, issue, year, max_member_size
+):
+    """Select one exact comic member from a remote provider ZIP.
+
+    The archive listing is discovery evidence, not permission to guess. A
+    member must be a bounded comic archive, name the watched publication year,
+    and match the complete watched series key. A numberless member is accepted
+    only for issue #1, which covers provider-named one-shots. Ambiguity fails
+    closed.
+    """
+    try:
+        requested_issue = int(str(issue))
+    except (TypeError, ValueError):
+        return None
+    requested_year = str(year)[:4]
+    if not re.match(r'^(?:19|20)\d{2}$', requested_year):
+        return None
+    requested_key = _pack_series_key(comicname)
+    if not requested_key:
+        return None
+
+    matches = []
+    for member in members:
+        filename = getattr(member, 'filename', '')
+        if not filename or getattr(member, 'is_dir', lambda: False)():
+            continue
+        basename = os.path.basename(filename)
+        stem, extension = os.path.splitext(basename)
+        if extension.lower() not in ('.cbz', '.cbr', '.cb7', '.pdf'):
+            continue
+        if re.search(
+            r'\b(?:panini|omnibus|deluxe|hardcover|collection|tpb|hc)\b',
+            stem,
+            re.IGNORECASE,
+        ):
+            continue
+        size = getattr(member, 'file_size', 0)
+        crc = getattr(member, 'CRC', 0)
+        if not size or size > max_member_size or not crc:
+            continue
+        years = re.findall(r'(?<!\d)((?:19|20)\d{2})(?!\d)', stem)
+        if requested_year not in years:
+            continue
+
+        comparable = re.sub(
+            r'\(\s*%s\s*\)' % re.escape(requested_year),
+            ' ',
+            stem,
+            flags=re.IGNORECASE,
+        ).strip()
+        issue_match = re.search(
+            r'(?:\s+#?\s*0*(\d{1,4}))$', comparable
+        )
+        if issue_match is None:
+            if requested_issue != 1:
+                continue
+        else:
+            if int(issue_match.group(1)) != requested_issue:
+                continue
+            comparable = comparable[:issue_match.start()].strip()
+
+        if _pack_series_key(comparable) != requested_key:
+            continue
+        matches.append(member)
+
+    if len(matches) != 1:
+        return None
+    member = matches[0]
+    return {
+        'member': member.filename,
+        'filename': os.path.basename(member.filename),
+        'size': member.file_size,
+        'crc': member.CRC,
+    }
 
 
 def _indexed_collection_source_urls(comicname, year):
@@ -1748,6 +1868,29 @@ class GC(object):
                         prefer_pack=True,
                     )
 
+            if not has_fresh_match:
+                remote_member_matches = (
+                    search_filer.search_check().check_for_results(
+                        self.remote_zip_collection_results(is_info),
+                        is_info,
+                        prefer_pack=False,
+                        deprioritize_keys=failed_releases,
+                    )
+                )
+                if remote_member_matches:
+                    logger.info(
+                        '[DDL-REMOTE-ZIP] Found one verified exact member for '
+                        '%s #%s; only that member will be fetched.',
+                        self.query.get('comicname'),
+                        self.query.get('issue'),
+                    )
+                    deferred_matches.extend(remote_member_matches)
+                    verified_matches = _prioritize_release_candidates(
+                        deferred_matches,
+                        failed_releases,
+                        prefer_pack=False,
+                    )
+
             if not verified_matches:
                 verified_matches = _prioritize_release_candidates(
                     deferred_matches,
@@ -2043,6 +2186,63 @@ class GC(object):
                 'id': post_id.group(1),
                 'site': 'DDL(GetComics)',
                 'indexed_collection': True,
+            }
+
+    def remote_zip_collection_results(self, is_info):
+        """Yield one exact comic addressable inside a remote aggregate ZIP."""
+        comicname = self.query.get('comicname')
+        year = self.query.get('year')
+        issue = self.query.get('issue')
+        if issue in (None, 'None'):
+            issue = (is_info or {}).get(
+                'requested_issue_number', (is_info or {}).get('IssueNumber')
+            )
+        if issue in (None, 'None'):
+            return
+
+        for source in _remote_zip_collection_sources(comicname, year):
+            try:
+                with RemoteZip(
+                    source['archive_url'],
+                    session=self.session,
+                    headers=self.headers,
+                    timeout=(30, 60),
+                ) as archive:
+                    selected = _select_remote_zip_member(
+                        archive.infolist(),
+                        comicname,
+                        issue,
+                        year,
+                        source['max_member_size'],
+                    )
+            except Exception as error:
+                logger.warn(
+                    '[DDL-REMOTE-ZIP] Unable to inspect bounded archive index '
+                    '%s: %s',
+                    source['archive_url'],
+                    error,
+                )
+                continue
+            if selected is None:
+                continue
+            yield {
+                'title': '%s #%s (%s)' % (comicname, issue, year),
+                'pubdate': 'Wed, 01 Jul %s 00:00:00' % year,
+                'filename': selected['filename'],
+                'size': '%.1f MB' % (selected['size'] / (1024.0 * 1024.0)),
+                'pack': False,
+                'series': comicname,
+                'volume': None,
+                'gc_booktype': 'issue',
+                'issues': None,
+                'link': source['discovery_url'],
+                'year': year,
+                'id': 'remotezip-%08x' % selected['crc'],
+                'site': 'DDL(GetComics)',
+                'remote_zip_url': source['archive_url'],
+                'remote_zip_member': selected['member'],
+                'remote_zip_crc': str(selected['crc']),
+                'remote_zip_member_size': selected['size'],
             }
 
     def fcbd_collection_results(self, is_info):
@@ -2374,7 +2574,113 @@ class GC(object):
 
         return resultlist, next_page
 
+    def queue_remote_zip_download(
+        self, id, mainlink, comicinfo, packinfo, entry
+    ):
+        """Persist and queue one previously verified remote ZIP member."""
+        required = (
+            'remote_zip_url',
+            'remote_zip_member',
+            'remote_zip_crc',
+            'remote_zip_member_size',
+        )
+        if not all(entry.get(field) not in (None, '') for field in required):
+            logger.warn(
+                '[DDL-REMOTE-ZIP] Refusing incomplete exact-member metadata.'
+            )
+            return {'success': False, 'links_exhausted': True}
+
+        extension = os.path.splitext(entry['remote_zip_member'])[1].lower()
+        if extension not in ('.cbz', '.cbr', '.cb7', '.pdf'):
+            logger.warn(
+                '[DDL-REMOTE-ZIP] Refusing non-comic archive member %s.',
+                entry['remote_zip_member'],
+            )
+            return {'success': False, 'links_exhausted': True}
+
+        first = comicinfo[0]
+        comicid = self.comicid or first.get('ComicID')
+        issueid = self.issueid or first.get('IssueID')
+        oneoff = self.oneoff
+        if oneoff is None:
+            oneoff = first.get('oneoff')
+        if comicid is None or issueid is None:
+            logger.warn(
+                '[DDL-REMOTE-ZIP] Missing watched comic/issue identity; '
+                'refusing exact-member queue entry.'
+            )
+            return {'success': False, 'links_exhausted': True}
+
+        mod_id = _ddl_queue_id(
+            id,
+            comicid,
+            False,
+            None,
+            entry.get('series') or entry.get('filename'),
+        )
+        size = entry.get('size') or '0M'
+        series = entry.get('series') or first.get('ComicName')
+        year = entry.get('year') or first.get('comyear')
+        values = {
+            'series': series,
+            'year': year,
+            'size': size,
+            'issues': None,
+            'issueid': issueid,
+            'comicid': comicid,
+            'link': entry['remote_zip_url'],
+            'mainlink': mainlink,
+            'site': 'DDL(GetComics)',
+            'pack': False,
+            'link_type': 'GC-RemoteZip',
+            'remote_zip_member': entry['remote_zip_member'],
+            'remote_zip_crc': str(entry['remote_zip_crc']),
+            'remote_zip_member_size': entry['remote_zip_member_size'],
+            'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
+            'status': 'Queued',
+        }
+        db.DBConnection().upsert('ddl_info', values, {'id': mod_id})
+
+        payload = {
+            'link': entry['remote_zip_url'],
+            'mainlink': mainlink,
+            'series': series,
+            'year': year,
+            'size': size,
+            'comicid': comicid,
+            'issueid': issueid,
+            'oneoff': oneoff,
+            'id': mod_id,
+            'link_type': 'GC-RemoteZip',
+            'filename': entry.get('filename'),
+            'comicinfo': comicinfo,
+            'packinfo': packinfo,
+            'contained_item': None,
+            'site': 'DDL(GetComics)',
+            'remote_filesize': entry['remote_zip_member_size'],
+            'remote_zip_member': entry['remote_zip_member'],
+            'remote_zip_crc': str(entry['remote_zip_crc']),
+            'remote_zip_member_size': entry['remote_zip_member_size'],
+            'resume': None,
+        }
+        mylar.DDL_QUEUE.put(payload)
+        logger.info(
+            '[DDL-REMOTE-ZIP] Queued exact member %s (%s bytes).',
+            entry['remote_zip_member'],
+            entry['remote_zip_member_size'],
+        )
+        return {'success': True, 'site': 'GC-RemoteZip'}
+
     def parse_downloadresults(self, id, mainlink, comicinfo=None, packinfo=None, link_type_failure=None):
+        try:
+            remote_entry = comicinfo[0].get('entry', {})
+        except (IndexError, TypeError, AttributeError):
+            remote_entry = {}
+        if remote_entry.get('remote_zip_member'):
+            return self.queue_remote_zip_download(
+                id, mainlink, comicinfo, packinfo, remote_entry
+            )
+
         try:
             booktype = comicinfo[0]['booktype']
         except Exception:

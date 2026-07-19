@@ -153,6 +153,104 @@ def test_unknown_getcomics_link_type_fails_cleanly(monkeypatch):
     assert warnings
 
 
+def test_remote_zip_download_fetches_only_verified_member(monkeypatch, tmp_path):
+    remote_archive = tmp_path / 'aggregate.zip'
+    member = 'root/Ultimatum X-Men Requiem (2009).cbr'
+    payload = b'exact comic member'
+    with zipfile.ZipFile(remote_archive, 'w', zipfile.ZIP_STORED) as archive:
+        archive.writestr(member, payload)
+    with zipfile.ZipFile(remote_archive) as archive:
+        info = archive.getinfo(member)
+
+    upserts = []
+    monkeypatch.setattr(
+        ddl.mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path / 'cache')),
+    )
+    monkeypatch.setattr(
+        ddl.getcomics,
+        'GC',
+        lambda: SimpleNamespace(
+            session=None,
+            headers={},
+            cookie_receipt=lambda: None,
+        ),
+    )
+    monkeypatch.setattr(
+        ddl,
+        'RemoteZip',
+        lambda *args, **kwargs: zipfile.ZipFile(remote_archive),
+    )
+    monkeypatch.setattr(
+        ddl.db,
+        'DBConnection',
+        lambda: SimpleNamespace(
+            upsert=lambda table, values, control: upserts.append(
+                (table, values, control)
+            )
+        ),
+    )
+    monkeypatch.setattr(ddl.logger, 'info', lambda *args, **kwargs: None)
+
+    result = ddl._download_remote_zip_member({
+        'id': 'remotezip-comic',
+        'issueid': '166268',
+        'link': 'https://files.test/aggregate.zip',
+        'remote_zip_member': member,
+        'remote_zip_crc': str(info.CRC),
+        'remote_zip_member_size': info.file_size,
+    })
+
+    assert result['success'] is True
+    assert result['filename'].endswith('[__166268__].cbr')
+    assert open(result['path'], 'rb').read() == payload
+    assert not list((tmp_path / 'cache').glob('*.remotezip-part'))
+    assert upserts[0][1]['remote_filesize'] == len(payload)
+
+
+def test_remote_zip_download_fails_closed_when_member_changes(
+    monkeypatch, tmp_path
+):
+    remote_archive = tmp_path / 'aggregate.zip'
+    member = 'root/Ultimatum X-Men Requiem (2009).cbr'
+    with zipfile.ZipFile(remote_archive, 'w', zipfile.ZIP_STORED) as archive:
+        archive.writestr(member, b'changed comic')
+    monkeypatch.setattr(
+        ddl.mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path / 'cache')),
+    )
+    monkeypatch.setattr(
+        ddl.getcomics,
+        'GC',
+        lambda: SimpleNamespace(
+            session=None,
+            headers={},
+            cookie_receipt=lambda: None,
+        ),
+    )
+    monkeypatch.setattr(
+        ddl,
+        'RemoteZip',
+        lambda *args, **kwargs: zipfile.ZipFile(remote_archive),
+    )
+    monkeypatch.setattr(ddl.logger, 'error', lambda *args, **kwargs: None)
+
+    result = ddl._download_remote_zip_member({
+        'id': 'remotezip-comic',
+        'issueid': '166268',
+        'link': 'https://files.test/aggregate.zip',
+        'remote_zip_member': member,
+        'remote_zip_crc': '1',
+        'remote_zip_member_size': 10,
+    })
+
+    assert result['success'] is False
+    assert result['links_exhausted'] is True
+    assert not list((tmp_path / 'cache').iterdir())
+
+
 def test_transient_download_is_requeued_without_link_rotation(monkeypatch):
     item = {
         'id': 'rate-limited-comic',
@@ -443,6 +541,9 @@ def test_startup_recovers_downloads_and_cached_postprocessing(
         'pack': 0,
         'issues': None,
         'contained_item': 'Absolute Power',
+        'remote_zip_member': 'root/Series 001.cbr',
+        'remote_zip_crc': '12345',
+        'remote_zip_member_size': 123,
         'site': 'DDL(GetComics)',
         'remote_filesize': 123,
     }
@@ -518,6 +619,9 @@ def test_startup_recovers_downloads_and_cached_postprocessing(
     assert payload['comicinfo'][0]['IssueNumber'] == '1'
     assert payload['remote_filesize'] == 123
     assert payload['contained_item'] == 'Absolute Power'
+    assert payload['remote_zip_member'] == 'root/Series 001.cbr'
+    assert payload['remote_zip_crc'] == '12345'
+    assert payload['remote_zip_member_size'] == 123
     pp_payload = postprocess_queue.get_nowait()
     assert pp_payload['nzb_folder'] == str(tmp_path / cached_name)
     assert fake_db.upserts == [

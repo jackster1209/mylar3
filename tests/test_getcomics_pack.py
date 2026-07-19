@@ -1,3 +1,5 @@
+import queue
+
 import pytest
 from bs4 import BeautifulSoup
 from types import SimpleNamespace
@@ -1440,6 +1442,145 @@ def test_indexed_collection_source_is_narrowly_scoped():
     assert getcomics._indexed_collection_source_urls(
         'Criminal: The Deluxe Edition', '2009'
     ) == []
+
+
+@pytest.mark.unit
+def test_remote_zip_collection_source_is_narrowly_scoped():
+    sources = getcomics._remote_zip_collection_sources(
+        'Ultimatum: Fantastic Four Requiem', '2009'
+    )
+
+    assert len(sources) == 1
+    assert sources[0]['archive_url'].endswith('Part%201.zip')
+    assert getcomics._remote_zip_collection_sources(
+        'Ultimate Invasion', '2023'
+    ) == []
+    assert getcomics._remote_zip_collection_sources(
+        'Criminal: The Deluxe Edition', '2009'
+    ) == []
+
+
+@pytest.mark.unit
+def test_remote_zip_member_requires_one_exact_series_year_and_issue():
+    members = [
+        SimpleNamespace(
+            filename=(
+                "root/One-Shot's/"
+                'Ultimatum Fantastic Four Requiem (2009).cbr'
+            ),
+            file_size=24_041_708,
+            CRC=3_761_444_504,
+            is_dir=lambda: False,
+        ),
+        SimpleNamespace(
+            filename=(
+                "root/One-Shot's/Ultimatum X-Men Requiem (2009).cbr"
+            ),
+            file_size=10_773_142,
+            CRC=2_006_585_083,
+            is_dir=lambda: False,
+        ),
+    ]
+
+    selected = getcomics._select_remote_zip_member(
+        members,
+        'Ultimatum: Fantastic Four Requiem',
+        '1',
+        '2009',
+        256 * 1024 * 1024,
+    )
+
+    assert selected['member'].endswith(
+        'Ultimatum Fantastic Four Requiem (2009).cbr'
+    )
+    assert selected['crc'] == 3_761_444_504
+    assert getcomics._select_remote_zip_member(
+        members, 'Ultimatum', '1', '2009', 256 * 1024 * 1024
+    ) is None
+    assert getcomics._select_remote_zip_member(
+        members,
+        'Ultimatum: Fantastic Four Requiem',
+        '2',
+        '2009',
+        256 * 1024 * 1024,
+    ) is None
+
+
+@pytest.mark.unit
+def test_remote_zip_member_refuses_ambiguous_exact_files():
+    def member(path, crc):
+        return SimpleNamespace(
+            filename=path,
+            file_size=1024,
+            CRC=crc,
+            is_dir=lambda: False,
+        )
+
+    members = [
+        member('a/Ultimatum X-Men Requiem (2009).cbr', 1),
+        member('b/Ultimatum X-Men Requiem (2009).cbr', 2),
+    ]
+
+    assert getcomics._select_remote_zip_member(
+        members,
+        'Ultimatum: X-Men Requiem',
+        '1',
+        '2009',
+        256 * 1024 * 1024,
+    ) is None
+
+
+@pytest.mark.unit
+def test_remote_zip_queue_persists_integrity_metadata(monkeypatch):
+    upserts = []
+    downloads = queue.Queue()
+    monkeypatch.setattr(
+        getcomics.db,
+        'DBConnection',
+        lambda: SimpleNamespace(
+            upsert=lambda table, values, control: upserts.append(
+                (table, values, control)
+            )
+        ),
+    )
+    monkeypatch.setattr(getcomics.mylar, 'DDL_QUEUE', downloads)
+    monkeypatch.setattr(getcomics.logger, 'info', lambda *args, **kwargs: None)
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.comicid = 'comic'
+    parser.issueid = 'issue'
+    parser.oneoff = False
+    entry = {
+        'series': 'Ultimatum: X-Men Requiem',
+        'year': '2009',
+        'size': '10.3 MB',
+        'filename': 'Ultimatum X-Men Requiem (2009).cbr',
+        'remote_zip_url': 'https://files.test/archive.zip',
+        'remote_zip_member': 'root/Ultimatum X-Men Requiem (2009).cbr',
+        'remote_zip_crc': '2006585083',
+        'remote_zip_member_size': 10773142,
+    }
+    comicinfo = [{
+        'ComicID': 'comic',
+        'IssueID': 'issue',
+        'ComicName': entry['series'],
+        'comyear': '2009',
+        'oneoff': False,
+    }]
+
+    result = parser.queue_remote_zip_download(
+        'remotezip-1234',
+        'https://getcomics.test/collection',
+        comicinfo,
+        {'pack': False},
+        entry,
+    )
+
+    assert result == {'success': True, 'site': 'GC-RemoteZip'}
+    assert upserts[0][1]['remote_zip_member'] == entry['remote_zip_member']
+    assert upserts[0][1]['remote_zip_crc'] == '2006585083'
+    payload = downloads.get_nowait()
+    assert payload['link_type'] == 'GC-RemoteZip'
+    assert payload['remote_zip_member_size'] == 10773142
 
 
 @pytest.mark.unit

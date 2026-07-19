@@ -9,6 +9,7 @@ import time
 import zipfile
 
 import mylar
+from remotezip import RemoteZip
 from .. import logger, helpers
 from mylar import db, getcomics
 from mylar.downloaders import mediafire, mega, pixeldrain
@@ -162,6 +163,9 @@ def _persisted_queue_payload(myDB, item):
             'persisted_verified': True,
         } if is_pack else None,
         'contained_item': _row_value(item, 'contained_item'),
+        'remote_zip_member': _row_value(item, 'remote_zip_member'),
+        'remote_zip_crc': _row_value(item, 'remote_zip_crc'),
+        'remote_zip_member_size': _row_value(item, 'remote_zip_member_size'),
         'site': item['site'],
         'remote_filesize': _row_value(item, 'remote_filesize', 0),
         'resume': resume,
@@ -433,6 +437,149 @@ def _isolate_contained_collection_item(item, download):
     return {'success': True, 'filename': target_name, 'path': target}
 
 
+def _download_remote_zip_member(item):
+    """Fetch exactly one verified comic from a range-capable remote ZIP."""
+    member = item.get('remote_zip_member')
+    expected_crc = item.get('remote_zip_crc')
+    expected_size = item.get('remote_zip_member_size')
+    try:
+        expected_crc = int(expected_crc)
+        expected_size = int(expected_size)
+    except (TypeError, ValueError):
+        expected_crc = expected_size = 0
+    if not member or not expected_crc or expected_size <= 0:
+        logger.warn(
+            '[DDL-REMOTE-ZIP] Queue item %s has incomplete member integrity '
+            'metadata; refusing it.',
+            item.get('id'),
+        )
+        return {
+            'success': False,
+            'filename': None,
+            'path': None,
+            'links_exhausted': True,
+            'link_type_failure': 'GC-RemoteZip',
+        }
+
+    basename = member.replace('\\', '/').rsplit('/', 1)[-1]
+    stem, extension = os.path.splitext(basename)
+    if extension.lower() not in ('.cbz', '.cbr', '.cb7', '.pdf'):
+        logger.warn(
+            '[DDL-REMOTE-ZIP] Refusing non-comic member %s.', member
+        )
+        return {
+            'success': False,
+            'filename': basename,
+            'path': None,
+            'links_exhausted': True,
+            'link_type_failure': 'GC-RemoteZip',
+        }
+
+    issue_scope = re.sub(r'[^a-zA-Z0-9_-]+', '', str(item['issueid']))
+    target_name = '%s[__%s__]%s' % (stem, issue_scope, extension)
+    target = os.path.join(mylar.CONFIG.DDL_LOCATION, target_name)
+    temporary = '%s.remotezip-part' % target
+    os.makedirs(mylar.CONFIG.DDL_LOCATION, exist_ok=True)
+
+    if os.path.isfile(target):
+        existing = helpers.check_file_condition(target)
+        if os.path.getsize(target) == expected_size and existing['status']:
+            logger.info(
+                '[DDL-REMOTE-ZIP] Reusing validated exact member %s.', target
+            )
+            db.DBConnection().upsert(
+                'ddl_info',
+                {'filename': target_name, 'remote_filesize': expected_size},
+                {'id': item['id']},
+            )
+            return {
+                'success': True,
+                'filename': target_name,
+                'path': target,
+            }
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+    elif os.path.exists(target):
+        logger.warn(
+            '[DDL-REMOTE-ZIP] Refusing non-file cache target %s.', target
+        )
+        return {
+            'success': False,
+            'filename': target_name,
+            'path': None,
+            'links_exhausted': True,
+            'link_type_failure': 'GC-RemoteZip',
+        }
+
+    try:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+        client = getcomics.GC()
+        client.cookie_receipt()
+        with RemoteZip(
+            item['link'],
+            session=client.session,
+            headers=client.headers,
+            timeout=(30, 60),
+        ) as archive:
+            info = archive.getinfo(member)
+            if info.file_size != expected_size or info.CRC != expected_crc:
+                raise ValueError(
+                    'provider member changed (expected size/CRC %s/%s, got %s/%s)'
+                    % (
+                        expected_size,
+                        expected_crc,
+                        info.file_size,
+                        info.CRC,
+                    )
+                )
+            with archive.open(info, 'r') as source, open(temporary, 'wb') as dest:
+                shutil.copyfileobj(source, dest, length=1024 * 1024)
+        if os.path.getsize(temporary) != expected_size:
+            raise IOError(
+                'incomplete member: expected %s bytes, received %s'
+                % (expected_size, os.path.getsize(temporary))
+            )
+        os.replace(temporary, target)
+        db.DBConnection().upsert(
+            'ddl_info',
+            {'filename': target_name, 'remote_filesize': expected_size},
+            {'id': item['id']},
+        )
+        logger.info(
+            '[DDL-REMOTE-ZIP] Extracted only %s (%s bytes) from the remote '
+            'aggregate archive.',
+            member,
+            expected_size,
+        )
+        return {'success': True, 'filename': target_name, 'path': target}
+    except Exception as error:
+        logger.error(
+            '[DDL-REMOTE-ZIP] Exact-member download failed for %s: %s',
+            member,
+            error,
+        )
+        try:
+            os.remove(temporary)
+        except FileNotFoundError:
+            pass
+        except OSError as cleanup_error:
+            logger.warn(
+                '[DDL-REMOTE-ZIP] Unable to remove partial member %s: %s',
+                temporary,
+                cleanup_error,
+            )
+        return {
+            'success': False,
+            'filename': target_name,
+            'path': None,
+            'links_exhausted': True,
+            'link_type_failure': 'GC-RemoteZip',
+        }
+
+
 def _download_getcomics_item(item, remote_filesize=0):
     """Dispatch a GetComics item through its canonical host downloader.
 
@@ -442,6 +589,9 @@ def _download_getcomics_item(item, remote_filesize=0):
     while current rows use the canonical hyphenated value.
     """
     link_type = getcomics.canonical_link_type(item['link_type'])
+
+    if link_type == 'GC-RemoteZip':
+        return _download_remote_zip_member(item)
 
     try:
         if link_type in ('GC-Main', 'GC-Mirror'):

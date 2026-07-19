@@ -1,5 +1,9 @@
 FROM lscr.io/linuxserver/mylar3@sha256:1f76b1881ffcb6d7bd409ee0fd36113246ed68a935b249b43779e638f5a2ea95
 
+# The custom exact-member fallback reads one comic from a provider ZIP over
+# HTTP byte ranges instead of downloading multi-gigabyte aggregate archives.
+RUN pip install --no-cache-dir remotezip==0.12.3
+
 # Overlay the complete application package so every custom module and import
 # stays in sync. Maintaining a hand-written changed-file list caused working
 # fixes to disappear from GHCR whenever their caller or helper was omitted.
