@@ -231,6 +231,18 @@ def test_selected_download_rejects_range_outside_candidate():
 
 
 @pytest.mark.unit
+def test_selected_download_rejects_subrange_missing_requested_issue():
+    comicinfo, packinfo = pack_state(last_issue=48)
+    comicinfo[0]['IssueNumber'] = '37'
+
+    assert not getcomics._reconcile_pack_download(
+        {'issues': '#1 - 12', 'series': 'Outcast #1 - 12'},
+        comicinfo,
+        packinfo,
+    )
+
+
+@pytest.mark.unit
 def test_selected_download_rejects_wrong_volume_with_absurd_range(monkeypatch):
     comicinfo, packinfo = pack_state(last_issue=52)
     comicinfo[0]['ComicID'] = '42563'
@@ -582,6 +594,36 @@ def test_collection_missing_issue_selects_unique_pack_subrange(
     selected = getcomics._select_pack_download(downloads, issue_number)
 
     assert selected['series'] == expected_series
+
+
+@pytest.mark.unit
+def test_pack_mirror_filter_keeps_only_subrange_containing_requested_issue():
+    downloads = [
+        {
+            'issues': '#1 - 12',
+            'series': 'Outcast #1 - 12',
+            'site_type': 'normal:download now',
+        },
+        {
+            'issues': '#13 - 36',
+            'series': 'Outcast #13 - 36',
+            'site_type': 'normal:download now',
+        },
+        {
+            'issues': '#37 - 48',
+            'series': 'Outcast #37 - 48',
+            'site_type': 'normal:download now',
+        },
+        {
+            'issues': '#37 - 48',
+            'series': 'Outcast #37 - 48',
+            'site_type': 'normal:mega',
+        },
+    ]
+
+    assert getcomics._matching_pack_downloads(
+        downloads, '37', 'Outcast by Kirkman & Azaceta'
+    ) == downloads[2:]
 
 
 @pytest.mark.unit

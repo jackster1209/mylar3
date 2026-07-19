@@ -270,6 +270,28 @@ def _reconcile_pack_download(download, comicinfo, packinfo):
         )
         return False
 
+    requested_issue = None
+    if comicinfo:
+        requested_issue = comicinfo[0].get('IssueNumber')
+    if requested_issue is not None:
+        try:
+            requested_issue = int(str(requested_issue))
+        except (TypeError, ValueError):
+            logger.warn(
+                '[DDL-PACK-SAFETY] Requested issue %s is not a whole-number '
+                'issue and cannot be verified against download range #%s - %s. '
+                'Refusing to queue the pack.'
+                % (requested_issue, actual_range[0], actual_range[-1])
+            )
+            return False
+        if requested_issue not in actual_range:
+            logger.warn(
+                '[DDL-PACK-SAFETY] Selected download range #%s - %s does not '
+                'contain requested issue %s. Refusing to queue the pack.'
+                % (actual_range[0], actual_range[-1], requested_issue)
+            )
+            return False
+
     # A title can be rebooted at issue #1 while an older volume has hundreds
     # of issues under the same name.  GetComics search can return that older
     # archive first (for example, Action Comics #0-904 for the 2011 series).
@@ -390,33 +412,11 @@ def _issue_base_number(value):
 
 def _select_pack_download(downloads, issue_number, series_name=None):
     """Select one bounded download containing the requested whole-number issue."""
-    try:
-        target_issue = int(str(issue_number))
-    except (TypeError, ValueError):
-        return None
-
-    matches = []
-    target_series = _pack_series_key(series_name) if series_name else None
-    for download in downloads:
-        issue_range = _issue_range_from_release(
-            download.get('issues'), download.get('series')
-        )
-        if issue_range is None or target_issue not in issue_range:
-            continue
-        matches.append(download)
-
-    if target_series:
-        matches = [
-            download
-            for download in matches
-            if (
-                _pack_series_key(download.get('series')) in target_series
-                or target_series in _pack_series_key(download.get('series'))
-            )
-        ]
-
+    matches = _matching_pack_downloads(downloads, issue_number, series_name)
     if not matches:
         return None
+
+    target_series = _pack_series_key(series_name) if series_name else None
     exact_issue = [
         download
         for download in matches
@@ -440,6 +440,35 @@ def _select_pack_download(downloads, issue_number, series_name=None):
         if len(exact_series) == 1:
             return exact_series[0]
     return matches[0] if len(matches) == 1 else None
+
+
+def _matching_pack_downloads(downloads, issue_number, series_name=None):
+    """Return bounded pack downloads whose advertised range contains the issue."""
+    try:
+        target_issue = int(str(issue_number))
+    except (TypeError, ValueError):
+        return []
+
+    matches = []
+    target_series = _pack_series_key(series_name) if series_name else None
+    for download in downloads:
+        issue_range = _issue_range_from_release(
+            download.get('issues'), download.get('series')
+        )
+        if issue_range is None or target_issue not in issue_range:
+            continue
+        matches.append(download)
+
+    if target_series:
+        matches = [
+            download
+            for download in matches
+            if (
+                _pack_series_key(download.get('series')) in target_series
+                or target_series in _pack_series_key(download.get('series'))
+            )
+        ]
+    return matches
 
 
 def _select_split_legacy_pack_download(soup, issue_number, series_name=None):
@@ -1884,6 +1913,33 @@ class GC(object):
                        site_position[d_site] = cntr
                        logger.fdebug('%s -- %s' % (d_site, a['series']))
                        cntr +=1
+
+        if pack is True:
+            matching_links = _matching_pack_downloads(
+                tmp_links, requested_issue, requested_series
+            )
+            if not matching_links:
+                logger.warn(
+                    '[DDL-PACK-SAFETY] None of the available download subranges '
+                    'contains requested issue %s. Refusing to queue the pack.'
+                    % requested_issue
+                )
+                return {
+                    'success': False,
+                    'links_exhausted': link_type_failure,
+                }
+            if len(matching_links) != len(tmp_links):
+                logger.info(
+                    '[DDL-PACK-SAFETY] Filtered %s download option(s) down to %s '
+                    'mirror(s) containing requested issue %s.'
+                    % (len(tmp_links), len(matching_links), requested_issue)
+                )
+            tmp_links = matching_links
+            tmp_sites = [item['site_type'] for item in tmp_links]
+            site_position = {
+                item['site_type']: position
+                for position, item in enumerate(tmp_links)
+            }
 
 
         #logger.fdebug('tmp_links: %s' % (tmp_links))
