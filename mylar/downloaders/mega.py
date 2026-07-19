@@ -71,6 +71,27 @@ class WUTPremiumizeFallback(object):
 
         temporary = None
         try:
+            parsed_source = urllib.parse.urlparse(source_url)
+            if parsed_source.hostname in ('getcomics.org', 'www.getcomics.org'):
+                redirect = self.session.get(
+                    source_url,
+                    headers={'User-Agent': 'mylar3-premiumize-fallback/1.0'},
+                    allow_redirects=False,
+                    timeout=(30, 30),
+                )
+                try:
+                    source_url = urllib.parse.urljoin(
+                        source_url, redirect.headers.get('Location', '')
+                    )
+                finally:
+                    redirect.close()
+            parsed_source = urllib.parse.urlparse(source_url)
+            if (
+                parsed_source.scheme != 'https'
+                or parsed_source.hostname not in ('mega.nz', 'www.mega.nz')
+            ):
+                raise ValueError('GetComics did not resolve to a Mega link')
+
             response = self.session.post(
                 os.environ.get('MYLAR_WUT_AGENT_URL', _WUT_AGENT_URL),
                 headers={

@@ -44,6 +44,12 @@ def test_wut_premiumize_fallback_downloads_one_sized_comic(
             })
 
         def get(self, url, **kwargs):
+            if 'getcomics.org/dls/' in url:
+                response = Response()
+                response.headers = {
+                    'Location': 'https://mega.nz/file/example#key'
+                }
+                return response
             assert url == 'https://energy.test/signed-file'
             return Response(body=payload)
 
@@ -58,7 +64,7 @@ def test_wut_premiumize_fallback_downloads_one_sized_comic(
     monkeypatch.setattr(mega.db, 'DBConnection', Database)
 
     result = mega.WUTPremiumizeFallback(Session()).ddl_download(
-        'https://mega.nz/file/example#key', 'record-1', 'issue-3'
+        'https://getcomics.org/dls/example', 'record-1', 'issue-3'
     )
 
     assert result['success'] is True
