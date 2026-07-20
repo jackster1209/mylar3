@@ -206,6 +206,29 @@ def test_pixeldrain_list_selects_one_exact_downloadable_comic():
 
 
 @pytest.mark.unit
+def test_direct_collected_slugs_include_original_graphic_novel_marker():
+    assert getcomics._direct_collected_slugs(
+        'My Heroes Have Always Been Junkies', '2018', 'GN'
+    )[0] == 'my-heroes-have-always-been-junkies-ogn-2018'
+
+
+@pytest.mark.unit
+def test_direct_collected_title_requires_exact_series_marker_and_year():
+    assert getcomics._direct_collected_title_matches(
+        'My Heroes Have Always Been Junkies (OGN) (2018) - GetComics',
+        'My Heroes Have Always Been Junkies',
+        '2018',
+        'GN',
+    )
+    assert not getcomics._direct_collected_title_matches(
+        'My Heroes Have Always Been Junkies (OGN) (2019) - GetComics',
+        'My Heroes Have Always Been Junkies',
+        '2018',
+        'GN',
+    )
+
+
+@pytest.mark.unit
 def test_collection_title_tokens_normalize_zero_padded_issue_numbers():
     label = 'Titans - Beast World - Waller Rising #1'
     filename = 'Titans - Beast World Waller Rising 001 (2024).cbz'

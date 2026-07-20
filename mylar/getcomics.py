@@ -274,6 +274,45 @@ def _direct_issue_slugs(
     return list(dict.fromkeys(slugs))
 
 
+def _direct_collected_slugs(comicname, year, booktype):
+    """Return deterministic provider slugs for one-volume collected works."""
+    title_slug = _getcomics_slug(comicname)
+    try:
+        year = str(int(str(year)[:4]))
+    except (TypeError, ValueError):
+        return []
+    markers = {
+        'GN': ('ogn', 'gn'),
+        'HC': ('hc',),
+        'TPB': ('tpb',),
+    }.get(str(booktype).upper(), ())
+    return [
+        '%s-%s-%s' % (title_slug, marker, year)
+        for marker in markers
+        if title_slug
+    ]
+
+
+def _direct_collected_title_matches(title, comicname, year, booktype):
+    """Require an exact title, collected marker, and publication year."""
+    normalized = _normalize_getcomics_text(title)
+    normalized = re.sub(r'\s+-\s+GetComics$', '', normalized, flags=re.I)
+    marker = re.search(
+        r'\((OGN|GN|HC|TPB)\)', normalized, flags=re.IGNORECASE
+    )
+    page_year = re.search(r'\(((?:19|20)\d{2})\)\s*$', normalized)
+    if marker is None or page_year is None or page_year.group(1) != str(year):
+        return False
+    expected = str(booktype).upper()
+    actual = marker.group(1).upper()
+    if expected == 'GN' and actual == 'OGN':
+        actual = 'GN'
+    if actual != expected:
+        return False
+    series = normalized[:marker.start()].strip()
+    return _pack_series_key(series) == _pack_series_key(comicname)
+
+
 def _parse_issue_pack_title(title):
     """Parse the common GetComics issue-pack title formats safely."""
     normalized = _normalize_getcomics_text(title)
@@ -2043,6 +2082,29 @@ class GC(object):
                     self.query.get('issue'),
                 )
                 return direct_matches
+
+            direct_collected_matches = (
+                search_filer.search_check().check_for_results(
+                    self.direct_collected_results(is_info),
+                    is_info,
+                    prefer_pack=False,
+                    deprioritize_keys=failed_releases,
+                )
+            )
+            direct_collected_matches = _prioritize_release_candidates(
+                direct_collected_matches,
+                failed_releases,
+                prefer_pack=False,
+            )
+            if direct_collected_matches and not _release_candidate_is_failed(
+                direct_collected_matches[0], failed_releases
+            ):
+                logger.info(
+                    '[DDL-DIRECT-COLLECTED] Found predictable %s page for %s.',
+                    (is_info or {}).get('booktype'),
+                    self.query.get('comicname'),
+                )
+                return direct_collected_matches
             if direct_matches:
                 logger.info(
                     '[DDL-CANDIDATES] Predictable issue page was previously '
@@ -2428,6 +2490,69 @@ class GC(object):
                     'id': post_id.group(1),
                     'site': 'DDL(GetComics)',
                 }
+
+    def direct_collected_results(self, is_info):
+        """Probe exact OGN/GN/HC/TPB URLs for one-volume watched works."""
+        booktype = str((is_info or {}).get('booktype') or '').upper()
+        if booktype not in ('GN', 'HC', 'TPB'):
+            return
+        comicname = self.query.get('comicname')
+        year = str(self.query.get('year'))
+        for slug in _direct_collected_slugs(comicname, year, booktype):
+            for category in ('other-comics', 'marvel', 'dc'):
+                url = '%s/%s/%s/' % (self.url.rstrip('/'), category, slug)
+                response = self.session.get(
+                    url,
+                    verify=True,
+                    headers=self.headers,
+                    timeout=(30, 30),
+                )
+                if response.status_code != 200:
+                    continue
+                soup = BeautifulSoup(response.text, 'html.parser')
+                canonical = soup.find('meta', property='og:url')
+                body_classes = soup.body.get('class', []) if soup.body else []
+                post_id = re.search(r'postid-(\d+)', str(body_classes))
+                title_meta = soup.find('meta', property='og:title')
+                title = title_meta.get('content', '') if title_meta else ''
+                if (
+                    canonical is None
+                    or canonical.get('content', '').rstrip('/')
+                    != url.rstrip('/')
+                    or post_id is None
+                    or not _direct_collected_title_matches(
+                        title, comicname, year, booktype
+                    )
+                ):
+                    continue
+                text_content = ' '.join(soup.get_text(' ', strip=True).split())
+                size_match = re.search(
+                    r'Size\s*:\s*([0-9.]+)\s*(MB|GB)', text_content, re.I
+                )
+                size = '0M'
+                if size_match:
+                    size = '%s%s' % (
+                        size_match.group(1),
+                        'M' if size_match.group(2).upper() == 'MB' else 'G',
+                    )
+                yield {
+                    'title': '%s (%s) (%s)' % (comicname, booktype, year),
+                    'pubdate': _getcomics_article_pubdate(soup, year),
+                    'filename': '%s (%s) (%s)' % (
+                        comicname, booktype, year
+                    ),
+                    'size': size,
+                    'pack': False,
+                    'series': comicname,
+                    'volume': None,
+                    'gc_booktype': booktype,
+                    'issues': None,
+                    'link': url,
+                    'year': year,
+                    'id': post_id.group(1),
+                    'site': 'DDL(GetComics)',
+                }
+                return
 
     def indexed_collection_results(self, is_info):
         """Yield exact downloads proven by a provider-maintained index."""
