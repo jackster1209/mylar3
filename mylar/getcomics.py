@@ -1605,6 +1605,20 @@ def _release_candidate_key(candidate):
     return str(value).rstrip('/')
 
 
+def _release_candidate_is_failed(candidate, failed_release_keys):
+    """Match exhausted releases by canonical URL or stable GetComics post ID."""
+    key = _release_candidate_key(candidate)
+    try:
+        entry = candidate.get('entry', candidate)
+        post_id = entry.get('id')
+    except AttributeError:
+        post_id = None
+    return bool(
+        (key is not None and key in failed_release_keys)
+        or (post_id is not None and 'id:%s' % post_id in failed_release_keys)
+    )
+
+
 def _failed_release_keys(issueid, comicid, dbconn=None):
     """Return exhausted release pages relevant to this issue or series."""
     if issueid is None and comicid is None:
@@ -1612,7 +1626,7 @@ def _failed_release_keys(issueid, comicid, dbconn=None):
     myDB = dbconn or db.DBConnection()
     try:
         rows = myDB.select(
-            "SELECT mainlink FROM ddl_info WHERE status='Failed' "
+            "SELECT ID, mainlink FROM ddl_info WHERE status='Failed' "
             'AND (comicid=? OR issueid=?)',
             [comicid, issueid],
         )
@@ -1622,11 +1636,17 @@ def _failed_release_keys(issueid, comicid, dbconn=None):
             err,
         )
         return set()
-    return {
-        str(row['mainlink']).rstrip('/')
-        for row in rows
-        if row['mainlink']
-    }
+    failed = set()
+    for row in rows:
+        if row['mainlink']:
+            failed.add(str(row['mainlink']).rstrip('/'))
+        try:
+            record_id = row['ID']
+        except (KeyError, TypeError):
+            record_id = None
+        if record_id:
+            failed.add('id:%s' % str(record_id).split('-', 1)[0])
+    return failed
 
 
 def _prioritize_release_candidates(
@@ -1651,12 +1671,12 @@ def _prioritize_release_candidates(
     fresh = [
         candidate
         for candidate in by_pack
-        if _release_candidate_key(candidate) not in failed_release_keys
+        if not _release_candidate_is_failed(candidate, failed_release_keys)
     ]
     exhausted = [
         candidate
         for candidate in by_pack
-        if _release_candidate_key(candidate) in failed_release_keys
+        if _release_candidate_is_failed(candidate, failed_release_keys)
     ]
     return fresh + exhausted
 
@@ -1902,9 +1922,9 @@ class GC(object):
                 failed_releases,
                 prefer_pack=False,
             )
-            if direct_matches and _release_candidate_key(
-                direct_matches[0]
-            ) not in failed_releases:
+            if direct_matches and not _release_candidate_is_failed(
+                direct_matches[0], failed_releases
+            ):
                 logger.info(
                     '[DDL-DIRECT-ISSUE] Found predictable issue page for %s #%s.',
                     self.query.get('comicname'),
@@ -1988,17 +2008,18 @@ class GC(object):
                         prefer_pack=pack_fallback,
                     )
                     logger.fdebug('verified_matches: %s' % (verified_matches,))
-                    if _release_candidate_key(
-                        verified_matches[0]
-                    ) not in failed_releases:
+                    if not _release_candidate_is_failed(
+                        verified_matches[0], failed_releases
+                    ):
                         break
                 logger.fdebug('sleep...%s%s' % (mylar.CONFIG.DDL_QUERY_DELAY, 's'))
                 time.sleep(mylar.CONFIG.DDL_QUERY_DELAY)
 
             has_fresh_match = bool(
                 verified_matches
-                and _release_candidate_key(verified_matches[0])
-                not in failed_releases
+                and not _release_candidate_is_failed(
+                    verified_matches[0], failed_releases
+                )
             )
             if not has_fresh_match and fcbd_query is not None:
                 collection_matches = (
@@ -2023,8 +2044,9 @@ class GC(object):
                     )
                     has_fresh_match = bool(
                         verified_matches
-                        and _release_candidate_key(verified_matches[0])
-                        not in failed_releases
+                        and not _release_candidate_is_failed(
+                            verified_matches[0], failed_releases
+                        )
                     )
             if not has_fresh_match:
                 weekly_matches = (
@@ -2050,8 +2072,9 @@ class GC(object):
                     )
                     has_fresh_match = bool(
                         verified_matches
-                        and _release_candidate_key(verified_matches[0])
-                        not in failed_releases
+                        and not _release_candidate_is_failed(
+                            verified_matches[0], failed_releases
+                        )
                     )
             if prefer_pack and not has_fresh_match:
                 indexed_matches = search_filer.search_check().check_for_results(

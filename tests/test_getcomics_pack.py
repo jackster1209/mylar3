@@ -137,6 +137,23 @@ def test_exhausted_release_is_ranked_after_fresh_matching_release():
 
 
 @pytest.mark.unit
+def test_exhausted_release_post_id_matches_a_different_canonical_url():
+    exhausted = {
+        'pack': False,
+        'entry': {
+            'id': '324976',
+            'link': 'https://getcomics.org/dc/example-1-2023/',
+        },
+    }
+    alternate = _release_candidate('https://getcomics.test/alternate')
+
+    assert getcomics._prioritize_release_candidates(
+        [exhausted, alternate],
+        {'id:324976'},
+    ) == [alternate, exhausted]
+
+
+@pytest.mark.unit
 def test_getcomics_search_uses_alternate_after_direct_release_exhaustion(
     monkeypatch,
 ):

@@ -753,6 +753,20 @@ def ddl_dbsearch(seriesname, issue, comicid=None, nzbprov=None, oneoff=False):
             [dsearch],
         )
         for match in matches:
+            if comicid not in (None, 'None'):
+                failed = myDB.selectone(
+                    "SELECT ID FROM ddl_info WHERE status='Failed' "
+                    "AND comicid=? AND (ID=? OR ID LIKE ?)",
+                    [comicid, '%s-%s' % (match['Link'], comicid), '%s-%%' % match['Link']],
+                ).fetchone()
+                if failed is not None:
+                    logger.info(
+                        '[DDL][RSS][DB-QUERY] Skipping exhausted GetComics '
+                        'post %s for comic %s.',
+                        match['Link'],
+                        comicid,
+                    )
+                    continue
             key = (match['Title'], match['Link'], match['Site'])
             if key not in seen:
                 seen.add(key)
