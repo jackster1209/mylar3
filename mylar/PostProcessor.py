@@ -306,6 +306,70 @@ def _mark_single_file_ddl_pack(
     return issueids
 
 
+def _reconcile_completed_ddl_pack(myDB, download_info, comicid):
+    """Return advertised pack members that were not actually post-processed.
+
+    DDL search marks every issue in a provider's advertised range Snatched
+    before the archive is inspected.  Some provider archives omit a member
+    even though their title claims a complete range.  Once all physical files
+    have been processed, any covered issue still marked Snatched was not
+    delivered and must become Wanted again.  Exhaust the exact release so a
+    subsequent search can rotate to another candidate.
+    """
+    if (
+        not download_info
+        or download_info.get('provider') != 'DDL'
+        or not download_info.get('id')
+        or comicid is None
+    ):
+        return []
+
+    pack = myDB.selectone(
+        'SELECT * FROM ddl_info WHERE ID=?', [download_info['id']]
+    ).fetchone()
+    if (
+        pack is None
+        or not pack['pack']
+        or str(pack['comicid']) != str(comicid)
+        or pack['status'] != 'Completed'
+    ):
+        return []
+
+    bounds = _ddl_pack_issue_bounds(pack['issues'])
+    if bounds is None:
+        return []
+
+    missing = []
+    for issue in myDB.select(
+        'SELECT * FROM issues WHERE ComicID=? ORDER BY Int_IssueNumber', [comicid]
+    ):
+        try:
+            issue_number = int(issue['Int_IssueNumber'])
+        except (KeyError, TypeError, ValueError):
+            try:
+                issue_number = int(Decimal(str(issue['Issue_Number'])) * 1000)
+            except (InvalidOperation, KeyError, TypeError, ValueError):
+                continue
+        if (
+            bounds[0] <= issue_number <= bounds[1]
+            and issue['Status'] == 'Snatched'
+        ):
+            myDB.upsert(
+                'issues', {'Status': 'Wanted'}, {'IssueID': issue['IssueID']}
+            )
+            myDB.action(
+                "UPDATE snatched SET Status='Failed' "
+                "WHERE IssueID=? AND ComicID=? AND Status='Snatched' "
+                "AND Provider LIKE 'DDL%'",
+                [issue['IssueID'], comicid],
+            )
+            missing.append(str(issue['IssueID']))
+
+    if missing:
+        myDB.upsert('ddl_info', {'status': 'Failed'}, {'ID': download_info['id']})
+    return missing
+
+
 class PostProcessor(object):
     """
     A class which will process a media file according to the post processing settings in the config.
@@ -2695,6 +2759,21 @@ class PostProcessor(object):
                     d_line['event'] = m_event
 
                 mylar.GLOBAL_MESSAGES = d_line
+
+                missing_pack_issueids = _reconcile_completed_ddl_pack(
+                    myDB, self.download_info, self.comicid
+                )
+                if missing_pack_issueids:
+                    logger.warn(
+                        '%s[DDL-PACK-RECONCILE] Provider archive omitted or '
+                        'failed %s advertised issue(s). Reset their status to '
+                        'Wanted and exhausted this release: %s'
+                        % (
+                            module,
+                            len(missing_pack_issueids),
+                            ', '.join(missing_pack_issueids),
+                        )
+                    )
 
                 if all(
                     [

@@ -52,6 +52,9 @@ class _PackDB:
             issue.update(values)
         elif table == 'comics':
             self.comic_updates.append((values, controls))
+        elif table == 'ddl_info':
+            assert controls == {'ID': 'pack-42'}
+            self.pack.update(values)
         else:
             raise AssertionError(table)
 
@@ -138,6 +141,47 @@ def test_single_file_ddl_pack_requires_matching_completed_trigger(tmp_path):
         str(library_file),
     ) == []
     assert all(issue['Status'] == 'Snatched' for issue in database.issues)
+
+
+def test_completed_multifile_pack_resets_omitted_members_and_exhausts_release():
+    database = _PackDB()
+    database.issues[0]['Status'] = 'Downloaded'
+    database.issues[2]['Status'] = 'Downloaded'
+
+    issueids = PostProcessor._reconcile_completed_ddl_pack(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+    )
+
+    assert issueids == ['issue-2']
+    assert [issue['Status'] for issue in database.issues] == [
+        'Downloaded',
+        'Wanted',
+        'Downloaded',
+    ]
+    assert database.pack['status'] == 'Failed'
+    assert database.actions == [
+        (
+            "UPDATE snatched SET Status='Failed' "
+            "WHERE IssueID=? AND ComicID=? AND Status='Snatched' "
+            "AND Provider LIKE 'DDL%'",
+            ['issue-2', 'comic-1'],
+        )
+    ]
+
+
+def test_completed_multifile_pack_leaves_fully_delivered_release_completed():
+    database = _PackDB()
+    for issue in database.issues:
+        issue['Status'] = 'Downloaded'
+
+    assert PostProcessor._reconcile_completed_ddl_pack(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+    ) == []
+    assert database.pack['status'] == 'Completed'
 
 
 def test_rescan_recognizes_a_persisted_shared_location():
