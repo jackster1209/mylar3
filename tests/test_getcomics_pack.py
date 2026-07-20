@@ -154,6 +154,24 @@ def test_exhausted_release_post_id_matches_a_different_canonical_url():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ('url', 'expected'),
+    [
+        (
+            'https://pixeldrain.com/u/2rUoqW6k',
+            'https://pixeldrain.com/api/file/2rUoqW6k',
+        ),
+        ('https://www.pixeldrain.com/u/abc_123',
+         'https://pixeldrain.com/api/file/abc_123'),
+        ('https://pixeldrain.com/api/file/2rUoqW6k', None),
+        ('https://example.com/u/2rUoqW6k', None),
+    ],
+)
+def test_pixeldrain_landing_page_maps_to_file_api(url, expected):
+    assert getcomics._pixeldrain_api_url(url) == expected
+
+
+@pytest.mark.unit
 def test_getcomics_search_uses_alternate_after_direct_release_exhaustion(
     monkeypatch,
 ):

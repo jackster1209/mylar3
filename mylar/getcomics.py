@@ -126,6 +126,23 @@ def _response_total_size(response):
     return 0
 
 
+def _pixeldrain_api_url(response_url):
+    """Turn a PixelDrain landing-page redirect into its file endpoint."""
+    try:
+        parsed = urllib.parse.urlparse(response_url)
+    except (TypeError, ValueError):
+        return None
+    if parsed.hostname not in ('pixeldrain.com', 'www.pixeldrain.com'):
+        return None
+    parts = [part for part in parsed.path.split('/') if part]
+    if len(parts) != 2 or parts[0] != 'u':
+        return None
+    file_id = parts[1]
+    if not re.match(r'^[A-Za-z0-9_-]+$', file_id):
+        return None
+    return 'https://pixeldrain.com/api/file/%s' % file_id
+
+
 def _resume_is_already_complete(response, resume, path):
     """Recognize an HTTP 416 response for a complete local download."""
     if getattr(response, 'status_code', None) != 416 or resume is None:
@@ -3853,6 +3870,29 @@ class GC(object):
                     stream=True,
                     timeout=(30,30)
                 )
+
+                # Some GetComics "Download Now" links redirect to a
+                # PixelDrain HTML landing page even though the archive itself
+                # remains available from PixelDrain's file endpoint.  Feeding
+                # that 4 KB page to archive validation made a healthy weekly
+                # pack look exhausted.  Follow the provider boundary here so
+                # the normal size/range/CRC checks operate on the real ZIP.
+                pixeldrain_api = _pixeldrain_api_url(t.url)
+                if pixeldrain_api:
+                    logger.info(
+                        '[DDL-PIXELDRAIN] Redirect resolved to a PixelDrain '
+                        'landing page; switching to the file API.'
+                    )
+                    t.close()
+                    link = pixeldrain_api
+                    t = self.session.get(
+                        link,
+                        verify=True,
+                        headers=self.headers,
+                        stream=True,
+                        timeout=(30,30),
+                    )
+                    t.raise_for_status()
 
                 response_filename = os.path.basename(
                     urllib.parse.unquote(t.url)
