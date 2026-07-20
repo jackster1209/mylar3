@@ -79,8 +79,16 @@ branch.
   January date.
 - Exhausted exact issues can fall back to the dated GetComics weekly page.
   The page must list the exact title and issue under one publisher section;
-  Mylar downloads only that publisher's JPG pack, extracts the uniquely
-  matching comic, validates the archive, and removes the remaining pack.
+  Mylar prefers PixelDrain's byte-range ZIP support to prove and fetch only
+  the uniquely matching comic by member size and CRC. Provider filenames may
+  normalize zero-padded issue numbers or omit one nonnumeric connective word
+  only when one unique best member remains. If remote indexing is unavailable,
+  the bounded full-pack extractor remains as a validated fallback and removes
+  every unrelated file.
+- PixelDrain collection-list links are resolved as lists rather than mistaken
+  for file IDs. Mylar selects one uniquely named, downloadable, bounded comic,
+  rejects captcha-gated entries, and post-processes the exact file directly.
+  A complete validated cache file is reused after a worker restart or retry.
 - Provider-maintained universe indexes can act as a final fallback after exact
   issue and normal pack searches. The resolver only exposes an individually
   bounded sub-archive whose normalized series name matches exactly and whose
