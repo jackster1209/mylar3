@@ -172,6 +172,16 @@ def test_pixeldrain_landing_page_maps_to_file_api(url, expected):
 
 
 @pytest.mark.unit
+def test_collection_title_tokens_normalize_zero_padded_issue_numbers():
+    label = 'Titans - Beast World - Waller Rising #1'
+    filename = 'Titans - Beast World Waller Rising 001 (2024).cbz'
+
+    assert getcomics._collection_title_tokens(label).issubset(
+        getcomics._collection_title_tokens(filename)
+    )
+
+
+@pytest.mark.unit
 def test_getcomics_search_uses_alternate_after_direct_release_exhaustion(
     monkeypatch,
 ):

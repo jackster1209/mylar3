@@ -877,7 +877,11 @@ def _collection_title_tokens(value):
         'free', 'comic', 'book', 'day', 'fcbd', 'special', 'edition',
         'the', 'and', 'issue', 'vol', 'volume',
     }
-    return {word for word in words if word not in ignored}
+    return {
+        str(int(word)) if word.isdigit() else word
+        for word in words
+        if word not in ignored
+    }
 
 
 _INDEXED_COLLECTION_SOURCES = (
