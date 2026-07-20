@@ -400,8 +400,9 @@ def _parse_issue_pack_title(title):
     }
 
 
-def _issue_range_from_release(*labels):
-    """Return the first plausible issue range advertised by a download label."""
+def _issue_ranges_from_release(*labels):
+    """Return every plausible issue range advertised by a download label."""
+    ranges = []
     for label in labels:
         if not label:
             continue
@@ -417,7 +418,7 @@ def _issue_range_from_release(*labels):
         if fractional_range is not None:
             last = int(fractional_range.group(1))
             if last >= 1:
-                return list(range(1, last + 1))
+                ranges.append(list(range(1, last + 1)))
         for first, last in re.findall(
             r'(?<!\d)(\d{1,4})\s*[-\u2013\u2014]\s*(\d{1,4})(?!\d)',
             str(label),
@@ -426,8 +427,18 @@ def _issue_range_from_release(*labels):
             last = int(last)
             # Four-digit ranges in GetComics labels are publication years, not issues.
             if first < 1000 and last < 1000 and first <= last:
-                return list(range(first, last + 1))
-    return None
+                issue_range = list(range(first, last + 1))
+                if issue_range not in ranges:
+                    ranges.append(issue_range)
+        if ranges:
+            return ranges
+    return []
+
+
+def _issue_range_from_release(*labels):
+    """Return the first plausible issue range advertised by a download label."""
+    ranges = _issue_ranges_from_release(*labels)
+    return ranges[0] if ranges else None
 
 
 def _reconcile_pack_download(download, comicinfo, packinfo):
@@ -2672,21 +2683,27 @@ class GC(object):
             post_id = result.get('id')
             if pack_info is None or not url.startswith(self.url) or not post_id:
                 continue
-            yield {
-                'title': pack_info['normalized'],
-                'pubdate': pubdate,
-                'filename': pack_info['normalized'],
-                'size': '0M',
-                'pack': True,
-                'series': pack_info['series'],
-                'volume': pack_info['volume'],
-                'gc_booktype': pack_info['gc_booktype'],
-                'issues': pack_info['issues'],
-                'link': url,
-                'year': pack_info['year'],
-                'id': str(post_id),
-                'site': 'DDL(GetComics)',
-            }
+            # A single legacy page can advertise disjoint numbering eras, such
+            # as ``#1-70 + #500-611``.  Emit one verified candidate per range
+            # so the normal issue matcher can discover either era without
+            # pretending the unadvertised gap is part of the archive.
+            issue_ranges = _issue_ranges_from_release(pack_info['normalized'])
+            for issue_range in issue_ranges or [pack_info['issue_range']]:
+                yield {
+                    'title': pack_info['normalized'],
+                    'pubdate': pubdate,
+                    'filename': pack_info['normalized'],
+                    'size': '0M',
+                    'pack': True,
+                    'series': pack_info['series'],
+                    'volume': pack_info['volume'],
+                    'gc_booktype': pack_info['gc_booktype'],
+                    'issues': '#%s - %s' % (issue_range[0], issue_range[-1]),
+                    'link': url,
+                    'year': pack_info['year'],
+                    'id': str(post_id),
+                    'site': 'DDL(GetComics)',
+                }
 
     def indexed_collection_results(self, is_info):
         """Yield exact downloads proven by a provider-maintained index."""

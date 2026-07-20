@@ -1146,11 +1146,42 @@ def test_native_provider_index_yields_verified_pack_shape():
         'SeriesYear': '1998',
     }))
 
-    assert len(results) == 1
+    assert len(results) == 2
     assert results[0]['id'] == '6082'
     assert results[0]['series'] == 'Daredevil'
     assert results[0]['volume'] == '2'
     assert results[0]['issues'] == '#1 - 119'
+    assert results[1]['issues'] == '#500 - 512'
+
+
+@pytest.mark.unit
+def test_native_provider_index_emits_each_disjoint_issue_range():
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return [{
+                'id': 94754,
+                'title': 'Fantastic Four Vol. 3 #1 - 70 + 500 - 611 + TPBs (1998-2012)',
+                'url': 'https://getcomics.org/marvel/fantastic-four-vol-3/',
+            }]
+
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.url = 'https://getcomics.org'
+    parser.headers = {}
+    parser.query = {'comicname': 'Fantastic Four', 'year': '1998'}
+    parser.session = SimpleNamespace(get=lambda *args, **kwargs: Response())
+
+    results = list(parser.indexed_pack_results({
+        'allow_packs': True,
+        'SeriesYear': '1998',
+    }))
+
+    assert [result['issues'] for result in results] == [
+        '#1 - 70',
+        '#500 - 611',
+    ]
 
 
 @pytest.mark.unit
