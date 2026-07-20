@@ -31,6 +31,33 @@ class Response:
         pass
 
 
+def test_getcomics_mega_redirect_preserves_legacy_url_key():
+    class Session:
+        def head(self, url, **kwargs):
+            assert kwargs['allow_redirects'] is False
+            assert kwargs['headers']['User-Agent'] == 'mylar3-mega/1.0'
+            return Response(
+                status_code=302,
+                headers={
+                    'Location': 'https://mega.nz/#!C6ZkyQJB!valid-key'
+                },
+            )
+
+    assert mega._resolve_getcomics_mega_link(
+        'https://getcomics.org/dls/wrapped', Session()
+    ) == {'link': 'https://mega.nz/#!C6ZkyQJB!valid-key'}
+
+
+def test_getcomics_mega_redirect_rate_limit_is_retryable():
+    class Session:
+        def head(self, url, **kwargs):
+            return Response(status_code=429, headers={'Retry-After': '45'})
+
+    assert mega._resolve_getcomics_mega_link(
+        'https://getcomics.org/dls/wrapped', Session()
+    ) == {'transient': True, 'retry_after': 45}
+
+
 def test_wut_premiumize_fallback_downloads_one_sized_comic(
     monkeypatch, tmp_path
 ):

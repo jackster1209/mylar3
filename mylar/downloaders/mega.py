@@ -33,6 +33,51 @@ _COMIC_EXTENSIONS = ('.cbz', '.cbr', '.cb7', '.pdf')
 _WUT_CHUNK_SIZE = 2 * 1024 * 1024
 
 
+def _resolve_getcomics_mega_link(source_url, session=None):
+    """Resolve a GetComics wrapper without exhausting it on throttling."""
+    parsed = urllib.parse.urlparse(source_url)
+    if parsed.hostname not in ('getcomics.org', 'www.getcomics.org'):
+        return {'link': source_url}
+
+    client = session or requests.Session()
+    try:
+        response = client.head(
+            source_url,
+            headers={'User-Agent': 'mylar3-mega/1.0'},
+            allow_redirects=False,
+            timeout=(30, 30),
+        )
+    except requests.RequestException as error:
+        logger.warn('[MEGA] GetComics redirect lookup is transient: %s', error)
+        return {'transient': True, 'retry_after': 120}
+    try:
+        if response.status_code == 429:
+            try:
+                retry_after = max(1, int(response.headers.get('Retry-After', 120)))
+            except (TypeError, ValueError):
+                retry_after = 120
+            return {'transient': True, 'retry_after': retry_after}
+        if response.status_code not in (301, 302, 303, 307, 308):
+            logger.warn(
+                '[MEGA] GetComics wrapper returned HTTP %s without a redirect.',
+                response.status_code,
+            )
+            return {'transient': True, 'retry_after': 120}
+        location = urllib.parse.urljoin(
+            source_url, response.headers.get('Location', '')
+        )
+        target = urllib.parse.urlparse(location)
+        if target.scheme != 'https' or target.hostname not in (
+            'mega.nz',
+            'www.mega.nz',
+        ):
+            logger.warn('[MEGA] GetComics returned an unexpected redirect target.')
+            return {'transient': True, 'retry_after': 120}
+        return {'link': location}
+    finally:
+        response.close()
+
+
 def _wut_agent_token():
     """Load the agent credential without putting it in image or logs."""
     token = os.environ.get('MYLAR_WUT_AGENT_TOKEN', '').strip()
@@ -264,11 +309,12 @@ class WUTPremiumizeFallback(object):
 
 class MegaNZ(object):
 
-    def __init__(self, query=None):
+    def __init__(self, query=None, session=None):
         # if query is None, it's downloading not searching.
         self.query = query
         self.dl_location = os.path.join(mylar.CONFIG.DDL_LOCATION, 'mega')
         self.wrote_tmp = False
+        self.session = session or requests.Session()
 
     def ddl_download(self, link, filename, id, issueid=None, site=None):
         self.id = id
@@ -288,6 +334,17 @@ class MegaNZ(object):
 
         logger.info('trying link: %s' % (link,))
         logger.info('dl_location: %s / filename: %s' % (self.dl_location, filename))
+
+        resolved = _resolve_getcomics_mega_link(link, self.session)
+        if resolved.get('transient'):
+            return {
+                'success': False,
+                'filename': filename,
+                'path': None,
+                'transient': True,
+                'retry_after': resolved.get('retry_after', 120),
+            }
+        link = resolved['link']
 
         mega = Mega()
         try:
