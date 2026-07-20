@@ -1309,6 +1309,27 @@ def test_pack_mirror_filter_keeps_only_subrange_containing_requested_issue():
 
 
 @pytest.mark.unit
+def test_fractional_prelude_download_contains_integer_run():
+    downloads = [
+        {
+            'issues': None,
+            'series': 'Daredevil Vol. 2 #½ - 119 + 500 - 512 + Extras',
+            'site_type': 'normal:pixeldrain',
+        }
+    ]
+
+    assert getcomics._matching_pack_downloads(
+        downloads, '1', 'Daredevil'
+    ) == downloads
+    assert getcomics._matching_pack_downloads(
+        downloads, '119', 'Daredevil'
+    ) == downloads
+    assert getcomics._matching_pack_downloads(
+        downloads, '500', 'Daredevil'
+    ) == []
+
+
+@pytest.mark.unit
 def test_collection_decimal_issue_does_not_select_integer_pack():
     downloads = [
         {'issues': '#0 - 36', 'series': 'Justice League #0 - 36'},

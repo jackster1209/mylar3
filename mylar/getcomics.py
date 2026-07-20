@@ -405,6 +405,19 @@ def _issue_range_from_release(*labels):
     for label in labels:
         if not label:
             continue
+        # Some complete runs start with a fractional prelude (for example
+        # ``#½ - 119``).  The DDL queue only tracks whole-number pack members,
+        # so treat this as the safely contained #1-last range just as the
+        # provider-index title parser does.  The fractional issue is searched
+        # separately and is never credited by the integer pack.
+        fractional_range = re.search(
+            r'(?<!\d)#?\s*[¼½¾]\s*[-\u2013\u2014]\s*(0*\d{1,3})(?!\d)',
+            _normalize_getcomics_text(label),
+        )
+        if fractional_range is not None:
+            last = int(fractional_range.group(1))
+            if last >= 1:
+                return list(range(1, last + 1))
         for first, last in re.findall(
             r'(?<!\d)(\d{1,4})\s*[-\u2013\u2014]\s*(\d{1,4})(?!\d)',
             str(label),
