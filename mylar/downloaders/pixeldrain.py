@@ -135,6 +135,21 @@ class PixelDrain(object):
             {'id': self.id},
         )
 
+        if os.path.isfile(filepath) and os.path.getsize(filepath) == int(
+            filesize
+        ):
+            condition = helpers.check_file_condition(filepath)
+            if condition['status']:
+                logger.info(
+                    '[PixelDrain] Reusing an already complete validated file: %s',
+                    filename,
+                )
+                return {
+                    'success': True,
+                    'filename': filename,
+                    'path': str(filepath),
+                }
+
         response = None
         try:
             response = self.session.get(

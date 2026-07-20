@@ -627,6 +627,7 @@ def _download_getcomics_item(item, remote_filesize=0):
             )
         if link_type == 'GC-Pixel':
             link = item['link']
+            exact_list_item = False
             if item.get('contained_item'):
                 try:
                     client = getcomics.GC()
@@ -664,6 +665,7 @@ def _download_getcomics_item(item, remote_filesize=0):
                             link = 'https://pixeldrain.com/api/file/%s' % (
                                 selected['id'],
                             )
+                            exact_list_item = True
                             logger.info(
                                 '[DDL-PIXELDRAIN-LIST] Selected one exact '
                                 'comic from the bounded provider list: %s.',
@@ -675,9 +677,12 @@ def _download_getcomics_item(item, remote_filesize=0):
                         'retaining normal mirror fallback: %s',
                         error,
                     )
-            return pixeldrain.PixelDrain().ddl_download(
+            result = pixeldrain.PixelDrain().ddl_download(
                 link, item['id'], item['issueid']
             )
+            if exact_list_item and result.get('success'):
+                result['exact_collection_item'] = True
+            return result
     except Exception as error:
         # A host resolver performs network I/O before every downloader reaches
         # its own streaming error handler.  Never let a transient DNS, TLS, or
@@ -798,7 +803,9 @@ def _ddl_worker(queue, link_type_failure):
 
                 ddzstat = _download_getcomics_item(item, remote_filesize)
 
-                if item.get('contained_item'):
+                if item.get('contained_item') and not ddzstat.get(
+                    'exact_collection_item'
+                ):
                     try:
                         ddzstat = _isolate_contained_collection_item(
                             item, ddzstat
