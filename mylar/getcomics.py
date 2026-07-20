@@ -1279,6 +1279,145 @@ def _fcbd_collection_page_matches(soup, series_name, year=None):
     ) is not None
 
 
+def _weekly_pack_source_urls(is_info):
+    """Return the dated GetComics weekly page nearest a store date.
+
+    ComicVine normally records Tuesday as ``StoreDate`` while GetComics names
+    its weekly page for Wednesday.  Keep the discovery window deliberately
+    narrow: the next Wednesday, plus the supplied date when it is already a
+    Wednesday.  The page parser still has to prove the exact title and issue.
+    """
+    raw_date = (is_info or {}).get('StoreDate')
+    if raw_date in (None, '', '0000-00-00'):
+        raw_date = (is_info or {}).get('IssueDate')
+    try:
+        release_date = datetime.datetime.strptime(
+            str(raw_date)[:10], '%Y-%m-%d'
+        ).date()
+    except (TypeError, ValueError):
+        return []
+
+    days_until_wednesday = (2 - release_date.weekday()) % 7
+    weekly_date = release_date + datetime.timedelta(
+        days=days_until_wednesday
+    )
+    return [
+        'https://getcomics.org/other-comics/%s-weekly-pack/'
+        % weekly_date.isoformat()
+    ]
+
+
+def _weekly_pack_page_date(soup):
+    """Return the ISO date from a canonical GetComics weekly-page title."""
+    title = soup.find('meta', property='og:title')
+    title = title.get('content', '') if title is not None else ''
+    if not title:
+        heading = soup.find('h1')
+        title = heading.get_text(' ', strip=True) if heading else ''
+    match = re.search(
+        r'\b((?:19|20)\d{2})[.-](\d{2})[.-](\d{2})\s+Weekly\s+Pack\b',
+        title,
+        re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    return '%s-%s-%s' % match.groups()
+
+
+def _weekly_pack_exact_label(label, series_name, issue):
+    """Return the provider label when it proves one exact requested issue."""
+    normalized = _normalize_getcomics_text(label).split(':', 1)[0].strip()
+    match = re.match(r'^(.*?)\s+#\s*([^\s(]+)', normalized)
+    if match is None:
+        return None
+    def issue_key(value):
+        value = str(value).strip().casefold().lstrip('#')
+        number = re.match(r'^(\d+)(.*)$', value)
+        if number is None:
+            return value
+        return '%s%s' % (int(number.group(1)), number.group(2))
+
+    if issue_key(issue) != issue_key(match.group(2)):
+        return None
+    if _pack_series_key(match.group(1)) != _pack_series_key(series_name):
+        return None
+    return normalized
+
+
+def _select_weekly_pack_archive(soup, series_name, issue, source_date=None):
+    """Select one publisher pack only when its file list proves the issue."""
+    page_date = _weekly_pack_page_date(soup)
+    if page_date is None or (source_date and page_date != source_date):
+        return []
+
+    exact_matches = []
+    for item in soup.find_all('li'):
+        label = _weekly_pack_exact_label(
+            item.get_text(' ', strip=True), series_name, issue
+        )
+        if label is None:
+            continue
+        item_list = item.find_parent('ul')
+        category_heading = (
+            item_list.find_previous_sibling('h3') if item_list else None
+        )
+        if category_heading is None:
+            continue
+        category = re.sub(
+            r'\s+COMICS\s*$',
+            '',
+            category_heading.get_text(' ', strip=True),
+            flags=re.IGNORECASE,
+        ).strip()
+        if category:
+            exact_matches.append((category, label))
+    if len(exact_matches) != 1:
+        return []
+
+    category, contained_item = exact_matches[0]
+    jpg_heading = next(
+        (
+            heading
+            for heading in soup.find_all('h3')
+            if heading.get_text(' ', strip=True).upper() == 'JPG'
+        ),
+        None,
+    )
+    pack_list = jpg_heading.find_next_sibling('ul') if jpg_heading else None
+    if pack_list is None:
+        return []
+
+    wanted_prefix = '%s %s Week' % (
+        page_date.replace('-', '.'), category
+    )
+    matches = []
+    for item in pack_list.find_all('li', recursive=False):
+        label = item.get_text(' ', strip=True)
+        if not label.casefold().startswith(wanted_prefix.casefold()):
+            continue
+        size_match = re.search(
+            r'\(([\d.]+\s*(?:MB|GB))\)', label, re.IGNORECASE
+        )
+        links = []
+        for anchor in item.find_all('a', href=True):
+            site = _getcomics_anchor_site(anchor)
+            if site is None or 'sh.st' in anchor['href']:
+                continue
+            links.append({
+                'series': series_name,
+                'site': site,
+                'year': page_date[:4],
+                'issues': None,
+                'size': size_match.group(1) if size_match else None,
+                'links': anchor['href'],
+                'pack': False,
+                'contained_item': contained_item,
+            })
+        if links:
+            matches.append(links)
+    return matches[0] if len(matches) == 1 else []
+
+
 def _select_legacy_collection_archive(soup, series_name, year=None):
     """Select a bounded FCBD archive whose file list names the watched book."""
     requested = _collection_title_tokens(series_name)
@@ -1887,6 +2026,33 @@ class GC(object):
                         and _release_candidate_key(verified_matches[0])
                         not in failed_releases
                     )
+            if not has_fresh_match:
+                weekly_matches = (
+                    search_filer.search_check().check_for_results(
+                        self.weekly_pack_results(is_info),
+                        is_info,
+                        prefer_pack=False,
+                        deprioritize_keys=failed_releases,
+                    )
+                )
+                if weekly_matches:
+                    logger.info(
+                        '[DDL-WEEKLY-PACK] Found an exact issue in a bounded '
+                        'publisher pack for %s #%s.',
+                        self.query.get('comicname'),
+                        self.query.get('issue'),
+                    )
+                    deferred_matches.extend(weekly_matches)
+                    verified_matches = _prioritize_release_candidates(
+                        deferred_matches,
+                        failed_releases,
+                        prefer_pack=False,
+                    )
+                    has_fresh_match = bool(
+                        verified_matches
+                        and _release_candidate_key(verified_matches[0])
+                        not in failed_releases
+                    )
             if prefer_pack and not has_fresh_match:
                 indexed_matches = search_filer.search_check().check_for_results(
                     self.indexed_collection_results(is_info),
@@ -2231,6 +2397,63 @@ class GC(object):
                 'id': post_id.group(1),
                 'site': 'DDL(GetComics)',
                 'indexed_collection': True,
+            }
+
+    def weekly_pack_results(self, is_info):
+        """Yield one exact issue proven inside its dated publisher pack."""
+        comicname = self.query.get('comicname')
+        issue = self.query.get('issue')
+        if issue in (None, 'None'):
+            issue = (is_info or {}).get(
+                'requested_issue_number', (is_info or {}).get('IssueNumber')
+            )
+        if not comicname or issue in (None, 'None'):
+            return
+
+        for url in _weekly_pack_source_urls(is_info):
+            response = self.session.get(
+                url, verify=True, headers=self.headers, timeout=(30, 30)
+            )
+            if response.status_code != 200:
+                continue
+            soup = BeautifulSoup(response.text, 'html.parser')
+            canonical = soup.find('meta', property='og:url')
+            body_classes = soup.body.get('class', []) if soup.body else []
+            post_id = re.search(r'postid-(\d+)', str(body_classes))
+            selected = _select_weekly_pack_archive(
+                soup,
+                comicname,
+                issue,
+                source_date=url.rstrip('/').rsplit('/', 1)[-1].replace(
+                    '-weekly-pack', ''
+                ),
+            )
+            if (
+                canonical is None
+                or canonical.get('content', '').rstrip('/') != url.rstrip('/')
+                or post_id is None
+                or not selected
+            ):
+                continue
+            yield {
+                'title': '%s #%s (%s)' % (
+                    comicname, issue, self.query.get('year')
+                ),
+                'pubdate': _getcomics_article_pubdate(
+                    soup, self.query.get('year')
+                ),
+                'filename': selected[0]['contained_item'],
+                'size': selected[0].get('size') or '0M',
+                'pack': False,
+                'series': comicname,
+                'volume': None,
+                'gc_booktype': 'issue',
+                'issues': None,
+                'link': url,
+                'year': self.query.get('year'),
+                'id': post_id.group(1),
+                'site': 'DDL(GetComics)',
+                'weekly_pack': True,
             }
 
     def remote_zip_collection_results(self, is_info):
@@ -2909,6 +3132,18 @@ class GC(object):
             if not selected_collection_links:
                 selected_collection_links = _select_legacy_collection_archive(
                     soup, requested_series, requested_year
+                )
+            if not selected_collection_links:
+                try:
+                    requested_issue = comicinfo[0].get('IssueNumber')
+                    source_date = _weekly_pack_page_date(soup)
+                except (IndexError, TypeError, AttributeError):
+                    requested_issue = source_date = None
+                selected_collection_links = _select_weekly_pack_archive(
+                    soup,
+                    requested_series,
+                    requested_issue,
+                    source_date=source_date,
                 )
             if selected_collection_links:
                 selected_collection_links = _without_failed_getcomics_links(

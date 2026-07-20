@@ -77,6 +77,10 @@ branch.
   Collection candidates retain the provider page's actual
   publication date so Mylar does not reject older specials using a fabricated
   January date.
+- Exhausted exact issues can fall back to the dated GetComics weekly page.
+  The page must list the exact title and issue under one publisher section;
+  Mylar downloads only that publisher's JPG pack, extracts the uniquely
+  matching comic, validates the archive, and removes the remaining pack.
 - Provider-maintained universe indexes can act as a final fallback after exact
   issue and normal pack searches. The resolver only exposes an individually
   bounded sub-archive whose normalized series name matches exactly and whose

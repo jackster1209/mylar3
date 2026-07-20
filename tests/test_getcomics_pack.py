@@ -68,6 +68,56 @@ def test_getcomics_release_labels_use_canonical_queue_link_types():
     assert getcomics.link_type_for_site('Unrecognized Host') is None
 
 
+@pytest.mark.unit
+def test_weekly_pack_source_uses_wednesday_after_comicvine_store_date():
+    assert getcomics._weekly_pack_source_urls({
+        'StoreDate': '2023-12-05',
+        'IssueDate': '2024-02-01',
+    }) == [
+        'https://getcomics.org/other-comics/2023-12-06-weekly-pack/'
+    ]
+
+
+@pytest.mark.unit
+def test_weekly_pack_archive_requires_exact_listed_issue_and_publisher_pack():
+    soup = BeautifulSoup(
+        '''
+        <meta property="og:title" content="2023.12.06 Weekly Pack - GetComics">
+        <h3>JPG</h3>
+        <ul>
+          <li>2023.12.06 DC Week (1.3 GB):
+            <a title="PIXELDRAIN" href="https://example.test/dc">PIXELDRAIN</a>
+          </li>
+          <li>2023.12.06 Marvel Week (800 MB):
+            <a title="MEGA" href="https://example.test/marvel">MEGA</a>
+          </li>
+        </ul>
+        <h3>DC COMICS</h3>
+        <ul>
+          <li>Titans - Beast World - Waller Rising #1 : Download</li>
+          <li>Batman #140 : Download</li>
+        </ul>
+        ''',
+        'html.parser',
+    )
+
+    selected = getcomics._select_weekly_pack_archive(
+        soup,
+        'Titans: Beast World: Waller Rising',
+        '1',
+        source_date='2023-12-06',
+    )
+
+    assert len(selected) == 1
+    assert selected[0]['links'] == 'https://example.test/dc'
+    assert selected[0]['contained_item'] == (
+        'Titans - Beast World - Waller Rising #1'
+    )
+    assert getcomics._select_weekly_pack_archive(
+        soup, 'Titans: Beast World: Waller Rising', '2'
+    ) == []
+
+
 def _release_candidate(link, pack=False):
     return {
         'pack': pack,
