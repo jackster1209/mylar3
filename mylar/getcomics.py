@@ -1733,13 +1733,23 @@ def _select_remote_zip_label_member(members, label, max_member_size):
         ):
             continue
         tokens = _collection_title_tokens(filename)
-        if requested and requested.issubset(tokens):
-            ranked.append((len(tokens - requested), filename.lower(), member))
-    ranked.sort(key=lambda item: (item[0], item[1]))
+        missing = requested - tokens
+        # Provider filenames occasionally omit one connective series word
+        # (for example "Tour") while the weekly page's exact file list keeps
+        # it.  Permit one non-numeric omission only inside this already
+        # publisher/date-bounded pack, then still require one unique best
+        # member.  Never relax the requested issue number.
+        if requested and len(missing) <= 1 and not any(
+            token.isdigit() for token in missing
+        ):
+            ranked.append((
+                len(missing), len(tokens - requested), filename.lower(), member
+            ))
+    ranked.sort(key=lambda item: (item[0], item[1], item[2]))
     if not ranked:
         return None
-    best_extra = ranked[0][0]
-    best = [item[2] for item in ranked if item[0] == best_extra]
+    best_score = ranked[0][:2]
+    best = [item[3] for item in ranked if item[:2] == best_score]
     return best[0] if len(best) == 1 else None
 
 

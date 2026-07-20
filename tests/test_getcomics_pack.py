@@ -204,6 +204,26 @@ def test_remote_zip_label_member_selects_one_zero_padded_exact_issue():
 
 
 @pytest.mark.unit
+def test_remote_zip_label_member_allows_one_non_numeric_provider_omission():
+    from types import SimpleNamespace
+
+    wanted = SimpleNamespace(
+        filename='DC Week/Titans - Beast World Metropolis 001 (2024).cbz',
+        file_size=100,
+    )
+    other = SimpleNamespace(
+        filename='DC Week/Titans - Beast World Waller Rising 001 (2024).cbz',
+        file_size=100,
+    )
+
+    assert getcomics._select_remote_zip_label_member(
+        [wanted, other],
+        'Titans - Beast World Tour - Metropolis #1',
+        1000,
+    ) is wanted
+
+
+@pytest.mark.unit
 def test_getcomics_search_uses_alternate_after_direct_release_exhaustion(
     monkeypatch,
 ):
