@@ -1113,6 +1113,49 @@ def test_collection_mixed_issue_pack_is_not_misclassified_as_tpb():
 
 
 @pytest.mark.unit
+def test_fractional_prelude_pack_exposes_safe_integer_range():
+    parsed = getcomics._parse_issue_pack_title(
+        'Daredevil Vol. 2 #½ - 119 + 500 - 512 + Extras (1998-2009)'
+    )
+
+    assert parsed['series'] == 'Daredevil'
+    assert parsed['volume'] == '2'
+    assert parsed['issues'] == '#1 - 119'
+    assert parsed['year'] == '1998-2009'
+
+
+@pytest.mark.unit
+def test_native_provider_index_yields_verified_pack_shape():
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return [{
+                'id': 6082,
+                'title': 'Daredevil Vol. 2 #½ &#8211; 119 + 500 &#8211; 512 + Extras (1998-2009)',
+                'url': 'https://getcomics.org/marvel/daredevil-vol-2-range/',
+            }]
+
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.url = 'https://getcomics.org'
+    parser.headers = {}
+    parser.query = {'comicname': 'Daredevil', 'year': '1998'}
+    parser.session = SimpleNamespace(get=lambda *args, **kwargs: Response())
+
+    results = list(parser.indexed_pack_results({
+        'allow_packs': True,
+        'SeriesYear': '1998',
+    }))
+
+    assert len(results) == 1
+    assert results[0]['id'] == '6082'
+    assert results[0]['series'] == 'Daredevil'
+    assert results[0]['volume'] == '2'
+    assert results[0]['issues'] == '#1 - 119'
+
+
+@pytest.mark.unit
 def test_check_for_pack_does_not_crash_on_plus_suffix():
     parser = getcomics.GC.__new__(getcomics.GC)
     parser.pack_receipts = []

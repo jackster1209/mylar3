@@ -326,6 +326,19 @@ def _parse_issue_pack_title(title):
         year = single_years[-1] if single_years else None
 
     range_match = None
+    # Some long-running series advertise a fractional prelude before the
+    # normal numbered run (for example Daredevil Vol. 2 #½-119).  Mylar's
+    # pack queue operates on integer ranges, so expose the safely contained
+    # #1-last subset here; the fractional issue remains Wanted for a separate
+    # exact match.
+    fractional_range = re.search(
+        r'(?<!\d)#?\s*[¼½¾]\s*-\s*(0*\d{1,3})(?!\d)',
+        normalized,
+    )
+    if fractional_range is not None:
+        last = int(fractional_range.group(1))
+        if last >= 1:
+            range_match = (fractional_range, 1, last)
     for match in re.finditer(
         r'(?<!\d)(#?\s*0*\d{1,3})\s*-\s*(0*\d{1,3})\+?(?!\d)',
         normalized,
@@ -333,7 +346,8 @@ def _parse_issue_pack_title(title):
         first = int(re.sub(r'[^0-9]', '', match.group(1)))
         last = int(match.group(2))
         if first <= last:
-            range_match = (match, first, last)
+            if range_match is None:
+                range_match = (match, first, last)
             break
 
     if range_match is None:
@@ -2083,6 +2097,32 @@ class GC(object):
                 )
                 return direct_matches
 
+            indexed_pack_matches = []
+            if prefer_pack:
+                indexed_pack_matches = (
+                    search_filer.search_check().check_for_results(
+                        self.indexed_pack_results(is_info),
+                        is_info,
+                        prefer_pack=True,
+                        deprioritize_keys=failed_releases,
+                    )
+                )
+                indexed_pack_matches = _prioritize_release_candidates(
+                    indexed_pack_matches,
+                    failed_releases,
+                    prefer_pack=True,
+                )
+                if indexed_pack_matches and not _release_candidate_is_failed(
+                    indexed_pack_matches[0], failed_releases
+                ):
+                    logger.info(
+                        '[DDL-PROVIDER-INDEX] Found an exact indexed range '
+                        'for %s #%s.',
+                        self.query.get('comicname'),
+                        self.query.get('issue'),
+                    )
+                    return indexed_pack_matches
+
             direct_collected_matches = (
                 search_filer.search_check().check_for_results(
                     self.direct_collected_results(is_info),
@@ -2558,6 +2598,77 @@ class GC(object):
                     'exact_collected': True,
                 }
                 return
+
+    def indexed_pack_results(self, is_info):
+        """Query GetComics' native post index for exact series ranges.
+
+        WordPress' normal HTML search can require many throttled pages for a
+        common title.  Its read-only REST search index returns the canonical
+        post title, URL, and ID in one request; the normal pack verifier still
+        enforces series, volume, issue range, and watched-year overlap.
+        """
+        if (
+            not (is_info or {}).get('allow_packs')
+            or getattr(self, 'session', None) is None
+        ):
+            return
+        comicname = self.query.get('comicname')
+        series_year = (is_info or {}).get('SeriesYear') or self.query.get('year')
+        response = self.session.get(
+            '%s/wp-json/wp/v2/search' % self.url.rstrip('/'),
+            params={
+                'search': '%s %s' % (comicname, series_year),
+                'per_page': 100,
+                'type': 'post',
+                'subtype': 'post',
+            },
+            verify=True,
+            headers=self.headers,
+            timeout=(30, 30),
+        )
+        if response.status_code != 200:
+            logger.warn(
+                '[DDL-PROVIDER-INDEX] GetComics post index returned HTTP %s.',
+                response.status_code,
+            )
+            return
+        try:
+            results = response.json()
+        except (TypeError, ValueError):
+            logger.warn('[DDL-PROVIDER-INDEX] GetComics returned invalid JSON.')
+            return
+        if not isinstance(results, list):
+            return
+
+        pubdate = datetime.datetime.now(datetime.timezone.utc).strftime(
+            '%a, %d %b %Y %H:%M:%S %z'
+        )
+        for result in results:
+            if not isinstance(result, dict):
+                continue
+            title = BeautifulSoup(
+                str(result.get('title') or ''), 'html.parser'
+            ).get_text(' ', strip=True)
+            pack_info = _parse_issue_pack_title(title)
+            url = str(result.get('url') or '')
+            post_id = result.get('id')
+            if pack_info is None or not url.startswith(self.url) or not post_id:
+                continue
+            yield {
+                'title': pack_info['normalized'],
+                'pubdate': pubdate,
+                'filename': pack_info['normalized'],
+                'size': '0M',
+                'pack': True,
+                'series': pack_info['series'],
+                'volume': pack_info['volume'],
+                'gc_booktype': pack_info['gc_booktype'],
+                'issues': pack_info['issues'],
+                'link': url,
+                'year': pack_info['year'],
+                'id': str(post_id),
+                'site': 'DDL(GetComics)',
+            }
 
     def indexed_collection_results(self, is_info):
         """Yield exact downloads proven by a provider-maintained index."""
