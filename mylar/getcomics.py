@@ -2551,6 +2551,11 @@ class GC(object):
                     'year': year,
                     'id': post_id.group(1),
                     'site': 'DDL(GetComics)',
+                    # The canonical URL, page title, collected-work marker,
+                    # and year were all verified above.  Preserve that proof
+                    # so the issue-oriented filename parser does not reject
+                    # an intentionally unnumbered graphic novel.
+                    'exact_collected': True,
                 }
                 return
 

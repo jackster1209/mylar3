@@ -640,8 +640,43 @@ class search_check(object):
                 'removed extra information after issue # that'
                 ' is not necessary: %s' % cleantitle
             )
+        exact_collected = all(
+            [
+                entry.get('exact_collected') is True,
+                entry.get('site') == 'DDL(GetComics)',
+                entry.get('gc_booktype') in ('GN', 'HC', 'TPB'),
+                entry.get('gc_booktype') == booktype,
+            ]
+        )
+
+        # Canonical one-volume works have already passed exact provider URL,
+        # title, format, and year checks.  Represent the watched issue
+        # explicitly instead of asking the normal issue filename parser to
+        # infer a number that the release intentionally does not contain.
+        if exact_collected:
+            ffc = filechecker.FileChecker()
+            dnr = ffc.dynamic_replace(ComicName)
+            parsed_comic = {
+                'booktype': entry['gc_booktype'],
+                'comicfilename': entry['filename'],
+                'series_name': ComicName,
+                'series_name_decoded': ComicName,
+                'issueid': None,
+                'dynamic_name': dnr['mod_seriesname'],
+                'issues': None,
+                'series_volume': None,
+                'alt_series': None,
+                'alt_issue': None,
+                'issue_year': entry['year'],
+                'issue_number': str(IssueNumber),
+                'scangroup': None,
+                'reading_order': None,
+                'sub': None,
+                'comiclocation': None,
+                'parse_status': 'success',
+            }
         # only send it to parser if it's not a DDL + pack (already parsed)
-        if pack is True and 'DDL' in entry['site']:
+        elif pack is True and 'DDL' in entry['site']:
             logger.fdebug('parsing pack...')
             ffc = filechecker.FileChecker()
             pack_series = self._ddl_pack_series(entry, ComicName)
@@ -689,6 +724,9 @@ class search_check(object):
                 return None
             else:
                 logger.fdebug('match_check: %s' % filecomic)
+                if exact_collected and filecomic['process_status'] == 'match':
+                    filecomic['justthedigits'] = str(IssueNumber)
+                    filecomic['booktype'] = entry['gc_booktype']
                 if filecomic['process_status'] == 'fail':
                     logger.fdebug(
                         '%s was not a match to %s (%s)'

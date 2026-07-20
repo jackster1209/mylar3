@@ -560,6 +560,45 @@ def test_one_shot_matcher_uses_canonical_zero_after_query_is_unnumbered(
 
 
 @pytest.mark.unit
+def test_exact_collected_work_bypasses_issue_filename_inference():
+    info = search_info(allow_packs=False)
+    info.update({
+        'ComicName': 'My Heroes Have Always Been Junkies',
+        'ComicID': '114255',
+        'IssueID': '688152',
+        'ComicYear': '2018',
+        'SeriesYear': '2018',
+        'IssueDate': '2018-10-10',
+        'StoreDate': '2018-10-10',
+        'booktype': 'GN',
+        'ignore_booktype': False,
+        'ComicVersion': None,
+        'chktpb': 2,
+    })
+    entry = {
+        'title': 'My Heroes Have Always Been Junkies (GN) (2018)',
+        'pubdate': 'Wed, 10 Oct 2018 00:00:00',
+        'filename': 'My Heroes Have Always Been Junkies (GN) (2018)',
+        'size': '126M',
+        'pack': False,
+        'series': info['ComicName'],
+        'gc_booktype': 'GN',
+        'issues': None,
+        'link': 'https://getcomics.org/other-comics/my-heroes-have-always-been-junkies-ogn-2018/',
+        'year': '2018',
+        'id': '132017',
+        'site': 'DDL(GetComics)',
+        'exact_collected': True,
+    }
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
+    assert result['IssueID'] == '688152'
+    assert result['pack'] is False
+
+
+@pytest.mark.unit
 def test_first_result_skips_malformed_entry(monkeypatch):
     checker = search_filer.search_check()
     valid = {'title': 'valid', 'pack': False}
