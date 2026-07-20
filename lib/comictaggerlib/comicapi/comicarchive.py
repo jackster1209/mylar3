@@ -172,6 +172,9 @@ class ZipArchiver:
         statinfo = os.stat(filename)
         file_length = statinfo.st_size
 
+        if isinstance(comment, str):
+            comment = comment.encode("utf-8")
+
         try:
             fo = open(filename, "r+b")
 
@@ -213,7 +216,7 @@ class ZipArchiver:
                 fo.seek(pos + 2, 2)
 
                 # write out the comment itself
-                fo.write(bytes(comment))
+                fo.write(comment)
                 fo.truncate()
                 fo.close()
             else:
