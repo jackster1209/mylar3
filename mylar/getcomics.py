@@ -1714,6 +1714,35 @@ def _search_page_limit(queryline, query, is_info):
     return None
 
 
+def _select_remote_zip_label_member(members, label, max_member_size):
+    """Select one archive member proven by a provider's exact issue label."""
+    requested = _collection_title_tokens(label)
+    ranked = []
+    for member in members:
+        filename = getattr(member, 'filename', '')
+        size = getattr(member, 'file_size', 0)
+        try:
+            size = int(size)
+        except (TypeError, ValueError):
+            continue
+        if (
+            not filename
+            or os.path.splitext(filename)[1].lower()
+            not in ('.cbz', '.cbr', '.cb7', '.pdf')
+            or not 0 < size <= max_member_size
+        ):
+            continue
+        tokens = _collection_title_tokens(filename)
+        if requested and requested.issubset(tokens):
+            ranked.append((len(tokens - requested), filename.lower(), member))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    if not ranked:
+        return None
+    best_extra = ranked[0][0]
+    best = [item[2] for item in ranked if item[0] == best_extra]
+    return best[0] if len(best) == 1 else None
+
+
 class GC(object):
 
     def cookie_receipt(self, main_url=None):
@@ -2479,7 +2508,7 @@ class GC(object):
                 or not selected
             ):
                 continue
-            yield {
+            result = {
                 'title': '%s #%s (%s)' % (
                     comicname, issue, self.query.get('year')
                 ),
@@ -2499,6 +2528,74 @@ class GC(object):
                 'site': 'DDL(GetComics)',
                 'weekly_pack': True,
             }
+
+            # PixelDrain supports byte ranges, so inspect the ZIP directory
+            # and queue only the exact proven comic instead of downloading a
+            # multi-gigabyte publisher pack and discarding nearly all of it.
+            ordered_links = sorted(
+                selected,
+                key=lambda item: (
+                    item.get('site') != 'pixeldrain',
+                    item.get('site') != 'download now',
+                ),
+            )
+            inspection_error = None
+            for download in ordered_links:
+                if download.get('site') not in ('pixeldrain', 'download now'):
+                    continue
+                try:
+                    redirect = self.session.get(
+                        download['links'],
+                        verify=True,
+                        headers=self.headers,
+                        allow_redirects=False,
+                        timeout=(30, 30),
+                    )
+                    try:
+                        archive_url = _pixeldrain_api_url(
+                            redirect.headers.get('Location', '')
+                        )
+                    finally:
+                        redirect.close()
+                    if archive_url is None:
+                        continue
+                    with RemoteZip(
+                        archive_url,
+                        session=self.session,
+                        headers=self.headers,
+                        timeout=(30, 60),
+                    ) as archive:
+                        member = _select_remote_zip_label_member(
+                            archive.infolist(),
+                            selected[0]['contained_item'],
+                            512 * 1024 * 1024,
+                        )
+                    if member is None:
+                        continue
+                    result.update({
+                        'filename': member.filename,
+                        'size': '%.1f MB' % (
+                            member.file_size / (1024.0 * 1024.0)
+                        ),
+                        'remote_zip_url': archive_url,
+                        'remote_zip_member': member.filename,
+                        'remote_zip_crc': str(member.CRC),
+                        'remote_zip_member_size': member.file_size,
+                    })
+                    logger.info(
+                        '[DDL-WEEKLY-PACK] Verified one range-addressable '
+                        'member; the full publisher pack will not be downloaded.'
+                    )
+                    break
+                except Exception as error:
+                    inspection_error = error
+            if not result.get('remote_zip_member') and inspection_error:
+                logger.warn(
+                    '[DDL-WEEKLY-PACK] Unable to inspect PixelDrain pack '
+                    'index; retaining full-pack fallback: %s',
+                    inspection_error,
+                )
+            yield result
 
     def remote_zip_collection_results(self, is_info):
         """Yield one exact comic addressable inside a remote aggregate ZIP."""

@@ -182,6 +182,28 @@ def test_collection_title_tokens_normalize_zero_padded_issue_numbers():
 
 
 @pytest.mark.unit
+def test_remote_zip_label_member_selects_one_zero_padded_exact_issue():
+    from types import SimpleNamespace
+
+    members = [
+        SimpleNamespace(
+            filename='DC Week/Titans - Beast World Waller Rising 001 (2024).cbz',
+            file_size=100,
+        ),
+        SimpleNamespace(
+            filename='DC Week/Another Comic 001 (2024).cbz',
+            file_size=100,
+        ),
+    ]
+
+    selected = getcomics._select_remote_zip_label_member(
+        members, 'Titans - Beast World - Waller Rising #1', 1000
+    )
+
+    assert selected is members[0]
+
+
+@pytest.mark.unit
 def test_getcomics_search_uses_alternate_after_direct_release_exhaustion(
     monkeypatch,
 ):
