@@ -602,11 +602,9 @@ def test_selected_download_keeps_decimal_issues_inside_range():
         ]
     )
 
-    assert getcomics._reconcile_pack_download(
-        {'issues': '#1 - 20', 'series': 'Example #1 - 20'},
-        comicinfo,
-        packinfo,
-    )
+    download = {'issues': None, 'series': 'Example #1 - 20'}
+    assert getcomics._reconcile_pack_download(download, comicinfo, packinfo)
+    assert download['issues'] == '#1 - 20'
     assert {'decimal-1.3', 'decimal-18.1'}.issubset(
         {issue['issueid'] for issue in packinfo['pack_issuelist']['issues']}
     )

@@ -551,6 +551,11 @@ def _reconcile_pack_download(download, comicinfo, packinfo):
         if mylar.PACK_ISSUEIDS_DONT_QUEUE.get(issueid) == candidate_nzbid:
             mylar.PACK_ISSUEIDS_DONT_QUEUE.pop(issueid, None)
     actual_numbers = '#%s - %s' % (actual_range[0], actual_range[-1])
+    # The page parser may have inferred this range from the section title
+    # while leaving the individual link's ``issues`` field empty.  Persist
+    # the verified, reconciled value on the download itself so ddl_info can
+    # later detect advertised members that were absent from the archive.
+    download['issues'] = actual_numbers
     pack_issuelist['issue_range'] = actual_range
     pack_issuelist['issues'] = filtered_issues
     packinfo['pack_numbers'] = actual_numbers
