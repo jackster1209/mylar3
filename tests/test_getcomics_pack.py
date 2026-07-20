@@ -172,6 +172,40 @@ def test_pixeldrain_landing_page_maps_to_file_api(url, expected):
 
 
 @pytest.mark.unit
+def test_pixeldrain_list_id_accepts_only_list_landing_urls():
+    assert getcomics._pixeldrain_list_id(
+        'https://pixeldrain.com/l/3wquq5UF'
+    ) == '3wquq5UF'
+    assert getcomics._pixeldrain_list_id(
+        'https://pixeldrain.com/u/3wquq5UF'
+    ) is None
+
+
+@pytest.mark.unit
+def test_pixeldrain_list_selects_one_exact_downloadable_comic():
+    files = [
+        {
+            'id': 'exact',
+            'name': 'Dawn of DC Knight Terrors FCBD Special Edition 2023.cbr',
+            'size': 100,
+            'can_download': True,
+            'availability': '',
+        },
+        {
+            'id': 'other',
+            'name': 'Dawn of DC We Are Legends Special Edition 2023.cbr',
+            'size': 100,
+            'can_download': True,
+            'availability': '',
+        },
+    ]
+
+    assert getcomics._select_pixeldrain_list_file(
+        files, 'Dawn of DC Knight Terrors', 1000
+    ) is files[0]
+
+
+@pytest.mark.unit
 def test_collection_title_tokens_normalize_zero_padded_issue_numbers():
     label = 'Titans - Beast World - Waller Rising #1'
     filename = 'Titans - Beast World Waller Rising 001 (2024).cbz'

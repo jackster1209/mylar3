@@ -626,8 +626,57 @@ def _download_getcomics_item(item, remote_filesize=0):
                 item['link'], item['id'], item['issueid']
             )
         if link_type == 'GC-Pixel':
+            link = item['link']
+            if item.get('contained_item'):
+                try:
+                    client = getcomics.GC()
+                    client.cookie_receipt()
+                    redirect = client.session.get(
+                        link,
+                        verify=True,
+                        headers=client.headers,
+                        allow_redirects=False,
+                        timeout=(30, 30),
+                    )
+                    try:
+                        list_id = getcomics._pixeldrain_list_id(
+                            redirect.headers.get('Location', '')
+                        )
+                    finally:
+                        redirect.close()
+                    if list_id:
+                        listing = client.session.get(
+                            'https://pixeldrain.com/api/list/%s' % list_id,
+                            verify=True,
+                            headers=client.headers,
+                            timeout=(30, 30),
+                        )
+                        try:
+                            listing.raise_for_status()
+                            selected = getcomics._select_pixeldrain_list_file(
+                                listing.json().get('files'),
+                                item['contained_item'],
+                                512 * 1024 * 1024,
+                            )
+                        finally:
+                            listing.close()
+                        if selected:
+                            link = 'https://pixeldrain.com/api/file/%s' % (
+                                selected['id'],
+                            )
+                            logger.info(
+                                '[DDL-PIXELDRAIN-LIST] Selected one exact '
+                                'comic from the bounded provider list: %s.',
+                                selected['name'],
+                            )
+                except Exception as error:
+                    logger.warn(
+                        '[DDL-PIXELDRAIN-LIST] Exact list resolution failed; '
+                        'retaining normal mirror fallback: %s',
+                        error,
+                    )
             return pixeldrain.PixelDrain().ddl_download(
-                item['link'], item['id'], item['issueid']
+                link, item['id'], item['issueid']
             )
     except Exception as error:
         # A host resolver performs network I/O before every downloader reaches

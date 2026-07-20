@@ -143,6 +143,24 @@ def _pixeldrain_api_url(response_url):
     return 'https://pixeldrain.com/api/file/%s' % file_id
 
 
+def _pixeldrain_list_id(response_url):
+    """Return a validated PixelDrain list ID from a landing URL."""
+    try:
+        parsed = urllib.parse.urlparse(response_url)
+    except (TypeError, ValueError):
+        return None
+    if parsed.hostname not in ('pixeldrain.com', 'www.pixeldrain.com'):
+        return None
+    parts = [part for part in parsed.path.split('/') if part]
+    if (
+        len(parts) != 2
+        or parts[0] != 'l'
+        or not re.match(r'^[A-Za-z0-9_-]+$', parts[1])
+    ):
+        return None
+    return parts[1]
+
+
 def _resume_is_already_complete(response, resume, path):
     """Recognize an HTTP 416 response for a complete local download."""
     if getattr(response, 'status_code', None) != 416 or resume is None:
@@ -1750,6 +1768,40 @@ def _select_remote_zip_label_member(members, label, max_member_size):
         return None
     best_score = ranked[0][:2]
     best = [item[3] for item in ranked if item[:2] == best_score]
+    return best[0] if len(best) == 1 else None
+
+
+def _select_pixeldrain_list_file(files, label, max_file_size):
+    """Select one downloadable comic from a PixelDrain list by exact label."""
+    requested = _collection_title_tokens(label)
+    ranked = []
+    blocked = {
+        'file_rate_limited_captcha_required',
+        'virus_detected_captcha_required',
+    }
+    for entry in files or []:
+        name = str(entry.get('name') or '')
+        try:
+            size = int(entry.get('size'))
+        except (TypeError, ValueError):
+            continue
+        if (
+            not entry.get('id')
+            or entry.get('can_download') is False
+            or entry.get('availability') in blocked
+            or os.path.splitext(name)[1].lower()
+            not in ('.cbz', '.cbr', '.cb7', '.pdf')
+            or not 0 < size <= max_file_size
+        ):
+            continue
+        tokens = _collection_title_tokens(name)
+        if requested and requested.issubset(tokens):
+            ranked.append((len(tokens - requested), name.lower(), entry))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    if not ranked:
+        return None
+    best_extra = ranked[0][0]
+    best = [item[2] for item in ranked if item[0] == best_extra]
     return best[0] if len(best) == 1 else None
 
 
