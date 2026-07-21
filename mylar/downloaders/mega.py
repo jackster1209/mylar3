@@ -380,6 +380,16 @@ class MegaNZ(object):
                 )
                 if fallback is not None:
                     return fallback
+                # Mega uses ETOOMANY for temporary shared-IP contention.  It
+                # says nothing about the file or key being invalid, so do not
+                # exhaust this mirror and strand every issue in the pack.
+                return {
+                    'success': False,
+                    'filename': filename,
+                    'path': None,
+                    'transient': True,
+                    'retry_after': 300,
+                }
             return {"success": False, "filename": filename, "path": None, "link_type_failure": site}
         else:
             og_filepath = os.path.join(self.dl_location, filename) # just default

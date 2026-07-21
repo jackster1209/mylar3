@@ -211,3 +211,50 @@ def test_wut_premiumize_fallback_is_optional(monkeypatch, tmp_path):
     assert mega.WUTPremiumizeFallback().ddl_download(
         'https://mega.nz/file/example#key', 'record-1', 'issue-3'
     ) is None
+
+
+def test_mega_shared_ip_limit_is_retryable(monkeypatch, tmp_path):
+    (tmp_path / 'mega').mkdir()
+
+    class Client:
+        def login(self):
+            return self
+
+        def get_public_url_info(self, link):
+            raise RuntimeError(
+                'ETOOMANY, Too many concurrent IP addresses are accessing '
+                'this upload target URL'
+            )
+
+    class Database:
+        def upsert(self, table, values, control):
+            pass
+
+    monkeypatch.setattr(mega, 'Mega', Client)
+    monkeypatch.setattr(mega.db, 'DBConnection', Database)
+    monkeypatch.setattr(
+        mega.WUTPremiumizeFallback,
+        'ddl_download',
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path)),
+    )
+
+    result = mega.MegaNZ().ddl_download(
+        'https://mega.nz/file/example#key',
+        None,
+        'record-1',
+        'issue-3',
+        'GC-Mega',
+    )
+
+    assert result == {
+        'success': False,
+        'filename': None,
+        'path': None,
+        'transient': True,
+        'retry_after': 300,
+    }
