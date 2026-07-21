@@ -2,6 +2,7 @@ import pytest
 from mockito import verify
 import mylar
 from mylar import helpers
+from types import SimpleNamespace
 
 
 class _Cursor:
@@ -50,6 +51,83 @@ def test_duplicate_issue_lookup_is_scoped_to_parent_comic(monkeypatch, tmp_path)
     ]
     assert all('ComicID=?' in query for query, _ in issue_queries)
     assert all(args == ['895888', '134304'] for _, args in issue_queries)
+
+
+class _PackIssueDB:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def select(self, query, args):
+        assert query == 'SELECT * FROM issues WHERE ComicID=?'
+        assert args == ['comic-id']
+        return self.rows
+
+
+def _pack_issue(number, status, issue_id=None):
+    return {
+        'IssueID': issue_id or 'issue-%s' % number,
+        'Int_IssueNumber': number * 1000,
+        'Issue_Number': str(number),
+        'IssueDate': '2020-01-01',
+        'ReleaseDate': '2020-01-01',
+        'Status': status,
+    }
+
+
+def test_issue_find_ids_indexes_pack_issues_and_ignores_downloaded_once(monkeypatch):
+    rows = [
+        _pack_issue(1, 'Downloaded'),
+        _pack_issue(2, 'Wanted'),
+        _pack_issue(3, 'Wanted'),
+    ]
+    info_logs = []
+    monkeypatch.setattr(helpers.db, 'DBConnection', lambda: _PackIssueDB(rows))
+    monkeypatch.setattr(helpers.logger, 'info', lambda message: info_logs.append(message))
+    monkeypatch.setattr(mylar, 'PACK_ISSUEIDS_DONT_QUEUE', {}, raising=False)
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(ZERO_LEVEL_N='0x', ZERO_LEVEL='0'),
+    )
+
+    result = helpers.issue_find_ids(
+        'Example', 'comic-id', '#1-3', '2', 'pack-id'
+    )
+
+    assert result['valid'] is True
+    assert result['issue_range'] == [1, 2, 3]
+    assert [issue['issueid'] for issue in result['issues']] == ['issue-2', 'issue-3']
+    assert mylar.PACK_ISSUEIDS_DONT_QUEUE == {
+        'issue-2': 'pack-id',
+        'issue-3': 'pack-id',
+    }
+    assert len(info_logs) == 1
+    assert info_logs[0].startswith('[1 issue(s), range 1]')
+
+
+def test_issue_find_ids_prefers_non_downloaded_duplicate(monkeypatch):
+    rows = [
+        _pack_issue(2, 'Downloaded', 'downloaded-duplicate'),
+        _pack_issue(2, 'Wanted', 'wanted-duplicate'),
+    ]
+    info_logs = []
+    monkeypatch.setattr(helpers.db, 'DBConnection', lambda: _PackIssueDB(rows))
+    monkeypatch.setattr(helpers.logger, 'info', lambda message: info_logs.append(message))
+    monkeypatch.setattr(mylar, 'PACK_ISSUEIDS_DONT_QUEUE', {}, raising=False)
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(ZERO_LEVEL_N='0x', ZERO_LEVEL='0'),
+    )
+
+    result = helpers.issue_find_ids(
+        'Example', 'comic-id', '#2', '2', 'pack-id'
+    )
+
+    assert result['valid'] is True
+    assert [issue['issueid'] for issue in result['issues']] == ['wanted-duplicate']
+    assert mylar.PACK_ISSUEIDS_DONT_QUEUE == {'wanted-duplicate': 'pack-id'}
+    assert info_logs == []
 import tests.fixtures
 from tests.fixtures import patch_datetime, patch_time
 
@@ -628,7 +706,6 @@ def test_where_am_i(monkeypatch, expected_output, ignore_host_return, ENABLE_HTT
 # create_https_certificates cf. PR #1647
 # parse_32pfeed
 # issue_status
-# issue_find_ids
 # reverse_the_pack_snatch
 # checkthe_id
 # updatearc_locs

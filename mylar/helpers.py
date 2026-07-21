@@ -2250,29 +2250,39 @@ def issue_find_ids(ComicName, ComicID, pack, IssueNumber, pack_id):
     Int_IssueNumber = issue_number_parser(IssueNumber).asInt
     valid = False
 
+    issues_by_number = {}
+    for issue_row in issuelist:
+        issues_by_number.setdefault(issue_row['Int_IssueNumber'], []).append(issue_row)
+
     ignores = []
     for iss in pack_issues:
        int_iss = issue_number_parser(str(iss)).asInt
-       for xb in issuelist:
-           if xb['Status'] != 'Downloaded':
-               if xb['Int_IssueNumber'] == int_iss:
-                   if Int_IssueNumber == xb['Int_IssueNumber']:
-                       valid = True
-                   issueinfo.append({'issueid':      xb['IssueID'],
-                                     'int_iss':      int_iss,
-                                     'issuenumber':  xb['Issue_Number'],
-                                     'issue_date':   xb['IssueDate'],
-                                     'release_date': xb['ReleaseDate']})
-
-                   write_valids.append({'issueid': xb['IssueID'],
-                                        'pack_id': pack_id})
-                   break
-           else:
+       matching_issues = issues_by_number.get(int_iss, [])
+       xb = next(
+           (issue_row for issue_row in matching_issues
+            if issue_row['Status'] != 'Downloaded'),
+           None,
+       )
+       if xb is None:
+           if matching_issues:
                ignores.append(iss)
+           continue
+
+       if Int_IssueNumber == xb['Int_IssueNumber']:
+           valid = True
+       issueinfo.append({'issueid':      xb['IssueID'],
+                         'int_iss':      int_iss,
+                         'issuenumber':  xb['Issue_Number'],
+                         'issue_date':   xb['IssueDate'],
+                         'release_date': xb['ReleaseDate']})
+
+       write_valids.append({'issueid': xb['IssueID'],
+                            'pack_id': pack_id})
 
     if ignores:
-        logger.info('[%s] These issues already exist in the pack and is already in a Downloaded state. Mark the issue as anything'
-                    'other than Wanted if you want the pack to be downloaded.' % ignores)
+        ignored_range = '%s-%s' % (ignores[0], ignores[-1]) if len(ignores) > 1 else str(ignores[0])
+        logger.info('[%s issue(s), range %s] already exist in the pack in a Downloaded state. Mark an issue as anything '
+                    'other than Wanted if you want it included in the pack download.' % (len(ignores), ignored_range))
 
     if valid:
         for wv in write_valids:
