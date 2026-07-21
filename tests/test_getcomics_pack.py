@@ -431,6 +431,54 @@ def test_pack_enabled_search_uses_collection_after_exact_queries_fail(
 
 
 @pytest.mark.unit
+def test_pack_enabled_search_retains_issue_query_pack_when_broad_query_misses(
+    monkeypatch,
+):
+    collection = _release_candidate(
+        'https://getcomics.test/issue-ranked-collection', pack=True
+    )
+    collector = SimpleNamespace(
+        check_for_results=lambda entries, *args, **kwargs: list(entries)
+    )
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.query = {'comicname': 'Example', 'issue': '1', 'year': '2024'}
+    parser.issueid = None
+    parser.comicid = None
+    parser.search_format = ['%s #%s']
+    parser.cookie_receipt = lambda: None
+    parser.direct_issue_results = lambda is_info: iter([])
+    searches = []
+
+    def perform_search(query, max_pages=None):
+        searches.append(query)
+        if query == 'Example #1':
+            return iter([collection])
+        return iter([])
+
+    parser.perform_search_queries = perform_search
+    monkeypatch.setattr(
+        getcomics.search_filer, 'search_check', lambda: collector
+    )
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(PACK_PRIORITY=False, DDL_QUERY_DELAY=0),
+    )
+
+    results = parser.search(
+        is_info={
+            'chktpb': 0,
+            'IssueID': None,
+            'ComicID': None,
+            'allow_packs': True,
+        }
+    )
+
+    assert results == [collection]
+    assert searches == ['Example #1', 'Example 2024']
+
+
+@pytest.mark.unit
 def test_fcbd_search_checks_yearly_collection_after_exact_issue(monkeypatch):
     collection = _release_candidate(
         'https://getcomics.test/fcbd-2018-collection'
@@ -1214,6 +1262,106 @@ def test_native_provider_index_emits_each_disjoint_issue_range():
         '#1 - 70',
         '#500 - 611',
     ]
+
+
+@pytest.mark.unit
+def test_remote_pack_member_requires_unique_exact_series_issue_and_year(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(
+            IGNORE_SEARCH_WORDS=[],
+            CUSTOM_ISSUE_EXCEPTIONS=[],
+            ZERO_LEVEL_N='0',
+        ),
+    )
+    members = [
+        SimpleNamespace(
+            filename=(
+                'Daredevil 010 (2000) (digital) (F) '
+                '(Son of Ultron-Empire).cbr'
+            ),
+            file_size=61042209,
+            CRC=1139059168,
+            is_dir=lambda: False,
+        ),
+        SimpleNamespace(
+            filename='Daredevil 011 (2000) (digital).cbr',
+            file_size=58000000,
+            CRC=42,
+            is_dir=lambda: False,
+        ),
+        SimpleNamespace(
+            filename='Daredevil Panini Deluxe 010 (2000).cbz',
+            file_size=60000000,
+            CRC=43,
+            is_dir=lambda: False,
+        ),
+    ]
+
+    selected = getcomics._select_remote_zip_issue_member(
+        members, 'Daredevil', '10', {'1999', '2000'}, 128 * 1024 * 1024
+    )
+
+    assert selected is members[0]
+
+
+@pytest.mark.unit
+def test_pixeldrain_pack_member_returns_range_download_metadata(monkeypatch):
+    selected = SimpleNamespace(
+        filename='Daredevil 010 (2000).cbr',
+        file_size=61042209,
+        CRC=1139059168,
+    )
+
+    class Response:
+        headers = {'Location': 'https://pixeldrain.com/u/example'}
+
+        @staticmethod
+        def close():
+            return None
+
+    class Archive:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        @staticmethod
+        def infolist():
+            return [selected]
+
+    session = SimpleNamespace(get=lambda *args, **kwargs: Response())
+    monkeypatch.setattr(getcomics, 'RemoteZip', Archive)
+    monkeypatch.setattr(
+        getcomics,
+        '_select_remote_zip_issue_member',
+        lambda *args, **kwargs: selected,
+    )
+
+    result = getcomics._pixeldrain_pack_issue_member(
+        session,
+        {},
+        'https://getcomics.test/redirect',
+        'Daredevil',
+        '10',
+        {'2000'},
+    )
+
+    assert result == {
+        'remote_zip_url': 'https://pixeldrain.com/api/file/example',
+        'remote_zip_member': 'Daredevil 010 (2000).cbr',
+        'remote_zip_crc': '1139059168',
+        'remote_zip_member_size': 61042209,
+        'filename': 'Daredevil 010 (2000).cbr',
+        'size': '58.2 MB',
+    }
 
 
 @pytest.mark.unit

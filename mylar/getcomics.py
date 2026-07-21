@@ -32,7 +32,7 @@ import json
 import mylar
 from remotezip import RemoteZip
 from operator import itemgetter
-from mylar import db, logger, helpers, search_filer
+from mylar import db, logger, helpers, search_filer, filechecker
 from mylar.downloaders.jdownloader2 import JDownloader2
 
 
@@ -1897,6 +1897,129 @@ def _select_remote_zip_label_member(members, label, max_member_size):
     return best[0] if len(best) == 1 else None
 
 
+def _select_remote_zip_issue_member(
+    members, comicname, issue, expected_years, max_member_size
+):
+    """Select one exact watched issue from a range-addressable pack.
+
+    Pack members often include release tags after the issue number, so the
+    simpler collection-label matcher is not sufficient here.  Reuse Mylar's
+    filename parser, then require an exact series key, exact issue number, an
+    expected watched year, a bounded comic archive, and a unique result.
+    """
+    try:
+        requested_issue = helpers.issue_number_parser(issue).asInt
+    except (AttributeError, TypeError, ValueError):
+        return None
+    expected_years = {
+        str(year)[:4]
+        for year in expected_years or []
+        if re.match(r'^(?:19|20)\d{2}', str(year or ''))
+    }
+    requested_series = _pack_series_key(comicname)
+    if not requested_series:
+        return None
+
+    matches = []
+    for member in members:
+        filename = getattr(member, 'filename', '')
+        size = getattr(member, 'file_size', 0)
+        crc = getattr(member, 'CRC', 0)
+        try:
+            size = int(size)
+            crc = int(crc)
+        except (TypeError, ValueError):
+            continue
+        basename = os.path.basename(filename)
+        if (
+            not filename
+            or getattr(member, 'is_dir', lambda: False)()
+            or os.path.splitext(basename)[1].lower()
+            not in ('.cbz', '.cbr', '.cb7', '.pdf')
+            or not 0 < size <= max_member_size
+            or not crc
+            or re.search(
+                r'\b(?:panini|omnibus|deluxe|hardcover|collection|tpb|hc)\b',
+                basename,
+                re.IGNORECASE,
+            )
+        ):
+            continue
+        try:
+            parsed = filechecker.FileChecker(
+                file=basename, watchcomic=comicname
+            ).listFiles()
+            parsed_issue = helpers.issue_number_parser(
+                parsed.get('issue_number')
+            ).asInt
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if (
+            parsed.get('parse_status') != 'success'
+            or _pack_series_key(parsed.get('series_name')) != requested_series
+            or parsed_issue != requested_issue
+        ):
+            continue
+        parsed_year = str(parsed.get('issue_year') or '')[:4]
+        if expected_years and parsed_year not in expected_years:
+            continue
+        matches.append(member)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _pixeldrain_pack_issue_member(
+    session,
+    headers,
+    link,
+    comicname,
+    issue,
+    expected_years,
+    max_member_size=512 * 1024 * 1024,
+):
+    """Return exact-member metadata when a pack mirror supports ZIP ranges."""
+    archive_url = _pixeldrain_api_url(link)
+    if archive_url is None:
+        response = session.get(
+            link,
+            verify=True,
+            headers=headers,
+            allow_redirects=False,
+            timeout=(30, 30),
+        )
+        try:
+            archive_url = _pixeldrain_api_url(
+                response.headers.get('Location', '')
+            )
+        finally:
+            response.close()
+    if archive_url is None:
+        return None
+
+    with RemoteZip(
+        archive_url,
+        session=session,
+        headers=headers,
+        timeout=(30, 60),
+    ) as archive:
+        member = _select_remote_zip_issue_member(
+            archive.infolist(),
+            comicname,
+            issue,
+            expected_years,
+            max_member_size,
+        )
+    if member is None:
+        return None
+    return {
+        'remote_zip_url': archive_url,
+        'remote_zip_member': member.filename,
+        'remote_zip_crc': str(member.CRC),
+        'remote_zip_member_size': member.file_size,
+        'filename': os.path.basename(member.filename),
+        'size': '%.1f MB' % (member.file_size / (1024.0 * 1024.0)),
+    }
+
+
 def _select_pixeldrain_list_file(files, label, max_file_size):
     """Select one downloadable comic from a PixelDrain list by exact label."""
     requested = _collection_title_tokens(label)
@@ -2100,6 +2223,7 @@ class GC(object):
                 self.comicid or (is_info or {}).get('ComicID'),
             )
             deferred_matches = []
+            deferred_pack_matches = []
             verified_matches = []
             reversed_order = True
             if is_info is not None:
@@ -2290,8 +2414,12 @@ class GC(object):
                 )
                 if prefer_pack and not pack_fallback:
                     # Pack-shaped results can appear in issue-specific search
-                    # pages.  Save collection handling for the final fallback
-                    # so every exact query gets a chance first.
+                    # pages.  Save them while every exact query gets a chance;
+                    # the broad collection query is not guaranteed to rank the
+                    # same otherwise-valid release.
+                    deferred_pack_matches.extend(
+                        match for match in matches if match['pack']
+                    )
                     matches = [match for match in matches if not match['pack']]
                 if matches:
                     deferred_matches.extend(matches)
@@ -2307,6 +2435,14 @@ class GC(object):
                         break
                 logger.fdebug('sleep...%s%s' % (mylar.CONFIG.DDL_QUERY_DELAY, 's'))
                 time.sleep(mylar.CONFIG.DDL_QUERY_DELAY)
+
+            if prefer_pack and not verified_matches and deferred_pack_matches:
+                deferred_matches.extend(deferred_pack_matches)
+                verified_matches = _prioritize_release_candidates(
+                    deferred_matches,
+                    failed_releases,
+                    prefer_pack=True,
+                )
 
             has_fresh_match = bool(
                 verified_matches
@@ -4221,6 +4357,54 @@ class GC(object):
                 return {'success': False, 'links_exhausted': link_type_failure}
             if not _reconcile_pack_download(links[0], comicinfo, packinfo):
                 return {'success': False, 'links_exhausted': link_type_failure}
+
+            selected = links[0]
+            if selected.get('site', '').lower() in (
+                'pixeldrain', 'download now'
+            ):
+                first = comicinfo[0]
+                expected_years = {
+                    str(value)[:4]
+                    for value in (
+                        first.get('IssueDate'),
+                        first.get('StoreDate'),
+                        first.get('digitaldate'),
+                        first.get('comyear'),
+                        first.get('ComicYear'),
+                    )
+                    if re.match(r'^(?:19|20)\d{2}', str(value or ''))
+                }
+                try:
+                    remote_member = _pixeldrain_pack_issue_member(
+                        self.session,
+                        self.headers,
+                        selected['links'],
+                        first.get('ComicName'),
+                        first.get('IssueNumber'),
+                        expected_years,
+                    )
+                except Exception as error:
+                    logger.warn(
+                        '[DDL-REMOTE-ZIP] Unable to inspect pack mirror; '
+                        'retaining normal full-pack fallback: %s',
+                        error,
+                    )
+                else:
+                    if remote_member is not None:
+                        entry = dict(first.get('entry') or {})
+                        entry.update(remote_member)
+                        entry.update({
+                            'series': first.get('ComicName'),
+                            'year': first.get('comyear') or first.get('ComicYear'),
+                        })
+                        logger.info(
+                            '[DDL-REMOTE-ZIP] Verified exact issue %s inside '
+                            'a range-addressable pack; skipping the full archive.',
+                            first.get('IssueNumber'),
+                        )
+                        return self.queue_remote_zip_download(
+                            id, mainlink, comicinfo, None, entry
+                        )
 
         cnt = 1
         for x in links:
