@@ -2117,27 +2117,12 @@ class GC(object):
                     )
                 )
 
-            direct_matches = search_filer.search_check().check_for_results(
-                self.direct_issue_results(is_info),
-                is_info,
-                prefer_pack=False,
-                deprioritize_keys=failed_releases,
-            )
-            direct_matches = _prioritize_release_candidates(
-                direct_matches,
-                failed_releases,
-                prefer_pack=False,
-            )
-            if direct_matches and not _release_candidate_is_failed(
-                direct_matches[0], failed_releases
-            ):
-                logger.info(
-                    '[DDL-DIRECT-ISSUE] Found predictable issue page for %s #%s.',
-                    self.query.get('comicname'),
-                    self.query.get('issue'),
-                )
-                return direct_matches
-
+            # A series-level backfill explicitly sets allow_packs.  In that
+            # mode, try the provider's exact indexed run before probing one
+            # predictable issue URL; otherwise a 50-issue verified archive
+            # degrades into 50 separate searches and downloads.  Pack title,
+            # volume, year, watched bounds, and selected subrange are still
+            # validated before anything is marked Snatched.
             indexed_pack_matches = []
             if prefer_pack:
                 indexed_pack_matches = (
@@ -2163,6 +2148,27 @@ class GC(object):
                         self.query.get('issue'),
                     )
                     return indexed_pack_matches
+
+            direct_matches = search_filer.search_check().check_for_results(
+                self.direct_issue_results(is_info),
+                is_info,
+                prefer_pack=False,
+                deprioritize_keys=failed_releases,
+            )
+            direct_matches = _prioritize_release_candidates(
+                direct_matches,
+                failed_releases,
+                prefer_pack=False,
+            )
+            if direct_matches and not _release_candidate_is_failed(
+                direct_matches[0], failed_releases
+            ):
+                logger.info(
+                    '[DDL-DIRECT-ISSUE] Found predictable issue page for %s #%s.',
+                    self.query.get('comicname'),
+                    self.query.get('issue'),
+                )
+                return direct_matches
 
             direct_collected_matches = (
                 search_filer.search_check().check_for_results(
