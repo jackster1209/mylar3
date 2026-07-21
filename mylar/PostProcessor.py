@@ -180,9 +180,17 @@ def _is_shared_cache_root(path, ddl_location):
     return os.path.realpath(path) == os.path.realpath(ddl_location)
 
 
-def _is_ddl_pack_cleanup(ddl, issueid, comicid):
+def _is_ddl_pack_cleanup(ddl, issueid, comicid, path=None):
     """Return whether files are expected to remain until pack processing ends."""
-    return bool(ddl and issueid is None and comicid is not None)
+    if not ddl or comicid is None:
+        return False
+    if issueid is None:
+        return True
+    return bool(
+        path
+        and os.path.isdir(path)
+        and re.search(r'\[__[^]]+__\]$', os.path.basename(path))
+    )
 
 
 def _ddl_pack_issue_bounds(pack_numbers):
@@ -697,7 +705,12 @@ class PostProcessor(object):
                                                logger.fdebug('%s Removed original folder location: %s' % (self.module, tmp_folder))
                                                self._log("Removed temporary directory : " + tmp_folder)
                                     else:
-                                        if _is_ddl_pack_cleanup(self.ddl, self.issueid, self.comicid):
+                                        if _is_ddl_pack_cleanup(
+                                            self.ddl,
+                                            self.issueid,
+                                            self.comicid,
+                                            tmp_folder,
+                                        ):
                                             logger.fdebug(
                                                 '%s Pack directory still contains pending issues: %s'
                                                 % (self.module, tmp_folder)
@@ -706,7 +719,12 @@ class PostProcessor(object):
                                             self._log('Failed to remove temporary directory: ' + tmp_folder)
                                             logger.error('%s %s not empty. Skipping removal of directory - this will either be caught in further post-processing or it will have to be manually deleted.' % (self.module, tmp_folder))
                         else:
-                            if _is_ddl_pack_cleanup(self.ddl, self.issueid, self.comicid):
+                            if _is_ddl_pack_cleanup(
+                                self.ddl,
+                                self.issueid,
+                                self.comicid,
+                                tmp_folder,
+                            ):
                                 logger.fdebug(
                                     '%s Pack directory still contains pending issues: %s'
                                     % (self.module, tmp_folder)

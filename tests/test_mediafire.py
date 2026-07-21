@@ -95,6 +95,63 @@ def test_mediafire_folder_is_downloaded_as_postprocess_directory(
     ]
 
 
+def test_single_file_download_uses_resolved_mediafire_url(
+    monkeypatch, tmp_path
+):
+    database = _Database()
+    redirect_url = 'https://getcomics.test/encrypted-mediafire-link'
+    landing_url = 'https://www.mediafire.com/file/key/comic.cbr/file'
+    direct_url = 'https://download123.mediafire.com/key/comic.cbr'
+    landing = _Response(
+        landing_url,
+        text='<a href="%s">Download</a>' % direct_url,
+    )
+    resolved = _Response(
+        direct_url,
+        headers={
+            'Content-Disposition': 'attachment; filename="Comic 001.cbr"',
+            'Content-Length': '3',
+        },
+    )
+
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path)),
+    )
+    monkeypatch.setattr(mediafire.db, 'DBConnection', lambda: database)
+
+    downloader = mediafire.MediaFire()
+    downloader.session.get = lambda url, **kwargs: landing
+    monkeypatch.setattr(
+        downloader,
+        '_resolve_download_response',
+        lambda url: resolved,
+    )
+    captured = {}
+
+    def mediafire_dl(url, queue_id, fileinfo, issue_id, supports_ranges=False):
+        captured.update(
+            url=url,
+            queue_id=queue_id,
+            fileinfo=fileinfo,
+            issue_id=issue_id,
+            supports_ranges=supports_ranges,
+        )
+        return {'success': True, 'filename': fileinfo['filename']}
+
+    monkeypatch.setattr(downloader, 'mediafire_dl', mediafire_dl)
+
+    result = downloader.ddl_download(redirect_url, 'queue-id', 'issue-id')
+
+    assert result['success'] is True
+    assert captured['url'] == direct_url
+    assert captured['fileinfo'] == {
+        'filename': 'Comic 001[__issue-id__].cbr',
+        'filesize': 3,
+    }
+
+
 def test_parallel_download_writes_verified_ranges(monkeypatch, tmp_path):
     payload = b'abcdefghij'
 

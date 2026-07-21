@@ -282,6 +282,7 @@ class MediaFire(object):
             if t is None:
                 return {"success": False, "filename": None, "path": None, "link_type_failure": 'GC-Media'}
 
+        direct_url = t.url
         m = re.search(
             'filename="(.*)"', t.headers['Content-Disposition']
         )
@@ -315,7 +316,7 @@ class MediaFire(object):
         )
         t.close()
         return self.mediafire_dl(
-            url,
+            direct_url,
             id,
             fileinfo,
             issueid,

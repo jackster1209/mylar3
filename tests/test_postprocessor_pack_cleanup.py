@@ -45,10 +45,16 @@ def test_shared_cache_root_is_never_treated_as_disposable(tmp_path):
     )
 
 
-def test_ddl_pack_cleanup_expects_pending_files_until_pack_finishes():
+def test_ddl_pack_cleanup_expects_pending_files_until_pack_finishes(tmp_path):
     assert PostProcessor._is_ddl_pack_cleanup(True, None, '42488')
     assert not PostProcessor._is_ddl_pack_cleanup(True, '290431', '42488')
     assert not PostProcessor._is_ddl_pack_cleanup(False, None, '42488')
+
+    pack = tmp_path / 'Fables 021-040[__96121__]'
+    pack.mkdir()
+    assert PostProcessor._is_ddl_pack_cleanup(
+        True, '96121', '9723', str(pack)
+    )
 
 
 def test_metadata_failure_does_not_mark_post_processing_failed():
