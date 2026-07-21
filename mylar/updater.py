@@ -902,6 +902,50 @@ def nzblog(IssueID, NZBName, ComicName, SARC=None, IssueArcID=None, id=None, pro
     myDB.upsert("nzblog", newValue, controlValue)
 
 
+def _record_snatched_completion(myDB, issueid, provider, values):
+    """Close the real snatch row when post-processing omits its provider.
+
+    Post-processing historically called ``foundsearch`` without a provider.
+    SQLite cannot match ``Provider = NULL``, so the generic upsert inserted a
+    second provider-less completion row and left the original provider row
+    stuck at Snatched.  Prefer every active row for the issue, then reuse an
+    existing completion record, and only create a provider-less record when
+    no history exists at all.
+    """
+    if provider is not None:
+        myDB.upsert(
+            'snatched',
+            values,
+            {'IssueID': issueid, 'Provider': provider},
+        )
+        return 1
+
+    active = myDB.select(
+        "SELECT rowid FROM snatched WHERE IssueID=? AND Status='Snatched'",
+        [issueid],
+    )
+    if active:
+        for row in active:
+            myDB.upsert('snatched', values, {'rowid': row['rowid']})
+        return len(active)
+
+    existing = myDB.selectone(
+        'SELECT rowid FROM snatched WHERE IssueID=? AND Status=? '
+        'ORDER BY rowid DESC LIMIT 1',
+        [issueid, values['Status']],
+    ).fetchone()
+    if existing is not None:
+        myDB.upsert('snatched', values, {'rowid': existing['rowid']})
+        return 1
+
+    myDB.upsert(
+        'snatched',
+        values,
+        {'IssueID': issueid, 'Provider': None},
+    )
+    return 1
+
+
 def foundsearch(ComicID, IssueID, mode=None, down=None, provider=None, SARC=None, IssueArcID=None, module=None, hash=None, crc=None, comicname=None, issuenumber=None, pullinfo=None):
     # When doing a Force Search (Wanted tab), the resulting search calls this to update.
 
@@ -1075,10 +1119,6 @@ def foundsearch(ComicID, IssueID, mode=None, down=None, provider=None, SARC=None
         elif mode == 'story_arc':
             IssueID = IssueArcID
 
-        snatchedupdate = {"IssueID":     IssueID,
-                          "Status":      downstatus,
-                          "Provider":    provider
-                          }
         newsnatchValues = {"ComicName":       ComicName,
                            "ComicID":         ComicID,
                            "Issue_Number":    IssueNum,
@@ -1086,7 +1126,9 @@ def foundsearch(ComicID, IssueID, mode=None, down=None, provider=None, SARC=None
                            "Status":          downstatus,
                            "crc":             crc
                            }
-        myDB.upsert("snatched", newsnatchValues, snatchedupdate)
+        _record_snatched_completion(
+            myDB, IssueID, provider, newsnatchValues
+        )
 
         if mode == 'story_arc':
             cValue = {"IssueArcID":   IssueArcID}

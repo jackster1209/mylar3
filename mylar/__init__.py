@@ -871,6 +871,69 @@ def sql_db():
     conn = sqlite3.connect(DB_FILE, detect_types=sqlite3.PARSE_DECLTYPES)
     return conn
 
+
+def _reconcile_completed_snatched_history(cursor):
+    """Repair provider rows orphaned by the legacy NULL-provider PP upsert."""
+    completed_file = """
+        EXISTS (
+            SELECT 1 FROM issues
+            WHERE issues.IssueID=snatched.IssueID
+              AND issues.Status='Downloaded'
+              AND issues.Location IS NOT NULL
+              AND TRIM(issues.Location) != ''
+        )
+        OR EXISTS (
+            SELECT 1 FROM annuals
+            WHERE annuals.IssueID=snatched.IssueID
+              AND annuals.Status='Downloaded'
+              AND annuals.Location IS NOT NULL
+              AND TRIM(annuals.Location) != ''
+        )
+    """
+    cursor.execute(
+        """
+        UPDATE snatched
+           SET DateAdded=COALESCE(
+                   (SELECT MAX(shadow.DateAdded)
+                      FROM snatched AS shadow
+                     WHERE shadow.IssueID=snatched.IssueID
+                       AND shadow.Provider IS NULL
+                       AND shadow.Status='Post-Processed'),
+                   DateAdded
+               ),
+               crc=COALESCE(
+                   (SELECT shadow.crc
+                      FROM snatched AS shadow
+                     WHERE shadow.IssueID=snatched.IssueID
+                       AND shadow.Provider IS NULL
+                       AND shadow.Status='Post-Processed'
+                       AND shadow.crc IS NOT NULL
+                     ORDER BY shadow.rowid DESC LIMIT 1),
+                   crc
+               ),
+               Status='Post-Processed'
+         WHERE Status='Snatched'
+           AND (%s)
+        """ % completed_file
+    )
+    reconciled = cursor.rowcount
+
+    cursor.execute(
+        """
+        DELETE FROM snatched
+         WHERE Provider IS NULL
+           AND Status='Post-Processed'
+           AND EXISTS (
+               SELECT 1 FROM snatched AS provider_row
+                WHERE provider_row.IssueID=snatched.IssueID
+                  AND provider_row.Provider IS NOT NULL
+                  AND provider_row.Status='Post-Processed'
+           )
+        """
+    )
+    return reconciled, cursor.rowcount
+
+
 def dbcheck():
     conn = sql_db()
     c_error = 'sqlite3.OperationalError'
@@ -1730,6 +1793,15 @@ def dbcheck():
             c.execute("UPDATE nzblog SET PROVIDER = 'DDL(GetComics)' WHERE PROVIDER = 'ddl'")
             c.execute("UPDATE rssdb SET site = 'DDL(GetComics)' WHERE site = 'DDL'")
             c.execute("UPDATE ddl_info SET site = 'DDL(GetComics)' WHERE site is NULL")
+
+    reconciled, removed_shadows = _reconcile_completed_snatched_history(c)
+    if reconciled or removed_shadows:
+        logger.info(
+            '[HISTORY-RECONCILE] Closed %s completed snatch row(s) and '
+            'removed %s provider-less shadow row(s).',
+            reconciled,
+            removed_shadows,
+        )
 
     conn.commit()
     c.close()
