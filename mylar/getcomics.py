@@ -376,6 +376,17 @@ def _parse_issue_pack_title(title):
         )
         series = re.sub(r'\s+', ' ', series).strip(' ([{#-')
 
+    # Rebirth-era collection pages often prefix the regular run with its
+    # separate Rebirth #1 special (``Series - Rebirth #1 + #1-50``).  That
+    # banner is not part of the watched series name and previously prevented
+    # the otherwise exact numbered pack from matching ComicVine metadata.
+    series = re.sub(
+        r'\s*-\s*rebirth\s*#?\s*1\s*\+\s*$',
+        '',
+        series,
+        flags=re.IGNORECASE,
+    ).strip()
+
     booktype_match = re.search(
         r'\b(TPB|HC|GN|omnibus|collection)\b', normalized, flags=re.IGNORECASE
     )

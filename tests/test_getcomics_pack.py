@@ -1123,6 +1123,29 @@ def test_fractional_prelude_pack_exposes_safe_integer_range():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ('title', 'series', 'last'),
+    [
+        (
+            'Hal Jordan and the Green Lantern Corps - Rebirth #1 + #1 - 50 (2016-2018)',
+            'Hal Jordan and the Green Lantern Corps',
+            50,
+        ),
+        (
+            'Green Lanterns - Rebirth #1 + #1 - 57 + Extras (2016-2018)',
+            'Green Lanterns',
+            57,
+        ),
+    ],
+)
+def test_rebirth_special_prefix_is_not_part_of_pack_series(title, series, last):
+    parsed = getcomics._parse_issue_pack_title(title)
+
+    assert parsed['series'] == series
+    assert parsed['issues'] == '#1 - %s' % last
+
+
+@pytest.mark.unit
 def test_native_provider_index_yields_verified_pack_shape():
     class Response:
         status_code = 200
