@@ -2368,6 +2368,7 @@ def reverse_the_pack_snatch(pack_id, comicid, trigger_issueid=None):
             'tables': 'both',
             'message': 'Successfully changed status of %s issues to Wanted' % len(reverselist),
         }
+    return reverselist
 
 
 def conversion(value):

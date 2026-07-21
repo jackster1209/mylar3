@@ -48,6 +48,15 @@ branch.
   Transient GetComics throttling defers the affected issue for a bounded retry
   without blocking the search worker or turning the source outage into a false
   not-found result.
+- Pack-enabled Wanted scans seed the oldest gap in each series, prefer an exact
+  provider-indexed range before probing one issue at a time, and automatically
+  advance after each successful post-process. A terminal provider miss or an
+  exhausted set of mirrors advances to the next Wanted issue for that pass,
+  while one active search, download, or post-process per series prevents
+  duplicate packs and unbounded queue growth.
+- Mega shared-IP concurrency errors retry only the affected Mega item. They do
+  not impose a process-wide cooldown on healthy Main, MediaFire, or PixelDrain
+  downloads, and the persisted row remains recoverable after a restart.
 - MediaFire files use four independently verified byte ranges when the CDN
   advertises range support, then enforce the advertised final size. Unsupported
   or failed range requests fall back to the single-stream downloader.

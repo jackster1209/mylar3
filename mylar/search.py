@@ -2078,6 +2078,13 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                                 'issueid': result['IssueID'],
                                 'comicid': result['ComicID'],
                                 'booktype': booktype,
+                                'auto_backfill': bool(
+                                    result['mode'] == 'want'
+                                    and (
+                                        AllowPacks
+                                        or mylar.CONFIG.ALLOW_PACKS
+                                    )
+                                ),
                             }
                         )
                         continue

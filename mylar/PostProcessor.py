@@ -2798,6 +2798,20 @@ class PostProcessor(object):
                                 % (module, self.nzb_folder)
                             )
 
+                if all(
+                    [
+                        self.ddl is True,
+                        self.failed_files < i,
+                        self.comicid is not None,
+                    ]
+                ):
+                    from mylar.queues import search as search_queue
+
+                    search_queue.queue_next_wanted(
+                        self.comicid,
+                        reason='successful post-processing',
+                    )
+
                 if mylar.APILOCK is True:
                     mylar.APILOCK = False
                 self.valreturn.append({"self.log": self.log,

@@ -1069,7 +1069,7 @@ def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
         },
         ctrlval,
     )
-    helpers.reverse_the_pack_snatch(
+    restored_issueids = helpers.reverse_the_pack_snatch(
         item['id'],
         item['comicid'],
         trigger_issueid=item['issueid'],
@@ -1080,6 +1080,13 @@ def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
     except ValueError:
         pass
     ddl_cleanup(item['id'])
+    from mylar.queues import search as search_queue
+
+    search_queue.queue_next_wanted(
+        item['comicid'],
+        exclude_issueids=restored_issueids or [item['issueid']],
+        reason='exhausted download mirrors',
+    )
 
 
 def _remove_failed_download_artifact(path):

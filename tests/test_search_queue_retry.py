@@ -1,5 +1,6 @@
 import queue
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -87,3 +88,108 @@ def test_getcomics_release_throttle_propagates_to_search_worker(monkeypatch):
         )
 
     assert exc.value.retry_after == 75
+
+
+def test_queue_next_wanted_advances_oldest_viable_issue(monkeypatch):
+    database = mock.Mock()
+    comic = {
+        'ComicName': 'Example',
+        'ComicYear': '2020',
+        'Type': 'Comic',
+        'Corrected_Type': None,
+        'AllowPacks': 1,
+    }
+    database.selectone.side_effect = [
+        mock.Mock(fetchone=mock.Mock(return_value=comic)),
+        mock.Mock(fetchone=mock.Mock(return_value=None)),
+    ]
+    database.select.return_value = [
+        {
+            'IssueID': 'newer',
+            'Issue_Number': '2',
+            'AltIssueNumber': None,
+            'Int_IssueNumber': 2000,
+            'ReleaseDate': '2020-02-01',
+            'IssueDate': '2020-02-01',
+            'DigitalDate': '0000-00-00',
+        },
+        {
+            'IssueID': 'older',
+            'Issue_Number': '1',
+            'AltIssueNumber': None,
+            'Int_IssueNumber': 1000,
+            'ReleaseDate': '2020-01-01',
+            'IssueDate': '2020-01-01',
+            'DigitalDate': '0000-00-00',
+        },
+    ]
+    search_work = queue.Queue()
+    postprocess_work = queue.Queue()
+    monkeypatch.setattr(search_queue_module.db, 'DBConnection', lambda: database)
+    monkeypatch.setattr(mylar, 'CONFIG', SimpleNamespace(ALLOW_PACKS=False))
+    monkeypatch.setattr(mylar, 'LOG_LEVEL', 0, raising=False)
+    monkeypatch.setattr(mylar, 'SEARCH_QUEUE', search_work)
+    monkeypatch.setattr(mylar, 'PP_QUEUE', postprocess_work)
+    monkeypatch.setattr(
+        mylar.search,
+        '_issue_search_number',
+        lambda issue: issue['Issue_Number'],
+    )
+    search_queue_module._BACKFILL_FAILURES.clear()
+    search_queue_module._ACTIVE_SERIES.clear()
+
+    assert search_queue_module.queue_next_wanted('comic') == 'older'
+    queued = search_work.get_nowait()
+    assert queued['issueid'] == 'older'
+    assert queued['auto_backfill'] is True
+
+
+def test_queue_next_wanted_skips_failed_issue_in_same_pass(monkeypatch):
+    database = mock.Mock()
+    comic = {
+        'ComicName': 'Example',
+        'ComicYear': '2020',
+        'Type': 'Comic',
+        'Corrected_Type': None,
+        'AllowPacks': 1,
+    }
+    database.selectone.side_effect = [
+        mock.Mock(fetchone=mock.Mock(return_value=comic)),
+        mock.Mock(fetchone=mock.Mock(return_value=None)),
+    ]
+    database.select.return_value = [
+        {
+            'IssueID': 'failed',
+            'Issue_Number': '1',
+            'Int_IssueNumber': 1000,
+            'ReleaseDate': '2020-01-01',
+            'IssueDate': '2020-01-01',
+            'DigitalDate': '0000-00-00',
+        },
+        {
+            'IssueID': 'next',
+            'Issue_Number': '2',
+            'Int_IssueNumber': 2000,
+            'ReleaseDate': '2020-02-01',
+            'IssueDate': '2020-02-01',
+            'DigitalDate': '0000-00-00',
+        },
+    ]
+    search_work = queue.Queue()
+    monkeypatch.setattr(search_queue_module.db, 'DBConnection', lambda: database)
+    monkeypatch.setattr(mylar, 'CONFIG', SimpleNamespace(ALLOW_PACKS=False))
+    monkeypatch.setattr(mylar, 'LOG_LEVEL', 0, raising=False)
+    monkeypatch.setattr(mylar, 'SEARCH_QUEUE', search_work)
+    monkeypatch.setattr(mylar, 'PP_QUEUE', queue.Queue())
+    monkeypatch.setattr(
+        mylar.search,
+        '_issue_search_number',
+        lambda issue: issue['Issue_Number'],
+    )
+    search_queue_module._BACKFILL_FAILURES.clear()
+    search_queue_module._ACTIVE_SERIES.clear()
+
+    assert search_queue_module.queue_next_wanted(
+        'comic', exclude_issueids=['failed'], reason='provider miss'
+    ) == 'next'
+    assert search_work.get_nowait()['issueid'] == 'next'

@@ -5,11 +5,152 @@ import time
 from pathlib import Path
 
 import mylar
-from .. import logger, helpers
+from .. import db, logger, helpers
 
 
 _DEFERRED_RETRIES = set()
 _DEFERRED_RETRIES_LOCK = threading.Lock()
+_BACKFILL_FAILURES = {}
+_BACKFILL_LOCK = threading.Lock()
+_ACTIVE_SERIES = set()
+
+
+def _queue_contains_series(work_queue, comicid):
+    """Return whether a queue already contains work for one watched series."""
+    mutex = getattr(work_queue, 'mutex', None)
+    queued = getattr(work_queue, 'queue', None)
+    if mutex is None or queued is None:
+        return False
+    with mutex:
+        return any(
+            isinstance(item, dict) and str(item.get('comicid')) == str(comicid)
+            for item in queued
+        )
+
+
+def _valid_issue_date(issue):
+    """Return the oldest usable publication date for backfill ordering."""
+    for field in ('ReleaseDate', 'IssueDate', 'DigitalDate'):
+        try:
+            value = issue[field]
+        except (KeyError, IndexError, TypeError):
+            continue
+        if value not in (None, '', '0000-00-00'):
+            return str(value)
+    return None
+
+
+def queue_next_wanted(comicid, exclude_issueids=None, reason='completion'):
+    """Queue the next viable Wanted issue for a bounded DDL backfill.
+
+    Pack-enabled scheduler scans intentionally seed only one issue per series.
+    Continue that series after a successful import or terminal provider failure,
+    while avoiding concurrent downloads, post-processing, and repeated failures
+    within the same process run.
+    """
+    if comicid in (None, '', 'None'):
+        return None
+
+    comicid = str(comicid)
+    excluded = {str(issueid) for issueid in (exclude_issueids or ()) if issueid}
+    with _BACKFILL_LOCK:
+        failures = _BACKFILL_FAILURES.setdefault(comicid, set())
+        failures.update(excluded)
+        attempted = set(failures)
+        if comicid in _ACTIVE_SERIES:
+            return None
+
+    myDB = db.DBConnection()
+    comic = myDB.selectone(
+        "SELECT * FROM comics WHERE ComicID=? AND ComicName != 'None'",
+        [comicid],
+    ).fetchone()
+    if comic is None:
+        return None
+
+    allow_packs = bool(getattr(mylar.CONFIG, 'ALLOW_PACKS', False))
+    try:
+        allow_packs = allow_packs or str(comic['AllowPacks']) == '1'
+    except (KeyError, IndexError, TypeError):
+        pass
+    if not allow_packs:
+        return None
+
+    active_download = myDB.selectone(
+        "SELECT ID FROM ddl_info WHERE comicid=? "
+        "AND status IN ('Queued', 'Downloading') LIMIT 1",
+        [comicid],
+    ).fetchone()
+    if active_download is not None:
+        return None
+    if _queue_contains_series(mylar.SEARCH_QUEUE, comicid):
+        return None
+    if _queue_contains_series(mylar.PP_QUEUE, comicid):
+        return None
+
+    candidates = []
+    for issue in myDB.select(
+        "SELECT * FROM issues WHERE ComicID=? AND Status='Wanted'",
+        [comicid],
+    ):
+        issueid = str(issue['IssueID'])
+        issue_date = _valid_issue_date(issue)
+        if issueid in attempted or issue_date is None:
+            continue
+        try:
+            issue_order = int(issue['Int_IssueNumber'])
+        except (KeyError, IndexError, TypeError, ValueError):
+            issue_order = 0
+        candidates.append((issue_date, issue_order, issue))
+
+    if not candidates:
+        wanted = myDB.selectone(
+            "SELECT COUNT(*) AS count FROM issues "
+            "WHERE ComicID=? AND Status='Wanted'",
+            [comicid],
+        ).fetchone()
+        wanted_count = wanted['count'] if wanted is not None else 0
+        if wanted_count:
+            logger.info(
+                '[DDL-BACKFILL] Completed this provider pass for %s; %s '
+                'Wanted issue(s) remain unavailable or have invalid dates.',
+                comic['ComicName'],
+                wanted_count,
+            )
+        return None
+
+    _, _, issue = min(candidates, key=lambda candidate: candidate[:2])
+    issueid = str(issue['IssueID'])
+    with _BACKFILL_LOCK:
+        if comicid in _ACTIVE_SERIES:
+            return None
+        _ACTIVE_SERIES.add(comicid)
+
+    booktype = comic['Type']
+    try:
+        if comic['Corrected_Type'] not in (None, '', comic['Type']):
+            booktype = comic['Corrected_Type']
+    except (KeyError, IndexError, TypeError):
+        pass
+    issue_number = mylar.search._issue_search_number(issue)
+    mylar.SEARCH_QUEUE.put(
+        {
+            'comicname': comic['ComicName'],
+            'seriesyear': comic['ComicYear'],
+            'issuenumber': issue_number,
+            'issueid': issueid,
+            'comicid': comicid,
+            'booktype': booktype,
+            'auto_backfill': True,
+        }
+    )
+    logger.info(
+        '[DDL-BACKFILL] Queued next Wanted issue for %s after %s: #%s',
+        comic['ComicName'],
+        reason,
+        issue_number,
+    )
+    return issueid
 
 
 def _defer_transient_retry(queue, item, retry_after):
@@ -41,6 +182,20 @@ def _defer_transient_retry(queue, item, retry_after):
     return True
 
 
+def _release_backfill_series(item):
+    if not item.get('auto_backfill'):
+        return
+    with _BACKFILL_LOCK:
+        _ACTIVE_SERIES.discard(str(item.get('comicid')))
+
+
+def _activate_backfill_series(item):
+    if not item.get('auto_backfill'):
+        return
+    with _BACKFILL_LOCK:
+        _ACTIVE_SERIES.add(str(item.get('comicid')))
+
+
 def search_queue(queue):
     while True:
         if mylar.SEARCHLOCK is True:
@@ -51,6 +206,8 @@ def search_queue(queue):
             if item == 'exit':
                 logger.info('[SEARCH-QUEUE] Cleaning up workers for shutdown')
                 break
+
+            _activate_backfill_series(item)
 
             gumbo_line = True
             if item['issueid'] in mylar.PACK_ISSUEIDS_DONT_QUEUE:
@@ -89,13 +246,16 @@ def search_queue(queue):
                             'ddl':          False,
                             'download_info': None,
                         })
+                        _release_backfill_series(item)
                     else:
                         try:
                             manual = item['manual']
                         except Exception:
                             manual = False
                         try:
-                            mylar.search.searchforissue(item['issueid'], manual=manual)
+                            result = mylar.search.searchforissue(
+                                item['issueid'], manual=manual
+                            )
                         except mylar.search.TransientSearchError as error:
                             _defer_transient_retry(
                                 queue,
@@ -103,12 +263,32 @@ def search_queue(queue):
                                 error.retry_after,
                             )
                         except Exception:
+                            _release_backfill_series(item)
                             logger.exception(
                                 '[SEARCH-QUEUE] Search failed for IssueID %s; '
                                 'continuing with the remaining queue.',
                                 item['issueid'],
                             )
+                            if item.get('auto_backfill'):
+                                queue_next_wanted(
+                                    item['comicid'],
+                                    exclude_issueids=[item['issueid']],
+                                    reason='search error',
+                                )
+                        else:
+                            _release_backfill_series(item)
+                            if (
+                                item.get('auto_backfill')
+                                and not (result and result.get('status'))
+                            ):
+                                queue_next_wanted(
+                                    item['comicid'],
+                                    exclude_issueids=[item['issueid']],
+                                    reason='provider miss',
+                                )
                     time.sleep(5)
+            else:
+                _release_backfill_series(item)
 
             if mylar.SEARCHLOCK is True:
                 logger.fdebug('[SEARCH-QUEUE] Another item is currently being searched....')

@@ -43,8 +43,10 @@ def test_finalize_exhausted_getcomics_marks_failed_and_clears_runtime_state():
         mock.patch.object(ddl.mylar, 'DDL_QUEUED', ['123']),
         mock.patch.object(ddl.helpers, 'reverse_the_pack_snatch') as reverse,
         mock.patch.object(ddl, 'ddl_cleanup') as cleanup,
+        mock.patch('mylar.queues.search.queue_next_wanted') as advance,
         mock.patch.object(ddl.logger, 'info'),
     ):
+        reverse.return_value = {'issue-1', 'issue-2'}
         ddl._finalize_exhausted_getcomics(
             database,
             item,
@@ -62,6 +64,11 @@ def test_finalize_exhausted_getcomics_marks_failed_and_clears_runtime_state():
         trigger_issueid='issue-1',
     )
     cleanup.assert_called_once_with('123')
+    advance.assert_called_once_with(
+        'comic-1',
+        exclude_issueids={'issue-1', 'issue-2'},
+        reason='exhausted download mirrors',
+    )
     assert failures == {}
 
 
@@ -70,6 +77,7 @@ def test_finalize_exhausted_getcomics_tolerates_missing_runtime_entry():
         mock.patch.object(ddl.mylar, 'DDL_QUEUED', []),
         mock.patch.object(ddl.helpers, 'reverse_the_pack_snatch'),
         mock.patch.object(ddl, 'ddl_cleanup'),
+        mock.patch('mylar.queues.search.queue_next_wanted'),
         mock.patch.object(ddl.logger, 'info'),
     ):
         ddl._finalize_exhausted_getcomics(
@@ -100,13 +108,14 @@ def test_reverse_exhausted_pack_restores_same_snatch_batch_to_wanted():
         ),
         mock.patch.object(helpers.logger, 'info'),
     ):
-        helpers.reverse_the_pack_snatch(
+        restored = helpers.reverse_the_pack_snatch(
             'pack-1',
             'comic-1',
             trigger_issueid='issue-1',
         )
 
         assert helpers.mylar.PACK_ISSUEIDS_DONT_QUEUE == {}
+        assert restored == {'issue-1', 'issue-2', 'issue-3'}
 
     restored = {
         call.args[2]['IssueID']
