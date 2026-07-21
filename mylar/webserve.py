@@ -8174,10 +8174,10 @@ class WebInterface(object):
         try:
             myDB = db.DBConnection()
             issue_table = 'issues'
-            issuedata = myDB.selectone('SELECT a.ComicVersion, a.ComicLocation, a.ComicYear, a.AgeRating, a.Publisher, b.* FROM comics a LEFT JOIN issues b ON a.ComicID=b.ComicID WHERE b.IssueID=?', [issueid]).fetchone()
+            issuedata = myDB.selectone('SELECT a.ComicVersion, a.ComicLocation, a.ComicYear, a.AgeRating, a.ComicPublisher AS Publisher, b.* FROM comics a LEFT JOIN issues b ON a.ComicID=b.ComicID WHERE b.IssueID=?', [issueid]).fetchone()
             if not issuedata:
                 issue_table = 'annuals'
-                issuedata = myDB.selectone('SELECT a.ComicVersion, a.ComicLocation, a.ComicYear, a.AgeRating, a.Publisher, b.* FROM comics a LEFT JOIN annuals b ON a.ComicID=b.ComicID WHERE b.IssueID=? AND NOT b.Deleted', [issueid]).fetchone()
+                issuedata = myDB.selectone('SELECT a.ComicVersion, a.ComicLocation, a.ComicYear, a.AgeRating, a.ComicPublisher AS Publisher, b.* FROM comics a LEFT JOIN annuals b ON a.ComicID=b.ComicID WHERE b.IssueID=? AND NOT b.Deleted', [issueid]).fetchone()
                 if not issuedata:
                     mylar.GLOBAL_MESSAGES = {'status': 'failure', 'comicname': None, 'seriesyear': None, 'comicid': comicid, 'tables': 'both', 'message': 'Unable to locate corresponding issueid: %s' % issueid}
                     return
@@ -8269,7 +8269,7 @@ class WebInterface(object):
             return False if group else None
         elif metaresponse in ("unrar error", "corrupt"):
             logger.error(module + ' This is a corrupt archive - whether CRC errors or it is incomplete. Marking as BAD, and retrying a different copy.')
-            mylar.GLOBAL_MESSAGES = {'status': 'failure', 'comicname': comicname, 'seriesyear': seriesyear, 'comicid': comicid, 'tables': 'both', 'message': '%s is a corrupt archive.' % dst_filename}
+            mylar.GLOBAL_MESSAGES = {'status': 'failure', 'comicname': comicname, 'seriesyear': seriesyear, 'comicid': comicid, 'tables': 'both', 'message': '%s is a corrupt archive.' % filename}
             return False if group else None
             #launch failed download handling here.
         else:
@@ -8303,7 +8303,7 @@ class WebInterface(object):
                         logger.warn('%s [%s] Unable to complete metatagging : %s [%s]' % (module, secondary_folder, e, getattr(e, 'errno', None)))
                         fail = True
                 else:
-                    logger.warn('%s [%s] Unable to complete metatagging : %s [%s]' % (module, dst, e, e.errno))
+                    logger.warn('%s [%s] Unable to complete metatagging : %s [%s]' % (module, dst, e, getattr(e, 'errno', None)))
                     fail = True
             if not fail:
                 cache_dir = os.path.split(metaresponse)[0]
