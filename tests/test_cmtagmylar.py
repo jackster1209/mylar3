@@ -53,3 +53,28 @@ def test_comictagger_version_is_cached(monkeypatch):
     assert first == (b'ComicTagger 1.3.5 [test]', '135')
     assert second == first
     assert len(calls) == 1
+
+
+def test_local_metadata_line_escapes_values_and_avoids_empty_dates():
+    line = cmtagmylar._local_metadata_line(
+        {
+            'series': 'Example, Inc.',
+            'issue': '4',
+            'year': '2026',
+            'month': '05',
+            'day': '00',
+            'publisher': 'A=B Comics',
+            'title': 'One, Two',
+            'volume': '2026',
+            'notes': '[Issue ID 123]',
+        },
+        'volume=',
+        'storyArcNumber=',
+        'ageRating=',
+    )
+
+    assert 'series=Example^, Inc.' in line
+    assert 'publisher=A^=B Comics' in line
+    assert 'title=One^, Two' in line
+    assert 'day=' not in line
+    assert line.count('volume=') == 1

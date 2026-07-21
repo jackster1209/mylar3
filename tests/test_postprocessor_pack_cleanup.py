@@ -66,3 +66,35 @@ def test_metadata_failure_does_not_mark_post_processing_failed():
 
     assert processor.metadata_failed_files == 1
     assert processor.failed_files == 0
+
+
+def test_ddl_pack_notifications_are_collapsed_to_one_summary():
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    processor.deferred_notifications = [
+        {
+            'series': 'Fables',
+            'issue': '#60',
+            'annchk': 'no',
+            'module': '[POST-PROCESSING]',
+        },
+        {
+            'series': 'Fables',
+            'issue': '#41',
+            'annchk': 'no',
+            'module': '[POST-PROCESSING]',
+        },
+        {
+            'series': 'Fables',
+            'issue': '#42',
+            'annchk': 'no',
+            'module': '[POST-PROCESSING]',
+        },
+    ]
+    sent = []
+    processor.sendnotify = lambda *args, **kwargs: sent.append((args, kwargs))
+
+    processor._flush_deferred_notifications()
+
+    assert len(sent) == 1
+    assert sent[0][1]['summary'] == 'Fables #41-60 (3 issues)'
+    assert processor.deferred_notifications == []

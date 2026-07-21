@@ -74,13 +74,40 @@ def _requires_archive_conversion(filename):
     return not str(filename).lower().endswith('.cbz')
 
 
-def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filename=None, module=None, manualmeta=False, readingorder=None, agerating=None):
+def _metadata_value(value):
+    """Escape one value for ComicTagger's caret-delimited -m syntax."""
+    return str(value).replace('^', '^^').replace(',', '^,').replace('=', '^=')
+
+
+def _local_metadata_line(metadata, cvers, rorder, arating):
+    """Build core ComicInfo metadata without an online provider lookup."""
+    fields = []
+    for name in (
+        'series', 'issue', 'issueCount', 'year', 'month', 'day',
+        'publisher', 'title', 'volume', 'notes',
+    ):
+        value = metadata.get(name)
+        if value in (None, '', 'None', '00', '0000'):
+            continue
+        fields.append('%s=%s' % (name, _metadata_value(value)))
+
+    if not any(field.startswith('volume=') for field in fields):
+        fields.append(cvers)
+    fields.extend((rorder, arating))
+    return ', '.join(fields)
+
+
+def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filename=None, module=None, manualmeta=False, readingorder=None, agerating=None, local_metadata=None):
     if module is None:
         module = ''
     module += '[META-TAGGER]'
 
     logger.fdebug(module + ' dirName:' + dirName)
-    if _comicvine_backoff_active() and not mylar.CONFIG.CBR2CBZ_ONLY:
+    if (
+        local_metadata is None
+        and _comicvine_backoff_active()
+        and not mylar.CONFIG.CBR2CBZ_ONLY
+    ):
         logger.fdebug(
             '%s Skipping metadata while the ComicVine rate-limit backoff is active.'
             % module
@@ -193,7 +220,12 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
     else:
         arating = 'ageRating='
 
-    tline = '%s, %s, %s' % (cvers, rorder, arating)
+    if local_metadata is None:
+        tline = '%s, %s, %s' % (cvers, rorder, arating)
+    else:
+        tline = _local_metadata_line(
+            local_metadata, cvers, rorder, arating
+        )
     tagoptions.extend(["-m", tline])
 
     try:
@@ -207,7 +239,12 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
 
     logger.info('ct_check: %s' % ct_check)
     if parse_version(ct_version) >= parse_version('1.3.1'):
-        if any([mylar.CONFIG.COMICVINE_API == 'None', mylar.CONFIG.COMICVINE_API is None]):
+        if local_metadata is not None:
+            use_cvapi = "False"
+            tagoptions.extend(
+                ["--configfolder", mylar.CONFIG.CT_SETTINGSPATH]
+            )
+        elif any([mylar.CONFIG.COMICVINE_API == 'None', mylar.CONFIG.COMICVINE_API is None]):
             logger.fdebug('%s ComicTagger v.%s being used - no personal ComicVine API Key supplied. Take your chances.' % (module, ct_version))
             use_cvapi = "False"
         else:
@@ -253,7 +290,9 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
             logger.fdebug(module + ' Will NOT modify existing tag blocks even if they exist already.')
             tagoptions.extend(["--nooverwrite"])
 
-    if issueid is None:
+    if local_metadata is not None:
+        pass
+    elif issueid is None:
         tagoptions.extend(["-f", "-o"])
     else:
         tagoptions.extend(["-o", "--id", issueid])
@@ -298,9 +337,14 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
             script_cmdlog = script_cmd
 
         else:
-            logger.fdebug('%s Enabling ComicTagger script with options: %s' %(module, re.sub(f_tagoptions[f_tagoptions.index(mylar.CONFIG.COMICVINE_API)], 'REDACTED', str(f_tagoptions))))
+            safe_tagoptions = list(f_tagoptions)
+            if mylar.CONFIG.COMICVINE_API in safe_tagoptions:
+                safe_tagoptions[
+                    safe_tagoptions.index(mylar.CONFIG.COMICVINE_API)
+                ] = 'REDACTED'
+            logger.fdebug('%s Enabling ComicTagger script with options: %s' %(module, safe_tagoptions))
             # generate a safe command line string to execute the script and provide all the parameters
-            script_cmdlog = re.sub(f_tagoptions[f_tagoptions.index(mylar.CONFIG.COMICVINE_API)], 'REDACTED', str(script_cmd))
+            script_cmdlog = str(currentScriptName + safe_tagoptions)
 
         logger.fdebug(module + ' Executing command: ' +str(script_cmdlog))
         logger.fdebug(module + ' Absolute path to script: ' +script_cmd[0])

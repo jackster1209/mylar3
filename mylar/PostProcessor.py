@@ -440,6 +440,8 @@ class PostProcessor(object):
         # post-processing failures so a successfully moved DDL pack can still
         # be reported as successful and have its extracted cache removed.
         self.metadata_failed_files = 0
+        self.defer_notifications = False
+        self.deferred_notifications = []
         self.log = ''
         if issueid is not None:
             self.issueid = issueid
@@ -466,6 +468,46 @@ class PostProcessor(object):
     def _record_metadata_failure(self):
         """Record a best-effort tag failure without failing file delivery."""
         self.metadata_failed_files += 1
+
+    def _flush_deferred_notifications(self):
+        """Send one completion notification for a successfully imported pack."""
+        notifications = self.deferred_notifications
+        if not notifications:
+            return
+
+        first = notifications[0]
+        issue_numbers = []
+        for notification in notifications:
+            issue_number = str(notification['issue']).lstrip('#')
+            if re.match(r'^\d+(?:\.\d+)?$', issue_number):
+                issue_numbers.append((float(issue_number), issue_number))
+
+        if len(issue_numbers) == len(notifications):
+            issue_numbers.sort()
+            first_issue = issue_numbers[0][1]
+            last_issue = issue_numbers[-1][1]
+            if first_issue == last_issue:
+                issue_summary = '#%s' % first_issue
+            else:
+                issue_summary = '#%s-%s' % (first_issue, last_issue)
+        else:
+            issue_summary = '%s issues' % len(notifications)
+
+        summary = '%s %s (%s issues)' % (
+            first['series'],
+            issue_summary,
+            len(notifications),
+        )
+        self.sendnotify(
+            first['series'],
+            None,
+            None,
+            first['annchk'],
+            first['module'],
+            None,
+            summary=summary,
+        )
+        self.deferred_notifications = []
 
     def _run_pre_scripts(self, nzb_name, nzb_folder, seriesmetadata, filename, file_path):
         """
@@ -2672,6 +2714,9 @@ class PostProcessor(object):
                         dspcname = None
                         dspcyear = None
                 i = 0
+                self.defer_notifications = bool(
+                    self.ddl is True and len(manual_list) > 1
+                )
 
                 for ml in manual_list:
                     i+=1
@@ -2709,6 +2754,7 @@ class PostProcessor(object):
                         self.Process_next(comicid, issueid, issuenumOG, ml, stat)
                         dupthis = None
 
+                self._flush_deferred_notifications()
                 m_event = None
                 if self.metadata_failed_files:
                     logger.warn(
@@ -3464,10 +3510,27 @@ class PostProcessor(object):
                     logger.fdebug('readingorder: %s' % (readingorder))
 
                     from . import cmtagmylar
+                    local_metadata = None
+                    if self.ddl is True:
+                        issue_date = str(issuenzb['IssueDate'] or '')
+                        local_metadata = {
+                            'series': series,
+                            'issue': issuenum,
+                            'year': issueyear,
+                            'month': issue_date[5:7],
+                            'day': issue_date[8:10],
+                            'publisher': publisher,
+                            'title': issuenzb['IssueName'],
+                            'volume': vol_label,
+                            'notes': (
+                                'Tagged by Mylar from local series metadata. '
+                                '[Issue ID %s]' % issueid
+                            ),
+                        }
                     if ml is None:
-                        pcheck = cmtagmylar.run(self.nzb_folder, issueid=issueid, comversion=vol_label, filename=os.path.join(odir, ofilename), readingorder=readingorder, agerating=agerating)
+                        pcheck = cmtagmylar.run(self.nzb_folder, issueid=issueid, comversion=vol_label, filename=os.path.join(odir, ofilename), readingorder=readingorder, agerating=agerating, local_metadata=local_metadata)
                     else:
-                        pcheck = cmtagmylar.run(self.nzb_folder, issueid=issueid, comversion=vol_label, manual="yes", filename=ml['ComicLocation'], readingorder=readingorder, agerating=agerating)
+                        pcheck = cmtagmylar.run(self.nzb_folder, issueid=issueid, comversion=vol_label, manual="yes", filename=ml['ComicLocation'], readingorder=readingorder, agerating=agerating, local_metadata=local_metadata)
 
                 except ImportError:
                     logger.fdebug('%s comictaggerlib not found on system. Ensure the ENTIRE lib directory is located within mylar/lib/comictaggerlib/' % module)
@@ -3869,18 +3932,31 @@ class PostProcessor(object):
             #    self.sendnotify(series, issueyear, dispiss, annchk, module)
             #    return self.queue.put(self.valreturn)
 
-            # If using Pushover with image enabled, Telegram with image enabled, or Discord, extract the first image in the file for the notification
-            if any([all([mylar.CONFIG.PUSHOVER_IMAGE, mylar.CONFIG.PUSHOVER_ENABLED]), all([mylar.CONFIG.TELEGRAM_IMAGE, mylar.CONFIG.TELEGRAM_ENABLED]), mylar.CONFIG.DISCORD_ENABLED, mylar.CONFIG.GOTIFY_ENABLED, mylar.CONFIG.MATTERMOST_ENABLED ]):
-                try:
-                    get_cover = getimage.extract_image(dst, single=True, imquality='notif')
-                    imageFile = get_cover['ComicImage']
-                except Exception as e:
-                    logger.info('[WARNING] Could not extract image from download in order to send notification')
-                    imageFile = None #issuenzb['ImageURL']
-                    #logger.info('image location used is : %s' % imageFile)
+            if self.defer_notifications:
+                self.deferred_notifications.append(
+                    {
+                        'series': series,
+                        'issue': dispiss,
+                        'annchk': annchk,
+                        'module': module,
+                    }
+                )
             else:
-                imageFile = None
-            self.sendnotify(series, issueyear, dispiss, annchk, module, imageFile, issueid)
+                # If using Pushover with image enabled, Telegram with image
+                # enabled, or Discord, extract the first image for a
+                # single-issue notification. Pack notifications are batched
+                # after all files have been imported.
+                if any([all([mylar.CONFIG.PUSHOVER_IMAGE, mylar.CONFIG.PUSHOVER_ENABLED]), all([mylar.CONFIG.TELEGRAM_IMAGE, mylar.CONFIG.TELEGRAM_ENABLED]), mylar.CONFIG.DISCORD_ENABLED, mylar.CONFIG.GOTIFY_ENABLED, mylar.CONFIG.MATTERMOST_ENABLED ]):
+                    try:
+                        get_cover = getimage.extract_image(dst, single=True, imquality='notif')
+                        imageFile = get_cover['ComicImage']
+                    except Exception as e:
+                        logger.info('[WARNING] Could not extract image from download in order to send notification')
+                        imageFile = None #issuenzb['ImageURL']
+                        #logger.info('image location used is : %s' % imageFile)
+                else:
+                    imageFile = None
+                self.sendnotify(series, issueyear, dispiss, annchk, module, imageFile, issueid)
 
             logger.info('%s Post-Processing completed for: %s %s' % (module, series, dispiss))
             self._log("Post Processing SUCCESSFUL! ")
@@ -3893,13 +3969,17 @@ class PostProcessor(object):
             return self.queue.put(self.valreturn)
 
 
-    def sendnotify(self, series, issueyear, issuenumOG, annchk, module, imageFile, issueid=None):
+    def sendnotify(self, series, issueyear, issuenumOG, annchk, module, imageFile, issueid=None, summary=None):
 
-        if issuenumOG is not None:
+        if summary is not None:
+            prline = summary
+        elif issuenumOG is not None:
             if '#' not in issuenumOG:
                 issuenumOG = '#%s' % issuenumOG
 
-        if issueyear is not None:
+        if summary is not None:
+            pass
+        elif issueyear is not None:
             if issuenumOG is not None:
                 prline = '%s (%s) %s' % (series, issueyear, issuenumOG)
             else:
