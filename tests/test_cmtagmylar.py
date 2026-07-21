@@ -1,4 +1,5 @@
 from mylar import cmtagmylar
+import zipfile
 
 
 def test_comictagger_output_redacts_api_credentials():
@@ -78,3 +79,38 @@ def test_local_metadata_line_escapes_values_and_avoids_empty_dates():
     assert 'title=One^, Two' in line
     assert 'day=' not in line
     assert line.count('volume=') == 1
+
+
+def test_validate_tagged_archive_checks_crc_and_matching_comicinfo(tmp_path):
+    archive_path = tmp_path / 'Fables 101.cbz'
+    with zipfile.ZipFile(archive_path, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+        archive.writestr(
+            'ComicInfo.xml',
+            '<ComicInfo><Series>Fables</Series><Number>101</Number></ComicInfo>',
+        )
+
+    assert cmtagmylar.validate_tagged_archive(
+        archive_path, expected_series='Fables', expected_issue='0101'
+    ) == (True, 'valid')
+    valid, reason = cmtagmylar.validate_tagged_archive(
+        archive_path, expected_series='Fables', expected_issue='102'
+    )
+    assert valid is False
+    assert 'issue mismatch' in reason
+
+
+def test_normalized_issue_number_handles_zero_padded_decimals():
+    assert cmtagmylar._normalized_issue_number('0001.500') == '1.5'
+    assert cmtagmylar._normalized_issue_number('001.00') == '1'
+
+
+def test_validate_tagged_archive_rejects_missing_comicinfo(tmp_path):
+    archive_path = tmp_path / 'untagged.cbz'
+    with zipfile.ZipFile(archive_path, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+
+    valid, reason = cmtagmylar.validate_tagged_archive(archive_path)
+
+    assert valid is False
+    assert reason == 'ComicInfo.xml is missing'

@@ -730,7 +730,21 @@ def _parse_legacy_issue_pack_links(soup, include_mirrors=False):
     )
     issue_list = heading.find_next_sibling('ul') if heading is not None else None
     if issue_list is not None:
-        items = issue_list.find_all('li', recursive=False)
+        # A Regular Issues section can be split across several sibling lists,
+        # usually separated by h4 range headings.  Stopping after the first
+        # list silently hid later sub-packs (for example Fables #101-149).
+        # Stay within this h3 section so TPB and extras lists are not mixed in.
+        issue_lists = []
+        for node in heading.find_next_siblings():
+            if node.name == 'h3':
+                break
+            if node.name == 'ul':
+                issue_lists.append(node)
+        items = [
+            item
+            for current_list in issue_lists
+            for item in current_list.find_all('li', recursive=False)
+        ]
     else:
         # Older collection pages often expose issue packs in an unlabelled list.
         items = soup.find_all('li')

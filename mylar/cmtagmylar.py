@@ -12,6 +12,7 @@ import shutil
 import time
 import zipfile
 import subprocess
+import xml.etree.ElementTree as ET
 from packaging.version import parse as parse_version
 from subprocess import CalledProcessError, check_output
 import mylar
@@ -95,6 +96,57 @@ def _local_metadata_line(metadata, cvers, rorder, arating):
         fields.append(cvers)
     fields.extend((rorder, arating))
     return ', '.join(fields)
+
+
+def _normalized_issue_number(value):
+    value = str(value or '').strip()
+    if re.match(r'^\d+$', value):
+        return str(int(value))
+    if re.match(r'^\d+\.\d+$', value):
+        whole, fractional = value.split('.', 1)
+        fractional = fractional.rstrip('0')
+        normalized = str(int(whole))
+        return '%s.%s' % (normalized, fractional) if fractional else normalized
+    return value.casefold()
+
+
+def validate_tagged_archive(path, expected_series=None, expected_issue=None):
+    """Prove a locally tagged CBZ is readable and contains matching metadata."""
+    try:
+        with zipfile.ZipFile(path, 'r') as archive:
+            corrupt_member = archive.testzip()
+            if corrupt_member is not None:
+                return False, 'CRC failure in %s' % corrupt_member
+            comicinfo_name = next(
+                (
+                    name
+                    for name in archive.namelist()
+                    if name.rsplit('/', 1)[-1].casefold() == 'comicinfo.xml'
+                ),
+                None,
+            )
+            if comicinfo_name is None:
+                return False, 'ComicInfo.xml is missing'
+            root = ET.fromstring(archive.read(comicinfo_name))
+    except (OSError, zipfile.BadZipFile, ET.ParseError) as error:
+        return False, str(error)
+
+    actual_series = (root.findtext('Series') or '').strip()
+    actual_issue = (root.findtext('Number') or '').strip()
+    if not actual_series or not actual_issue:
+        return False, 'ComicInfo.xml is missing Series or Number'
+    if (
+        expected_series is not None
+        and actual_series.casefold() != str(expected_series).strip().casefold()
+    ):
+        return False, 'ComicInfo series mismatch: %s' % actual_series
+    if (
+        expected_issue is not None
+        and _normalized_issue_number(actual_issue)
+        != _normalized_issue_number(expected_issue)
+    ):
+        return False, 'ComicInfo issue mismatch: %s' % actual_issue
+    return True, 'valid'
 
 
 def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filename=None, module=None, manualmeta=False, readingorder=None, agerating=None, local_metadata=None):
@@ -449,6 +501,21 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
             return "fail"
         if mylar.CONFIG.CBR2CBZ_ONLY and initial_ctrun == False:
             break
+
+    if local_metadata is not None:
+        valid, reason = validate_tagged_archive(
+            filepath,
+            expected_series=local_metadata.get('series'),
+            expected_issue=local_metadata.get('issue'),
+        )
+        if not valid:
+            logger.warn(
+                '%s Local metadata output failed validation: %s' % (
+                    module, reason
+                )
+            )
+            tidyup(og_filepath, new_filepath, new_folder, manualmeta)
+            return 'fail'
 
     return filepath
 

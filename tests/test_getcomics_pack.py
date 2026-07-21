@@ -1515,6 +1515,53 @@ def test_legacy_split_pack_selection_overrides_primary_subrange():
 
 
 @pytest.mark.unit
+def test_legacy_regular_issues_parses_all_range_lists_before_next_section():
+    soup = BeautifulSoup(
+        '''
+        <h3>Regular Issues</h3>
+        <h4>#1 - 100</h4>
+        <ul>
+          <li>Fables #81 - 100 (2009-2011) (940 MB):
+            <a href="https://getcomics.org/dls/first">Mega</a>
+            <a href="https://getcomics.org/dls/first-media">Mediafire</a>
+          </li>
+        </ul>
+        <h4>#101 - 149</h4>
+        <ul>
+          <li>Fables #101 - 120 (2011-2012) (774 MB):
+            <a href="https://getcomics.org/dls/second">Mega</a>
+            <a href="https://getcomics.org/dls/second-media">Mediafire</a>
+          </li>
+          <li>Fables #121 - 140 (2012-2014) (698 MB):
+            <a href="https://getcomics.org/dls/third">Mega</a>
+          </li>
+        </ul>
+        <h3>TPBs</h3>
+        <ul>
+          <li>Fables Vol. 1 #1 - 5 (2012):
+            <a href="https://getcomics.org/dls/tpb">Link 1</a>
+          </li>
+        </ul>
+        ''',
+        'html.parser',
+    )
+
+    links = getcomics._parse_legacy_issue_pack_links(soup)
+    selected = getcomics._select_split_legacy_pack_download(
+        soup, '101', 'Fables'
+    )
+
+    assert [link['issues'] for link in links] == [
+        '#81 - 100',
+        '#101 - 120',
+        '#121 - 140',
+    ]
+    assert selected['issues'] == '#101 - 120'
+    assert selected['links'].endswith('/second')
+    assert all('tpb' not in link['links'] for link in links)
+
+
+@pytest.mark.unit
 def test_legacy_split_pack_uses_supported_mirrors_when_main_is_absent():
     soup = BeautifulSoup(
         '''

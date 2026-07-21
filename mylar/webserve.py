@@ -8168,13 +8168,15 @@ class WebInterface(object):
 
     IssueInfo.exposed = True
 
-    def manual_metatag(self, issueid, comicid=None, group=False): #dirName, issueid, filename, comicid, comversion, seriesyear=None, group=False, agerating=None):
+    def manual_metatag(self, issueid, comicid=None, group=False, local=False): #dirName, issueid, filename, comicid, comversion, seriesyear=None, group=False, agerating=None):
         module = '[MANUAL META-TAGGING]'
         try:
             myDB = db.DBConnection()
-            issuedata = myDB.selectone('SELECT a.ComicVersion, a.ComicLocation, a.ComicYear, a.AgeRating, b.* FROM comics a LEFT JOIN issues b ON a.ComicID=b.ComicID WHERE b.IssueID=?', [issueid]).fetchone()
+            issue_table = 'issues'
+            issuedata = myDB.selectone('SELECT a.ComicVersion, a.ComicLocation, a.ComicYear, a.AgeRating, a.Publisher, b.* FROM comics a LEFT JOIN issues b ON a.ComicID=b.ComicID WHERE b.IssueID=?', [issueid]).fetchone()
             if not issuedata:
-                issuedata = myDB.selectone('SELECT a.ComicVersion, a.ComicLocation, a.ComicYear, a.AgeRating, b.* FROM comics a LEFT JOIN annuals b ON a.ComicID=b.ComicID WHERE b.IssueID=? AND NOT b.Deleted', [issueid]).fetchone()
+                issue_table = 'annuals'
+                issuedata = myDB.selectone('SELECT a.ComicVersion, a.ComicLocation, a.ComicYear, a.AgeRating, a.Publisher, b.* FROM comics a LEFT JOIN annuals b ON a.ComicID=b.ComicID WHERE b.IssueID=? AND NOT b.Deleted', [issueid]).fetchone()
                 if not issuedata:
                     mylar.GLOBAL_MESSAGES = {'status': 'failure', 'comicname': None, 'seriesyear': None, 'comicid': comicid, 'tables': 'both', 'message': 'Unable to locate corresponding issueid: %s' % issueid}
                     return
@@ -8234,7 +8236,28 @@ class WebInterface(object):
                         readingorder.append((rd['StoryArc'], rd['ReadingOrder']))
                     logger.fdebug('readingorder: %s' % (readingorder))
 
-            metaresponse = cmtagmylar.run(dirName, issueid=issueid, filename=filename, comversion=vol_label, manualmeta=True, readingorder=readingorder, agerating=agerating)
+            local_enabled = local is True or str(local).lower() in (
+                '1', 'true', 'yes', 'on'
+            )
+            local_metadata = None
+            if local_enabled:
+                issue_date = str(issuedata['IssueDate'] or '')
+                local_metadata = {
+                    'series': comicname,
+                    'issue': issuedata['Issue_Number'],
+                    'year': issue_date[:4] or seriesyear,
+                    'month': issue_date[5:7],
+                    'day': issue_date[8:10],
+                    'publisher': issuedata['Publisher'],
+                    'title': issuedata['IssueName'],
+                    'volume': vol_label,
+                    'notes': (
+                        'Tagged by Mylar from local series metadata. '
+                        '[Issue ID %s]' % issueid
+                    ),
+                }
+
+            metaresponse = cmtagmylar.run(dirName, issueid=issueid, filename=filename, comversion=vol_label, manualmeta=True, readingorder=readingorder, agerating=agerating, local_metadata=local_metadata)
         except ImportError:
             logger.warn(module + ' comictaggerlib not found on system. Ensure the ENTIRE lib directory is located within mylar/lib/comictaggerlib/ directory.')
             metaresponse = "fail"
@@ -8243,7 +8266,7 @@ class WebInterface(object):
             logger.fdebug(module + ' Unable to write metadata successfully - check mylar.log file.')
             mylar.GLOBAL_MESSAGES = {'status': 'failure', 'comicname': comicname, 'seriesyear': seriesyear, 'comicid': comicid, 'tables': 'both', 'message': 'Unable to write metadata - there were errors. Check the log files'}
             return
-        elif metaresponse == "unrar error":
+        elif metaresponse in ("unrar error", "corrupt"):
             logger.error(module + ' This is a corrupt archive - whether CRC errors or it is incomplete. Marking as BAD, and retrying a different copy.')
             mylar.GLOBAL_MESSAGES = {'status': 'failure', 'comicname': comicname, 'seriesyear': seriesyear, 'comicid': comicid, 'tables': 'both', 'message': '%s is a corrupt archive.' % dst_filename}
             return
@@ -8253,10 +8276,17 @@ class WebInterface(object):
             dst = os.path.join(dirName, dst_filename)
             fail = False
             try:
-                shutil.copy(metaresponse, dst)
-                logger.info('%s Sucessfully wrote metadata to .cbz (%s) - Continuing..' % (module, dst_filename))
+                valid, reason = cmtagmylar.validate_tagged_archive(
+                    metaresponse,
+                    expected_series=comicname,
+                    expected_issue=issuedata['Issue_Number'],
+                )
+                if not valid:
+                    raise ValueError(reason)
+                helpers._verified_copy(metaresponse, dst)
+                logger.info('%s Successfully wrote validated metadata to .cbz (%s) - Continuing..' % (module, dst_filename))
             except Exception as e:
-                if str(e.errno) == '2':
+                if str(getattr(e, 'errno', None)) == '2':
                     try:
                         if all([mylar.CONFIG.MULTIPLE_DEST_DIRS is not None, mylar.CONFIG.MULTIPLE_DEST_DIRS != 'None']):
                             if os.path.exists(os.path.join(mylar.CONFIG.MULTIPLE_DEST_DIRS, os.path.basename(dirName))):
@@ -8265,10 +8295,11 @@ class WebInterface(object):
                                 ff = mylar.filers.FileHandlers(ComicID=comicid)
                                 secondary_folder = ff.secondary_folders(dirName)
 
-                            shutil.copy(metaresponse, secondary_folder)
-                            logger.info('%s Sucessfully wrote metadata to .cbz (%s) - Continuing..' % (module, dst_filename))
+                            dst = os.path.join(secondary_folder, dst_filename)
+                            helpers._verified_copy(metaresponse, dst)
+                            logger.info('%s Successfully wrote validated metadata to .cbz (%s) - Continuing..' % (module, dst_filename))
                     except Exception as e:
-                        logger.warn('%s [%s] Unable to complete metatagging : %s [%s]' % (module, secondary_folder, e, e.errno))
+                        logger.warn('%s [%s] Unable to complete metatagging : %s [%s]' % (module, secondary_folder, e, getattr(e, 'errno', None)))
                         fail = True
                 else:
                     logger.warn('%s [%s] Unable to complete metatagging : %s [%s]' % (module, dst, e, e.errno))
@@ -8297,6 +8328,15 @@ class WebInterface(object):
                             os.remove(filename)
                         except OSError:
                             pass
+
+                myDB.upsert(
+                    issue_table,
+                    {
+                        'Location': dst_filename,
+                        'ComicSize': str(os.path.getsize(dst)),
+                    },
+                    {'IssueID': issueid},
+                )
 
         if all([group is False, fail is False]):
             updater.forceRescan(comicid)
@@ -8330,12 +8370,6 @@ class WebInterface(object):
             logger.warn('No issues physically exist for me to (re)-tag.')
             return
         
-        if mylar.CONFIG.CV_BATCH_LIMIT_PROTECTION and len(groupinfo) > mylar.CONFIG.CV_BATCH_LIMIT_THRESHOLD:
-            warningMessage = f"CV Batch Limit Protection ({mylar.CONFIG.CV_BATCH_LIMIT_THRESHOLD}) has been triggered trying to tag {len(groupinfo)} issues.  This will likely breach ComicVine API Limits."
-            logger.warn(f"[SERIES-METATAGGER][{comicinfo['ComicName']} ({comicinfo['ComicYear']})] {warningMessage}")
-            mylar.GLOBAL_MESSAGES = {'status': 'failure', 'comicname': cinfo['ComicName'], 'seriesyear': cinfo['ComicYear'], 'comicid': ComicID, 'tables': 'both', 'message': warningMessage}
-            return
-        
         issueinfo = []
         for ginfo in groupinfo:
             issueinfo.append({'IssueID': ginfo['IssueID'],
@@ -8352,7 +8386,7 @@ class WebInterface(object):
     def thread_that_bulk_meta(self, comicinfo, issueinfo):
         for ginfo in issueinfo:
             #if multiple_dest_dirs is in effect, metadir will be pointing to the wrong location and cause a 'Unable to create temporary cache location' error message
-            self.manual_metatag(ginfo['IssueID'], group=True)
+            self.manual_metatag(ginfo['IssueID'], group=True, local=True)
         updater.forceRescan(comicinfo['ComicID'])
         logger.info('[SERIES-METATAGGER][%s (%s)] Finished (re)tagging of metadata for selected issues.' % (comicinfo['ComicName'], comicinfo['ComicYear']))
         issueline = '%s issues' % len(issueinfo)
@@ -8380,12 +8414,6 @@ class WebInterface(object):
             logger.warn('No issues physically exist within the series directory for me to (re)-tag.')
             return
 
-        if mylar.CONFIG.CV_BATCH_LIMIT_PROTECTION and len(groupinfo) > mylar.CONFIG.CV_BATCH_LIMIT_THRESHOLD:
-            warningMessage = f"CV Batch Limit Protection ({mylar.CONFIG.CV_BATCH_LIMIT_THRESHOLD}) has been triggered trying to tag {len(groupinfo)} issues.  This will likely breach ComicVine API Limits."
-            logger.warn(f"[SERIES-METATAGGER][{comicinfo['ComicName']} ({comicinfo['ComicYear']})] {warningMessage}")
-            mylar.GLOBAL_MESSAGES = {'status': 'failure', 'comicname': cinfo['ComicName'], 'seriesyear': cinfo['ComicYear'], 'comicid': ComicID, 'tables': 'both', 'message': warningMessage}
-            return
-
         issueinfo = []
         for ginfo in groupinfo:
             issueinfo.append({'IssueID': ginfo['IssueID'],
@@ -8402,7 +8430,7 @@ class WebInterface(object):
     def thread_that_meta(self, comicinfo, issueinfo):
         for ginfo in issueinfo:
             #if multiple_dest_dirs is in effect, metadir will be pointing to the wrong location and cause a 'Unable to create temporary cache location' error message
-            self.manual_metatag(ginfo['IssueID'], group=True)
+            self.manual_metatag(ginfo['IssueID'], group=True, local=True)
         updater.forceRescan(comicinfo['ComicID'])
         logger.info('[SERIES-METATAGGER][%s (%s)] Finished complete series (re)tagging of metadata.' % (comicinfo['ComicName'], comicinfo['ComicYear']))
         issueline = '%s issues' % len(issueinfo)
