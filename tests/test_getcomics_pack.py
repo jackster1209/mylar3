@@ -92,7 +92,7 @@ def test_weekly_pack_archive_requires_exact_listed_issue_and_publisher_pack():
             <a title="MEGA" href="https://example.test/marvel">MEGA</a>
           </li>
         </ul>
-        <h3>DC COMICS</h3>
+        <h3>DC COMICS:</h3>
         <ul>
           <li>Titans - Beast World - Waller Rising #1 : Download</li>
           <li>Batman #140 : Download</li>

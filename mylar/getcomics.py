@@ -1510,12 +1510,17 @@ def _select_weekly_pack_archive(soup, series_name, issue, source_date=None):
         )
         if category_heading is None:
             continue
+        # Older weekly pages commonly punctuate publisher headings as
+        # ``DC COMICS:`` while the matching archive is named ``DC Week``.
+        # Normalize the optional suffix and punctuation before constructing
+        # the archive prefix; otherwise a proven exact issue is silently
+        # discarded and the already-broken individual release is retried.
         category = re.sub(
-            r'\s+COMICS\s*$',
+            r'\s+COMICS\s*[:\-–—]*\s*$',
             '',
             category_heading.get_text(' ', strip=True),
             flags=re.IGNORECASE,
-        ).strip()
+        ).strip(' :-–—')
         if category:
             exact_matches.append((category, label))
     if len(exact_matches) != 1:
