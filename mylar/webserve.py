@@ -86,6 +86,14 @@ _METADATA_REPAIR_LOCK = threading.Lock()
 _METADATA_REPAIRS = set()
 
 
+def _weekly_sort_key(entry):
+    """Sort incomplete pull-list rows without comparing None to strings."""
+    publisher = str(entry.get('PUBLISHER') or '').casefold()
+    comic = str(entry.get('COMIC') or '').casefold()
+    # Keep incomplete provider rows visible, but put them after named publishers.
+    return (not bool(publisher), publisher, comic)
+
+
 def _begin_metadata_repair(comicid):
     """Reserve one series repair so duplicate requests cannot race files."""
     key = str(comicid)
@@ -3136,7 +3144,7 @@ class WebInterface(object):
                     elif tmp_status == 'Snatched':
                         chklist.append(str(weekly['IssueID']))
 
-            weeklyresults = sorted(weeklyresults, key=itemgetter('PUBLISHER', 'COMIC'), reverse=False)
+            weeklyresults = sorted(weeklyresults, key=_weekly_sort_key, reverse=False)
         else:
             self.manualpull()
 
@@ -9156,7 +9164,7 @@ class WebInterface(object):
                                            "HAVEIT":  haveit,
                                            "ISSUEDATE": issdate
                                          })
-            weeklylist = sorted(weeklyresults, key=itemgetter('PUBLISHER', 'COMIC'), reverse=False)
+            weeklylist = sorted(weeklyresults, key=_weekly_sort_key, reverse=False)
             for ab in weeklylist:
                 if ab['HAVEIT'] == ab['COMICID']:
                     lb = myDB.selectone('SELECT ComicVersion, Type, ComicYear from comics WHERE ComicID=?', [ab['COMICID']]).fetchone()
