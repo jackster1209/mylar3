@@ -322,6 +322,42 @@ def test_transient_download_is_requeued_without_link_rotation(monkeypatch):
     assert fake_db.upserts[-1][1]['status'] == 'Queued'
 
 
+def test_host_limited_download_does_not_pause_other_workers(monkeypatch):
+    item = {
+        'id': 'mega-limited-comic', 'site': 'DDL(GetComics)',
+        'link': 'download-link', 'mainlink': 'release-page',
+        'series': 'Series #1', 'year': '2024', 'size': '10 MB',
+        'comicid': 'comic', 'issueid': 'issue', 'oneoff': False,
+        'link_type': 'GC-Mega', 'filename': None,
+        'comicinfo': [{'pack': False, 'IssueNumber': '1'}],
+        'packinfo': None, 'remote_filesize': 0, 'resume': None,
+    }
+
+    class Result:
+        def fetchone(self): return {'status': 'Queued'}
+    class FakeDB:
+        def selectone(self, sql, args=None): return Result()
+        def upsert(self, table, values, control): pass
+
+    work_queue = queue.Queue(); work_queue.put(item); work_queue.put('exit')
+    scheduled = []
+    monkeypatch.setattr(ddl.db, 'DBConnection', FakeDB)
+    monkeypatch.setattr(ddl.mylar, 'DDL_LOCK', False)
+    monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
+    monkeypatch.setattr(ddl.logger, 'warn', lambda *args, **kwargs: None)
+    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda: None)
+    monkeypatch.setattr(ddl, '_extend_rate_limit_backoff', lambda seconds: (_ for _ in ()).throw(AssertionError('global cooldown')))
+    monkeypatch.setattr(ddl, '_schedule_item_retry', lambda q, queued, seconds: scheduled.append((queued, seconds)))
+    monkeypatch.setattr(ddl.mega, 'MegaNZ', lambda: SimpleNamespace(ddl_download=lambda *args: {
+        'success': False, 'filename': None, 'path': None,
+        'transient': True, 'retry_after': 300, 'shared_cooldown': False,
+    }))
+
+    ddl._ddl_worker(work_queue, {})
+
+    assert scheduled == [(item, 300)]
+
+
 def test_getcomics_http_429_is_reported_as_transient(monkeypatch, tmp_path):
     class Response:
         status_code = 429

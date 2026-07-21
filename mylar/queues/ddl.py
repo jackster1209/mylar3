@@ -51,6 +51,17 @@ def _rate_limit_backoff_remaining():
         return max(0.0, _RATE_LIMIT_UNTIL - time.monotonic())
 
 
+def _schedule_item_retry(queue, item, seconds):
+    """Retry one host-limited item later without pausing healthy workers."""
+    try:
+        seconds = max(1, int(seconds))
+    except (TypeError, ValueError):
+        seconds = 120
+    timer = threading.Timer(seconds, queue.put, args=(item,))
+    timer.daemon = True
+    timer.start()
+
+
 def _download_record_lock(record_id):
     """Return the process-local lock that serializes one ddl_info row."""
     with _DOWNLOAD_LOCKS_GUARD:
@@ -839,7 +850,6 @@ def _ddl_worker(queue, link_type_failure):
 
             if ddzstat.get('transient'):
                 retry_after = ddzstat.get('retry_after', 120)
-                _extend_rate_limit_backoff(retry_after)
                 myDB.upsert(
                     'ddl_info',
                     {
@@ -850,13 +860,23 @@ def _ddl_worker(queue, link_type_failure):
                     },
                     {'id': item['id']},
                 )
-                queue.put(item)
-                logger.warn(
-                    '[DDL-RATE-LIMIT] Requeued %s unchanged; all DDL workers '
-                    'will honor a shared %s-second cooldown.',
-                    item['series'],
-                    retry_after,
-                )
+                if ddzstat.get('shared_cooldown', True):
+                    _extend_rate_limit_backoff(retry_after)
+                    queue.put(item)
+                    logger.warn(
+                        '[DDL-RATE-LIMIT] Requeued %s unchanged; all DDL workers '
+                        'will honor a shared %s-second cooldown.',
+                        item['series'],
+                        retry_after,
+                    )
+                else:
+                    _schedule_item_retry(queue, item, retry_after)
+                    logger.warn(
+                        '[DDL-HOST-LIMIT] Scheduled %s to retry in %s seconds; '
+                        'other DDL hosts remain available.',
+                        item['series'],
+                        retry_after,
+                    )
                 record_lock.release()
                 continue
 

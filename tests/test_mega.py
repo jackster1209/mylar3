@@ -257,4 +257,5 @@ def test_mega_shared_ip_limit_is_retryable(monkeypatch, tmp_path):
         'path': None,
         'transient': True,
         'retry_after': 300,
+        'shared_cooldown': False,
     }

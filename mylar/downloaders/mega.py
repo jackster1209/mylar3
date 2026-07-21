@@ -389,6 +389,7 @@ class MegaNZ(object):
                     'path': None,
                     'transient': True,
                     'retry_after': 300,
+                    'shared_cooldown': False,
                 }
             return {"success": False, "filename": filename, "path": None, "link_type_failure": site}
         else:
