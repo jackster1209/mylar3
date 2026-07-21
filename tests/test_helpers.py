@@ -179,7 +179,7 @@ def test_human_size(bytes, result):
     assert helpers.human_size(bytes) == result
 
 
-@pytest.mark.parametrize("bytes,result", [(0, '0B'), (1, '1B'), (2, '2B'), (1024, '1K'), (1024*1.5, '1.5K'), (1024*1024, '1.0M'), (round(1.5*1024*1024), '1.5M'), (round(5.356*1024*1024*1024), '5.356G')])
+@pytest.mark.parametrize("bytes,result", [(0, '0B'), (0, '0 bytes'), (1, '1B'), (2, '2B'), (1024, '1K'), (1024, '1 KB'), (1024*1.5, '1.5K'), (1024*1024, '1.0M'), (round(1.5*1024*1024), '1.5M'), (round(5.356*1024*1024*1024), '5.356G'), (round(1.02*1024*1024*1024), '1.02 GB')])
 @pytest.mark.unit
 def test_human2bytes(bytes, result):
     assert helpers.human2bytes(result) == bytes

@@ -202,19 +202,21 @@ def human2bytes(s):
     1073741824
     """
     symbols = ('B', 'K', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y')
-    letter = s[-1:].strip().upper()
-    num = re.sub(',', '', s[:-1])
-    #assert num.isdigit() and letter in symbols
-    #use below assert statement to handle sizes with decimal places
-    if num != '0':
-        assert float(num) and letter in symbols
-        num = float(num)
-        prefix = {symbols[0]: 1}
-        for i, s in enumerate(symbols[1:]):
-            prefix[s] = 1 << (i +1) *10
-        return int(num * prefix[letter])
-    else:
+    value = re.sub(',', '', str(s)).strip().upper()
+    match = re.fullmatch(
+        r'([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*'
+        r'([KMGTPEZY]?)(?:I?B|BYTES?)?',
+        value,
+    )
+    assert match is not None
+    num = float(match.group(1))
+    if num == 0:
         return 0
+    letter = match.group(2) or 'B'
+    prefix = {symbols[0]: 1}
+    for i, symbol in enumerate(symbols[1:]):
+        prefix[symbol] = 1 << (i + 1) * 10
+    return int(num * prefix[letter])
 
 def replace_all(text, dic):
     for i, j in dic.items():

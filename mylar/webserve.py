@@ -82,6 +82,25 @@ from mylar.auth import (
     require,
 )
 
+_METADATA_REPAIR_LOCK = threading.Lock()
+_METADATA_REPAIRS = set()
+
+
+def _begin_metadata_repair(comicid):
+    """Reserve one series repair so duplicate requests cannot race files."""
+    key = str(comicid)
+    with _METADATA_REPAIR_LOCK:
+        if key in _METADATA_REPAIRS:
+            return False
+        _METADATA_REPAIRS.add(key)
+        return True
+
+
+def _end_metadata_repair(comicid):
+    with _METADATA_REPAIR_LOCK:
+        _METADATA_REPAIRS.discard(str(comicid))
+
+
 def serve_template(templatename, **kwargs):
     interface_dir = os.path.join(str(mylar.PROG_DIR), 'data/interfaces/')
     if any([mylar.CONFIG.INTERFACE == 'default', mylar.CONFIG.INTERFACE is None]):
@@ -8444,28 +8463,43 @@ class WebInterface(object):
                 'message': 'Unknown ComicID %s' % ComicID,
             })
 
+        if not _begin_metadata_repair(ComicID):
+            return json.dumps({
+                'status': 'running',
+                'queued': 0,
+                'message': (
+                    'A metadata repair is already running for ComicID %s.'
+                    % ComicID
+                ),
+            })
+
         from . import cmtagmylar
-        candidates = []
-        for table in ('issues', 'annuals'):
-            query = (
-                'SELECT IssueID, Issue_Number, Location FROM %s '
-                "WHERE ComicID=? AND Status='Downloaded' "
-                'AND Location IS NOT NULL' % table
-            )
-            if table == 'annuals':
-                query += ' AND NOT Deleted'
-            for issue in myDB.select(query, [ComicID]):
-                path = os.path.join(
-                    comic['ComicLocation'], issue['Location']
+        try:
+            candidates = []
+            for table in ('issues', 'annuals'):
+                query = (
+                    'SELECT IssueID, Issue_Number, Location FROM %s '
+                    "WHERE ComicID=? AND Status='Downloaded' "
+                    'AND Location IS NOT NULL' % table
                 )
-                if cmtagmylar.needs_local_metadata_repair(
-                    path,
-                    expected_series=comic['ComicName'],
-                    expected_issue=issue['Issue_Number'],
-                ):
-                    candidates.append(str(issue['IssueID']))
+                if table == 'annuals':
+                    query += ' AND NOT Deleted'
+                for issue in myDB.select(query, [ComicID]):
+                    path = os.path.join(
+                        comic['ComicLocation'], issue['Location']
+                    )
+                    if cmtagmylar.needs_local_metadata_repair(
+                        path,
+                        expected_series=comic['ComicName'],
+                        expected_issue=issue['Issue_Number'],
+                    ):
+                        candidates.append(str(issue['IssueID']))
+        except Exception:
+            _end_metadata_repair(ComicID)
+            raise
 
         if not candidates:
+            _end_metadata_repair(ComicID)
             return json.dumps({
                 'status': 'success',
                 'queued': 0,
@@ -8473,10 +8507,14 @@ class WebInterface(object):
             })
 
         if threaded is False:
-            threading.Thread(
-                target=self._repair_metadata_batch,
-                args=(ComicID, comic, candidates),
-            ).start()
+            try:
+                threading.Thread(
+                    target=self._repair_metadata_batch,
+                    args=(ComicID, comic, candidates),
+                ).start()
+            except Exception:
+                _end_metadata_repair(ComicID)
+                raise
             return json.dumps({
                 'status': 'success',
                 'queued': len(candidates),
@@ -8488,40 +8526,43 @@ class WebInterface(object):
     repair_metadata.exposed = True
 
     def _repair_metadata_batch(self, ComicID, comic, issueids):
-        repaired = 0
-        failed = []
-        for issueid in issueids:
-            if self.manual_metatag(issueid, group=True, local=True):
-                repaired += 1
-            else:
-                failed.append(issueid)
-        updater.forceRescan(ComicID)
-        status = 'success' if not failed else 'failure'
-        message = 'Repaired %s of %s downloaded issue(s).' % (
-            repaired, len(issueids)
-        )
-        if failed:
-            message += ' Failed IssueIDs: %s' % ', '.join(failed)
-        logger.info(
-            '[SERIES-METADATA-REPAIR][%s (%s)] %s',
-            comic['ComicName'],
-            comic['ComicYear'],
-            message,
-        )
-        mylar.GLOBAL_MESSAGES = {
-            'status': status,
-            'comicname': comic['ComicName'],
-            'seriesyear': comic['ComicYear'],
-            'comicid': ComicID,
-            'tables': 'both',
-            'message': message,
-        }
-        return json.dumps({
-            'status': status,
-            'repaired': repaired,
-            'failed': failed,
-            'message': message,
-        })
+        try:
+            repaired = 0
+            failed = []
+            for issueid in issueids:
+                if self.manual_metatag(issueid, group=True, local=True):
+                    repaired += 1
+                else:
+                    failed.append(issueid)
+            updater.forceRescan(ComicID)
+            status = 'success' if not failed else 'failure'
+            message = 'Repaired %s of %s downloaded issue(s).' % (
+                repaired, len(issueids)
+            )
+            if failed:
+                message += ' Failed IssueIDs: %s' % ', '.join(failed)
+            logger.info(
+                '[SERIES-METADATA-REPAIR][%s (%s)] %s',
+                comic['ComicName'],
+                comic['ComicYear'],
+                message,
+            )
+            mylar.GLOBAL_MESSAGES = {
+                'status': status,
+                'comicname': comic['ComicName'],
+                'seriesyear': comic['ComicYear'],
+                'comicid': ComicID,
+                'tables': 'both',
+                'message': message,
+            }
+            return json.dumps({
+                'status': status,
+                'repaired': repaired,
+                'failed': failed,
+                'message': message,
+            })
+        finally:
+            _end_metadata_repair(ComicID)
 
     def thread_that_meta(self, comicinfo, issueinfo):
         for ginfo in issueinfo:
