@@ -473,6 +473,24 @@ def test_single_file_pack_rejects_a_different_issue():
     )
 
 
+def test_single_file_pack_accepts_provider_release_date_suffix():
+    item = {
+        'comicinfo': [
+            {'pack': True, 'IssueNumber': '3', 'ComicName': 'Criminal'}
+        ]
+    }
+
+    assert ddl._single_file_pack_matches_trigger(
+        item,
+        'Criminal 03 (2007) (Team-DCP) 12 20 2006[__110680__].cbr',
+    )
+    item['comicinfo'][0]['IssueNumber'] = '20'
+    assert not ddl._single_file_pack_matches_trigger(
+        item,
+        'Criminal 03 (2007) (Team-DCP) 12 20 2006[__110680__].cbr',
+    )
+
+
 def test_failed_download_artifact_is_removed(monkeypatch, tmp_path):
     artifact = tmp_path / 'Series 001.cbz'
     artifact.write_text('{"success": false, "value": "rate_limited"}')

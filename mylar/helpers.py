@@ -2303,6 +2303,19 @@ def issue_find_ids(ComicName, ComicID, pack, IssueNumber, pack_id):
     return issues
 
 
+def strip_ddl_trailing_release_date(filename):
+    """Remove a provider's trailing ``MM DD YYYY`` filename suffix."""
+    if not filename:
+        return filename
+    return re.sub(
+        r'\s+(?:0?[1-9]|1[0-2])\s+'
+        r'(?:0?[1-9]|[12]\d|3[01])\s+'
+        r'(?:19|20)\d{2}(?=(?:\.[^.]+)?$)',
+        '',
+        str(filename),
+    )
+
+
 def ddl_single_file_issue_number(filename):
     """Return an explicit single issue number from a downloaded DDL filename.
 
@@ -2314,6 +2327,7 @@ def ddl_single_file_issue_number(filename):
         return None
     name = os.path.splitext(os.path.basename(str(filename)))[0]
     name = re.sub(r'\[__[^]]+__\]', '', name)
+    name = strip_ddl_trailing_release_date(name)
     for range_match in re.finditer(
         r'(?<!\d)(\d{1,4}(?:\.\d+)?)\s*[-\u2013\u2014]\s*'
         r'(\d{1,4}(?:\.\d+)?)(?!\d)',

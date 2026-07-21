@@ -1955,12 +1955,8 @@ def _select_remote_zip_issue_member(
             parse_basename = re.sub(
                 r'(?i)_C2_BE', '¾', parse_basename
             )
-            parse_basename = re.sub(
-                r'\s+(?:0?[1-9]|1[0-2])\s+'
-                r'(?:0?[1-9]|[12]\d|3[01])\s+'
-                r'(?:19|20)\d{2}(?=\.[^.]+$)',
-                '',
-                parse_basename,
+            parse_basename = helpers.strip_ddl_trailing_release_date(
+                parse_basename
             )
             parsed = filechecker.FileChecker(
                 file=parse_basename, watchcomic=comicname
