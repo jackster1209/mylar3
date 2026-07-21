@@ -336,12 +336,15 @@ def test_host_limited_download_does_not_pause_other_workers(monkeypatch):
     class Result:
         def fetchone(self): return {'status': 'Queued'}
     class FakeDB:
+        def __init__(self): self.upserts = []
         def selectone(self, sql, args=None): return Result()
-        def upsert(self, table, values, control): pass
+        def upsert(self, table, values, control):
+            self.upserts.append((table, values, control))
 
     work_queue = queue.Queue(); work_queue.put(item); work_queue.put('exit')
     scheduled = []
-    monkeypatch.setattr(ddl.db, 'DBConnection', FakeDB)
+    fake_db = FakeDB()
+    monkeypatch.setattr(ddl.db, 'DBConnection', lambda: fake_db)
     monkeypatch.setattr(ddl.mylar, 'DDL_LOCK', False)
     monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
     monkeypatch.setattr(ddl.logger, 'warn', lambda *args, **kwargs: None)
@@ -356,6 +359,11 @@ def test_host_limited_download_does_not_pause_other_workers(monkeypatch):
     ddl._ddl_worker(work_queue, {})
 
     assert scheduled == [(item, 300)]
+    assert item['host_retry_count'] == 1
+    assert any(
+        values == {'host_retry_count': 1}
+        for _, values, _ in fake_db.upserts
+    )
 
 
 def test_getcomics_http_429_is_reported_as_transient(monkeypatch, tmp_path):

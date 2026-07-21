@@ -177,6 +177,7 @@ def _persisted_queue_payload(myDB, item):
         'remote_zip_member': _row_value(item, 'remote_zip_member'),
         'remote_zip_crc': _row_value(item, 'remote_zip_crc'),
         'remote_zip_member_size': _row_value(item, 'remote_zip_member_size'),
+        'host_retry_count': _row_value(item, 'host_retry_count', 0),
         'site': item['site'],
         'remote_filesize': _row_value(item, 'remote_filesize', 0),
         'resume': resume,
@@ -848,6 +849,29 @@ def _ddl_worker(queue, link_type_failure):
                 meganz = mega.MegaNZ()
                 ddzstat = meganz.ddl_download(item['link'], item['filename'], item['id'], item['issueid'], item['link_type'])
 
+            if (
+                ddzstat.get('transient')
+                and item['site'] == 'DDL(GetComics)'
+                and not ddzstat.get('shared_cooldown', True)
+            ):
+                try:
+                    retry_count = int(item.get('host_retry_count') or 0) + 1
+                except (TypeError, ValueError):
+                    retry_count = 1
+                item['host_retry_count'] = retry_count
+                myDB.upsert(
+                    'ddl_info',
+                    {'host_retry_count': retry_count},
+                    {'id': item['id']},
+                )
+                if retry_count > 1:
+                    ddzstat.pop('transient', None)
+                    logger.warn(
+                        '[DDL-HOST-LIMIT] Exhausted bounded retry for %s; '
+                        'trying another mirror or release.',
+                        item['series'],
+                    )
+
             if ddzstat.get('transient'):
                 retry_after = ddzstat.get('retry_after', 120)
                 myDB.upsert(
@@ -1069,7 +1093,7 @@ def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
         },
         ctrlval,
     )
-    restored_issueids = helpers.reverse_the_pack_snatch(
+    helpers.reverse_the_pack_snatch(
         item['id'],
         item['comicid'],
         trigger_issueid=item['issueid'],
@@ -1084,7 +1108,7 @@ def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
 
     search_queue.queue_next_wanted(
         item['comicid'],
-        exclude_issueids=restored_issueids or [item['issueid']],
+        preferred_issueid=item['issueid'],
         reason='exhausted download mirrors',
     )
 

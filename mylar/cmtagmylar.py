@@ -149,6 +149,18 @@ def validate_tagged_archive(path, expected_series=None, expected_issue=None):
     return True, 'valid'
 
 
+def needs_local_metadata_repair(path, expected_series=None, expected_issue=None):
+    """Return whether an on-disk issue needs conversion or core metadata."""
+    if not path or not os.path.isfile(path) or not str(path).lower().endswith('.cbz'):
+        return True
+    valid, _ = validate_tagged_archive(
+        path,
+        expected_series=expected_series,
+        expected_issue=expected_issue,
+    )
+    return not valid
+
+
 def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filename=None, module=None, manualmeta=False, readingorder=None, agerating=None, local_metadata=None):
     if module is None:
         module = ''

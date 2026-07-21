@@ -114,3 +114,25 @@ def test_validate_tagged_archive_rejects_missing_comicinfo(tmp_path):
 
     assert valid is False
     assert reason == 'ComicInfo.xml is missing'
+
+
+def test_repair_detection_skips_only_matching_valid_cbz(tmp_path):
+    cbr = tmp_path / 'Fables 101.cbr'
+    cbr.write_bytes(b'rar')
+    cbz = tmp_path / 'Fables 101.cbz'
+    with zipfile.ZipFile(cbz, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+        archive.writestr(
+            'ComicInfo.xml',
+            '<ComicInfo><Series>Fables</Series><Number>101</Number></ComicInfo>',
+        )
+
+    assert cmtagmylar.needs_local_metadata_repair(
+        cbr, 'Fables', '101'
+    ) is True
+    assert cmtagmylar.needs_local_metadata_repair(
+        cbz, 'Fables', '101'
+    ) is False
+    assert cmtagmylar.needs_local_metadata_repair(
+        cbz, 'Fables', '102'
+    ) is True

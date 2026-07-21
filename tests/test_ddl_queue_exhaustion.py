@@ -66,7 +66,7 @@ def test_finalize_exhausted_getcomics_marks_failed_and_clears_runtime_state():
     cleanup.assert_called_once_with('123')
     advance.assert_called_once_with(
         'comic-1',
-        exclude_issueids={'issue-1', 'issue-2'},
+        preferred_issueid='issue-1',
         reason='exhausted download mirrors',
     )
     assert failures == {}

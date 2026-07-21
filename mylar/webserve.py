@@ -3839,6 +3839,7 @@ class WebInterface(object):
                                      'oneoff': item['oneoff'],
                                      'id': item['id'],
                                      'link_type': item['link_type'],
+                                     'host_retry_count': item.get('host_retry_count', 0),
                                      'filename': item['filename'],
                                      'comicinfo': None,
                                      'packinfo': {
@@ -8265,11 +8266,11 @@ class WebInterface(object):
         if metaresponse == "fail":
             logger.fdebug(module + ' Unable to write metadata successfully - check mylar.log file.')
             mylar.GLOBAL_MESSAGES = {'status': 'failure', 'comicname': comicname, 'seriesyear': seriesyear, 'comicid': comicid, 'tables': 'both', 'message': 'Unable to write metadata - there were errors. Check the log files'}
-            return
+            return False if group else None
         elif metaresponse in ("unrar error", "corrupt"):
             logger.error(module + ' This is a corrupt archive - whether CRC errors or it is incomplete. Marking as BAD, and retrying a different copy.')
             mylar.GLOBAL_MESSAGES = {'status': 'failure', 'comicname': comicname, 'seriesyear': seriesyear, 'comicid': comicid, 'tables': 'both', 'message': '%s is a corrupt archive.' % dst_filename}
-            return
+            return False if group else None
             #launch failed download handling here.
         else:
             dst_filename = os.path.split(metaresponse)[1]
@@ -8344,6 +8345,8 @@ class WebInterface(object):
                 mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicname': comicname, 'seriesyear': seriesyear, 'comicid': comicid, 'tables': 'both', 'message': 'Successfully meta-tagged %s' % dst_filename}
         elif all([group is False, fail is True]):
             mylar.GLOBAL_MESSAGES = {'status': 'failure', 'comicname': comicname, 'seriesyear': seriesyear, 'comicid': comicid, 'tables': 'both', 'message': 'Metatagging was not successful for %s' % dst_filename}
+        if group:
+            return fail is False
 
     manual_metatag.exposed = True
 
@@ -8426,6 +8429,99 @@ class WebInterface(object):
             self.thread_that_meta(comicinfo, issueinfo)
             return json.dumps({'status': 'success'})
     group_metatag.exposed = True
+
+    def repair_metadata(self, ComicID, threaded=False):
+        """Repair only files lacking a valid matching ComicInfo.xml."""
+        myDB = db.DBConnection()
+        comic = myDB.selectone(
+            'SELECT ComicName, ComicYear, ComicLocation FROM comics '
+            'WHERE ComicID=?',
+            [ComicID],
+        ).fetchone()
+        if comic is None:
+            return json.dumps({
+                'status': 'failure',
+                'message': 'Unknown ComicID %s' % ComicID,
+            })
+
+        from . import cmtagmylar
+        candidates = []
+        for table in ('issues', 'annuals'):
+            query = (
+                'SELECT IssueID, Issue_Number, Location FROM %s '
+                "WHERE ComicID=? AND Status='Downloaded' "
+                'AND Location IS NOT NULL' % table
+            )
+            if table == 'annuals':
+                query += ' AND NOT Deleted'
+            for issue in myDB.select(query, [ComicID]):
+                path = os.path.join(
+                    comic['ComicLocation'], issue['Location']
+                )
+                if cmtagmylar.needs_local_metadata_repair(
+                    path,
+                    expected_series=comic['ComicName'],
+                    expected_issue=issue['Issue_Number'],
+                ):
+                    candidates.append(str(issue['IssueID']))
+
+        if not candidates:
+            return json.dumps({
+                'status': 'success',
+                'queued': 0,
+                'message': 'All downloaded files already have valid metadata.',
+            })
+
+        if threaded is False:
+            threading.Thread(
+                target=self._repair_metadata_batch,
+                args=(ComicID, comic, candidates),
+            ).start()
+            return json.dumps({
+                'status': 'success',
+                'queued': len(candidates),
+                'message': 'Queued %s metadata repair(s).' % len(candidates),
+            })
+
+        return self._repair_metadata_batch(ComicID, comic, candidates)
+
+    repair_metadata.exposed = True
+
+    def _repair_metadata_batch(self, ComicID, comic, issueids):
+        repaired = 0
+        failed = []
+        for issueid in issueids:
+            if self.manual_metatag(issueid, group=True, local=True):
+                repaired += 1
+            else:
+                failed.append(issueid)
+        updater.forceRescan(ComicID)
+        status = 'success' if not failed else 'failure'
+        message = 'Repaired %s of %s downloaded issue(s).' % (
+            repaired, len(issueids)
+        )
+        if failed:
+            message += ' Failed IssueIDs: %s' % ', '.join(failed)
+        logger.info(
+            '[SERIES-METADATA-REPAIR][%s (%s)] %s',
+            comic['ComicName'],
+            comic['ComicYear'],
+            message,
+        )
+        mylar.GLOBAL_MESSAGES = {
+            'status': status,
+            'comicname': comic['ComicName'],
+            'seriesyear': comic['ComicYear'],
+            'comicid': ComicID,
+            'tables': 'both',
+            'message': message,
+        }
+        return json.dumps({
+            'status': status,
+            'repaired': repaired,
+            'failed': failed,
+            'message': message,
+        })
 
     def thread_that_meta(self, comicinfo, issueinfo):
         for ginfo in issueinfo:

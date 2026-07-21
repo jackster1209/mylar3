@@ -329,7 +329,7 @@ def test_getcomics_search_uses_alternate_after_direct_release_exhaustion(
         }
     )
 
-    assert results == [alternate, exhausted]
+    assert results == [alternate]
     assert searches
 
 

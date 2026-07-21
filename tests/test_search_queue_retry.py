@@ -193,3 +193,58 @@ def test_queue_next_wanted_skips_failed_issue_in_same_pass(monkeypatch):
         'comic', exclude_issueids=['failed'], reason='provider miss'
     ) == 'next'
     assert search_work.get_nowait()['issueid'] == 'next'
+
+
+def test_queue_next_wanted_prefers_trigger_after_release_exhaustion(
+    monkeypatch,
+):
+    database = mock.Mock()
+    comic = {
+        'ComicName': 'Example',
+        'ComicYear': '2020',
+        'Type': 'Comic',
+        'Corrected_Type': None,
+        'AllowPacks': 1,
+    }
+    database.selectone.side_effect = [
+        mock.Mock(fetchone=mock.Mock(return_value=comic)),
+        mock.Mock(fetchone=mock.Mock(return_value=None)),
+    ]
+    database.select.return_value = [
+        {
+            'IssueID': 'older',
+            'Issue_Number': '1',
+            'Int_IssueNumber': 1000,
+            'ReleaseDate': '2020-01-01',
+            'IssueDate': '2020-01-01',
+            'DigitalDate': '0000-00-00',
+        },
+        {
+            'IssueID': 'trigger',
+            'Issue_Number': '4',
+            'Int_IssueNumber': 4000,
+            'ReleaseDate': '2020-04-01',
+            'IssueDate': '2020-04-01',
+            'DigitalDate': '0000-00-00',
+        },
+    ]
+    search_work = queue.Queue()
+    monkeypatch.setattr(search_queue_module.db, 'DBConnection', lambda: database)
+    monkeypatch.setattr(mylar, 'CONFIG', SimpleNamespace(ALLOW_PACKS=False))
+    monkeypatch.setattr(mylar, 'LOG_LEVEL', 0, raising=False)
+    monkeypatch.setattr(mylar, 'SEARCH_QUEUE', search_work)
+    monkeypatch.setattr(mylar, 'PP_QUEUE', queue.Queue())
+    monkeypatch.setattr(
+        mylar.search,
+        '_issue_search_number',
+        lambda issue: issue['Issue_Number'],
+    )
+    search_queue_module._BACKFILL_FAILURES.clear()
+    search_queue_module._ACTIVE_SERIES.clear()
+
+    assert search_queue_module.queue_next_wanted(
+        'comic',
+        preferred_issueid='trigger',
+        reason='exhausted download mirrors',
+    ) == 'trigger'
+    assert search_work.get_nowait()['issueid'] == 'trigger'

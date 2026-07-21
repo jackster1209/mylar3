@@ -1773,8 +1773,8 @@ def _failed_release_keys(issueid, comicid, dbconn=None):
     myDB = dbconn or db.DBConnection()
     try:
         rows = myDB.select(
-            "SELECT ID, mainlink FROM ddl_info WHERE status='Failed' "
-            'AND (comicid=? OR issueid=?)',
+            "SELECT ID, mainlink, updated_date FROM ddl_info WHERE "
+            "status='Failed' AND (comicid=? OR issueid=?)",
             [comicid, issueid],
         )
     except Exception as err:
@@ -1784,7 +1784,20 @@ def _failed_release_keys(issueid, comicid, dbconn=None):
         )
         return set()
     failed = set()
+    cooldown_start = datetime.datetime.now() - datetime.timedelta(hours=6)
     for row in rows:
+        try:
+            updated_date = row['updated_date']
+        except (KeyError, TypeError, IndexError):
+            updated_date = None
+        if updated_date:
+            try:
+                if datetime.datetime.strptime(
+                    str(updated_date), '%Y-%m-%d %H:%M'
+                ) < cooldown_start:
+                    continue
+            except ValueError:
+                pass
         if row['mainlink']:
             failed.add(str(row['mainlink']).rstrip('/'))
         try:
@@ -2463,11 +2476,24 @@ class GC(object):
 
             return 'no results'
         else:
-            return _prioritize_release_candidates(
+            ordered = _prioritize_release_candidates(
                 verified_matches,
                 failed_releases,
                 prefer_pack=prefer_pack,
             )
+            fresh = [
+                candidate
+                for candidate in ordered
+                if not _release_candidate_is_failed(
+                    candidate, failed_releases
+                )
+            ]
+            if ordered and not fresh:
+                logger.info(
+                    '[DDL-CANDIDATES] All verified releases are inside the '
+                    'six-hour exhausted-release cooldown.'
+                )
+            return fresh
 
     def direct_issue_results(self, is_info):
         """Probe predictable issue URLs before relying on WordPress search."""
@@ -4235,6 +4261,10 @@ class GC(object):
                 'pack': x['pack'],
                 'contained_item': x.get('contained_item'),
                 'link_type': link_type,
+                # A lower-priority mirror selected after another host failed
+                # has already consumed this release's grace retry. Persist it
+                # so a restart cannot loop on the same limited host forever.
+                'host_retry_count': 1 if link_type_failure else 0,
                 'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
                 'status': 'Queued',
             }
@@ -4259,6 +4289,7 @@ class GC(object):
                 'oneoff': self.oneoff,
                 'id': mod_id,
                 'link_type': link_type,
+                'host_retry_count': vals['host_retry_count'],
                 'filename': tmp_filename,
                 'comicinfo': comicinfo,
                 'packinfo': packinfo,

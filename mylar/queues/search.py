@@ -40,7 +40,12 @@ def _valid_issue_date(issue):
     return None
 
 
-def queue_next_wanted(comicid, exclude_issueids=None, reason='completion'):
+def queue_next_wanted(
+    comicid,
+    exclude_issueids=None,
+    reason='completion',
+    preferred_issueid=None,
+):
     """Queue the next viable Wanted issue for a bounded DDL backfill.
 
     Pack-enabled scheduler scans intentionally seed only one issue per series.
@@ -119,7 +124,15 @@ def queue_next_wanted(comicid, exclude_issueids=None, reason='completion'):
             )
         return None
 
-    _, _, issue = min(candidates, key=lambda candidate: candidate[:2])
+    preferred = [
+        candidate
+        for candidate in candidates
+        if str(candidate[2]['IssueID']) == str(preferred_issueid)
+    ]
+    if preferred:
+        _, _, issue = preferred[0]
+    else:
+        _, _, issue = min(candidates, key=lambda candidate: candidate[:2])
     issueid = str(issue['IssueID'])
     with _BACKFILL_LOCK:
         if comicid in _ACTIVE_SERIES:
