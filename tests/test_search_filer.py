@@ -175,6 +175,51 @@ def test_per_series_getcomics_pack_is_accepted_when_enabled(monkeypatch):
 
 
 @pytest.mark.unit
+def test_fractional_getcomics_issue_reaches_exact_member_inspection(monkeypatch):
+    monkeypatch.setattr(
+        search_filer.helpers,
+        'issue_find_ids',
+        lambda *args: {
+            'valid': False,
+            'issue_range': list(range(1, 71)),
+            'issues': [],
+        },
+    )
+    entry = pack_entry(
+        'Fantastic Four',
+        'Fantastic Four Vol. 3 #1 - 70 + #500 - 611 (1998-2012)',
+        '1998-2012',
+        '#1 - 70',
+        '94754',
+    )
+    entry.update({
+        'series': 'Fantastic Four',
+        'volume': '3',
+        'link': 'https://getcomics.org/marvel/fantastic-four-vol-3/',
+    })
+    info = search_info(allow_packs=True)
+    info.update({
+        'ComicName': 'Fantastic Four',
+        'ComicVersion': 'v3',
+        'ComicYear': '1998',
+        'SeriesYear': '1998',
+        'IssueID': '187422',
+        'ComicID': '6211',
+        'IssueNumber': '½',
+        'findcomiciss': '½',
+        'intIss': 500,
+        'StoreDate': '1998-12-01',
+        'IssueDate': '1998-12-01',
+    })
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
+    assert result['pack_issuelist']['exact_member_required'] is True
+    assert result['pack_issuelist']['issues'][0]['issueid'] == '187422'
+
+
+@pytest.mark.unit
 def test_getcomics_dict_with_unusual_size_is_not_discarded(monkeypatch):
     monkeypatch.setattr(
         search_filer.helpers,

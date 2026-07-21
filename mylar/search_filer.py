@@ -1108,6 +1108,36 @@ class search_check(object):
                                 % (entry.get('year'), entry.get('filename'))
                             )
                             return None
+                    elif (
+                        entry.get('site') == 'DDL(GetComics)'
+                        and re.search(r'[¼½¾]', str(IssueNumber or ''))
+                    ):
+                        # Fractional issues are often present in a provider's
+                        # first split archive without being advertised by its
+                        # whole-number range.  Let GetComics inspect the remote
+                        # ZIP index, but scope the candidate to only this issue;
+                        # parse_downloadresults still fails closed unless one
+                        # exact series/year/member is proven.
+                        issueid_info = {
+                            'valid': True,
+                            'exact_member_required': True,
+                            'issue_range': issueid_info.get('issue_range', []),
+                            'issues': [{
+                                'issueid': IssueID,
+                                'int_iss': helpers.issue_number_parser(
+                                    IssueNumber
+                                ).asInt,
+                                'issuenumber': IssueNumber,
+                                'issue_date': IssueDate,
+                                'release_date': StoreDate,
+                            }],
+                        }
+                        logger.info(
+                            '[DDL-REMOTE-ZIP] Fractional issue %s is not in the '
+                            'advertised integer range; requiring one exact '
+                            'remote archive member.',
+                            IssueNumber,
+                        )
                     else:
                         logger.fdebug(
                             'Issue Number %s does NOT exist within this pack.'

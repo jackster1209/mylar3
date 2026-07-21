@@ -1309,6 +1309,38 @@ def test_remote_pack_member_requires_unique_exact_series_issue_and_year(
 
 
 @pytest.mark.unit
+def test_remote_pack_member_decodes_provider_fraction_escape(monkeypatch):
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(
+            IGNORE_SEARCH_WORDS=[],
+            CUSTOM_ISSUE_EXCEPTIONS=[],
+            ZERO_LEVEL_N='0',
+        ),
+    )
+    wanted = SimpleNamespace(
+        filename=(
+            'Fantastic Four 001-015 (1998-1999) (Digital)/'
+            'Fantastic Four _C2_BD (Wizard) (1998).cbr'
+        ),
+        file_size=10514075,
+        CRC=1462382364,
+        is_dir=lambda: False,
+    )
+
+    selected = getcomics._select_remote_zip_issue_member(
+        [wanted],
+        'Fantastic Four',
+        '½',
+        {'1998'},
+        128 * 1024 * 1024,
+    )
+
+    assert selected is wanted
+
+
+@pytest.mark.unit
 def test_pixeldrain_pack_member_returns_range_download_metadata(monkeypatch):
     selected = SimpleNamespace(
         filename='Daredevil 010 (2000).cbr',
@@ -1362,6 +1394,64 @@ def test_pixeldrain_pack_member_returns_range_download_metadata(monkeypatch):
         'filename': 'Daredevil 010 (2000).cbr',
         'size': '58.2 MB',
     }
+
+
+@pytest.mark.unit
+def test_main_server_pack_member_returns_range_download_metadata(monkeypatch):
+    selected = SimpleNamespace(
+        filename='Fantastic Four _C2_BD (Wizard) (1998).cbr',
+        file_size=10514075,
+        CRC=1462382364,
+    )
+
+    class Response:
+        status_code = 200
+        url = 'https://weekly.test/Fantastic-Four-001-015.zip'
+        headers = {
+            'Accept-Ranges': 'bytes',
+            'Content-Length': '874237799',
+            'Content-Type': 'application/zip',
+        }
+
+        @staticmethod
+        def close():
+            return None
+
+    class Archive:
+        def __init__(self, *args, **kwargs):
+            assert args[0] == Response.url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        @staticmethod
+        def infolist():
+            return [selected]
+
+    session = SimpleNamespace(get=lambda *args, **kwargs: Response())
+    monkeypatch.setattr(getcomics, 'RemoteZip', Archive)
+    monkeypatch.setattr(
+        getcomics,
+        '_select_remote_zip_issue_member',
+        lambda *args, **kwargs: selected,
+    )
+
+    result = getcomics._pixeldrain_pack_issue_member(
+        session,
+        {},
+        'https://getcomics.test/redirect',
+        'Fantastic Four',
+        '½',
+        {'1998'},
+    )
+
+    assert result['remote_zip_url'] == Response.url
+    assert result['remote_zip_member'] == selected.filename
+    assert result['remote_zip_crc'] == str(selected.CRC)
+    assert result['remote_zip_member_size'] == selected.file_size
 
 
 @pytest.mark.unit

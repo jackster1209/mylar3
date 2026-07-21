@@ -1946,8 +1946,17 @@ def _select_remote_zip_issue_member(
         ):
             continue
         try:
+            parse_basename = re.sub(
+                r'(?i)_C2_BC', '¼', basename
+            )
+            parse_basename = re.sub(
+                r'(?i)_C2_BD', '½', parse_basename
+            )
+            parse_basename = re.sub(
+                r'(?i)_C2_BE', '¾', parse_basename
+            )
             parsed = filechecker.FileChecker(
-                file=basename, watchcomic=comicname
+                file=parse_basename, watchcomic=comicname
             ).listFiles()
             parsed_issue = helpers.issue_number_parser(
                 parsed.get('issue_number')
@@ -1976,20 +1985,58 @@ def _pixeldrain_pack_issue_member(
     expected_years,
     max_member_size=512 * 1024 * 1024,
 ):
-    """Return exact-member metadata when a pack mirror supports ZIP ranges."""
+    """Return exact-member metadata when a pack mirror supports ZIP ranges.
+
+    PixelDrain exposes a stable API URL directly.  GetComics' main-server
+    links instead redirect to an ordinary range-addressable ZIP, so accept
+    that form only after the final response proves byte ranges, a bounded
+    content length, and ZIP content.  RemoteZip then reads only the archive
+    index and the DDL worker later fetches only the verified member.
+    """
     archive_url = _pixeldrain_api_url(link)
     if archive_url is None:
         response = session.get(
             link,
             verify=True,
             headers=headers,
-            allow_redirects=False,
+            allow_redirects=True,
+            stream=True,
             timeout=(30, 30),
         )
         try:
             archive_url = _pixeldrain_api_url(
                 response.headers.get('Location', '')
             )
+            if archive_url is None:
+                response_url = getattr(response, 'url', link)
+                archive_url = _pixeldrain_api_url(response_url)
+            if archive_url is None:
+                try:
+                    content_length = int(
+                        response.headers.get('Content-Length') or 0
+                    )
+                except (TypeError, ValueError):
+                    content_length = 0
+                content_type = str(
+                    response.headers.get('Content-Type') or ''
+                ).split(';', 1)[0].strip().lower()
+                disposition = str(
+                    response.headers.get('Content-Disposition') or ''
+                ).lower()
+                response_url = getattr(response, 'url', link)
+                is_zip = any((
+                    content_type in ('application/zip', 'application/x-zip-compressed'),
+                    '.zip' in disposition,
+                    str(response_url).lower().split('?', 1)[0].endswith('.zip'),
+                ))
+                if (
+                    getattr(response, 'status_code', 0) in (200, 206)
+                    and response.headers.get('Accept-Ranges', '').lower()
+                    == 'bytes'
+                    and 0 < content_length <= 100 * 1024 * 1024 * 1024
+                    and is_zip
+                ):
+                    archive_url = response_url
         finally:
             response.close()
     if archive_url is None:
@@ -4337,6 +4384,76 @@ class GC(object):
                 )
 
         if pack is True:
+            first = comicinfo[0]
+            try:
+                int(str(first.get('IssueNumber')))
+                fractional_issue = False
+            except (TypeError, ValueError):
+                fractional_issue = True
+
+            if fractional_issue:
+                expected_years = {
+                    str(value)[:4]
+                    for value in (
+                        first.get('IssueDate'),
+                        first.get('StoreDate'),
+                        first.get('digitaldate'),
+                        first.get('comyear'),
+                        first.get('ComicYear'),
+                    )
+                    if re.match(r'^(?:19|20)\d{2}', str(value or ''))
+                }
+                remote_matches = []
+                for candidate in links:
+                    if candidate.get('site', '').lower() not in (
+                        'pixeldrain', 'download now', 'main server'
+                    ):
+                        continue
+                    try:
+                        remote_member = _pixeldrain_pack_issue_member(
+                            self.session,
+                            self.headers,
+                            candidate['links'],
+                            first.get('ComicName'),
+                            first.get('IssueNumber'),
+                            expected_years,
+                        )
+                    except Exception as error:
+                        logger.warn(
+                            '[DDL-REMOTE-ZIP] Unable to inspect fractional-issue '
+                            'pack candidate: %s',
+                            error,
+                        )
+                        continue
+                    if remote_member is not None:
+                        remote_matches.append(remote_member)
+                if len(remote_matches) == 1:
+                    entry = dict(first.get('entry') or {})
+                    entry.update(remote_matches[0])
+                    entry.update({
+                        'series': first.get('ComicName'),
+                        'year': first.get('comyear') or first.get('ComicYear'),
+                    })
+                    logger.info(
+                        '[DDL-REMOTE-ZIP] Verified exact fractional issue %s '
+                        'inside one range-addressable pack; skipping the full '
+                        'archive.',
+                        first.get('IssueNumber'),
+                    )
+                    return self.queue_remote_zip_download(
+                        id, mainlink, comicinfo, None, entry
+                    )
+                if len(remote_matches) > 1:
+                    logger.warn(
+                        '[DDL-REMOTE-ZIP] Multiple pack archives contained '
+                        'fractional issue %s; refusing the ambiguous result.',
+                        first.get('IssueNumber'),
+                    )
+                    return {
+                        'success': False,
+                        'links_exhausted': link_type_failure,
+                    }
+
             if len(links) > 1:
                 selected_link = _select_pack_download(
                     links, comicinfo[0].get('IssueNumber')
@@ -4360,7 +4477,7 @@ class GC(object):
 
             selected = links[0]
             if selected.get('site', '').lower() in (
-                'pixeldrain', 'download now'
+                'pixeldrain', 'download now', 'main server'
             ):
                 first = comicinfo[0]
                 expected_years = {
