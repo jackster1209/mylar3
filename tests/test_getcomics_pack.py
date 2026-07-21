@@ -1341,6 +1341,34 @@ def test_remote_pack_member_decodes_provider_fraction_escape(monkeypatch):
 
 
 @pytest.mark.unit
+def test_remote_pack_member_accepts_explicit_adjacent_release_year(monkeypatch):
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(
+            IGNORE_SEARCH_WORDS=[],
+            CUSTOM_ISSUE_EXCEPTIONS=[],
+            ZERO_LEVEL_N='0',
+        ),
+    )
+    wanted = SimpleNamespace(
+        filename=(
+            'Criminal 01-10 (2006-2007)/'
+            'Criminal 03 (2007) (Team-DCP) 12 20 2006.cbr'
+        ),
+        file_size=15038233,
+        CRC=4228258510,
+        is_dir=lambda: False,
+    )
+
+    selected = getcomics._select_remote_zip_issue_member(
+        [wanted], 'Criminal', '3', {'2006'}, 128 * 1024 * 1024
+    )
+
+    assert selected is wanted
+
+
+@pytest.mark.unit
 def test_pixeldrain_pack_member_returns_range_download_metadata(monkeypatch):
     selected = SimpleNamespace(
         filename='Daredevil 010 (2000).cbr',

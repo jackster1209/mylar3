@@ -1955,6 +1955,13 @@ def _select_remote_zip_issue_member(
             parse_basename = re.sub(
                 r'(?i)_C2_BE', '¾', parse_basename
             )
+            parse_basename = re.sub(
+                r'\s+(?:0?[1-9]|1[0-2])\s+'
+                r'(?:0?[1-9]|[12]\d|3[01])\s+'
+                r'(?:19|20)\d{2}(?=\.[^.]+$)',
+                '',
+                parse_basename,
+            )
             parsed = filechecker.FileChecker(
                 file=parse_basename, watchcomic=comicname
             ).listFiles()
@@ -1971,7 +1978,17 @@ def _select_remote_zip_issue_member(
             continue
         parsed_year = str(parsed.get('issue_year') or '')[:4]
         if expected_years and parsed_year not in expected_years:
-            continue
+            # Cover dates routinely cross a calendar boundary.  Some provider
+            # filenames preserve both the cover year and an exact release date
+            # (for example ``Criminal 03 (2007) ... 12 20 2006``).  Accept the
+            # adjacent cover year only when the member name itself also
+            # contains one of the watched years; series and issue still have
+            # to match exactly and the result must remain unique.
+            filename_years = set(
+                re.findall(r'(?<!\d)((?:19|20)\d{2})(?!\d)', basename)
+            )
+            if not expected_years.intersection(filename_years):
+                continue
         matches.append(member)
     return matches[0] if len(matches) == 1 else None
 
