@@ -599,7 +599,8 @@ def _pack_series_key(label):
     parsed = _parse_issue_pack_title(label)
     if parsed is not None:
         label = parsed['series']
-    return re.sub(r'[^a-z0-9]+', '', _normalize_getcomics_text(label).lower())
+    normalized = _normalize_getcomics_text(label).lower().replace('&', ' and ')
+    return re.sub(r'[^a-z0-9]+', '', normalized)
 
 
 def _issue_base_number(value):

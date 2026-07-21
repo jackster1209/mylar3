@@ -1146,6 +1146,15 @@ def test_rebirth_special_prefix_is_not_part_of_pack_series(title, series, last):
 
 
 @pytest.mark.unit
+def test_pack_series_key_treats_ampersand_as_and():
+    assert getcomics._pack_series_key(
+        'Hal Jordan & The Green Lantern Corps'
+    ) == getcomics._pack_series_key(
+        'Hal Jordan and the Green Lantern Corps'
+    )
+
+
+@pytest.mark.unit
 def test_native_provider_index_yields_verified_pack_shape():
     class Response:
         status_code = 200
