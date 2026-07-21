@@ -59,7 +59,13 @@ branch.
   downloads, and the persisted row remains recoverable after a restart.
 - MediaFire files use four independently verified byte ranges when the CDN
   advertises range support, then enforce the advertised final size. Unsupported
-  or failed range requests fall back to the single-stream downloader.
+  or failed range requests fall back to the single-stream downloader. Public
+  MediaFire folders are enumerated through the official folder API, including
+  pagination and nested folders; each advertised file size is verified before
+  the bounded directory enters post-processing.
+- Post-processing skips ComicTagger's redundant archive-conversion probe for
+  files already in CBZ format and caches the stable ComicTagger version check.
+  Metadata writing and final physical archive verification remain unchanged.
 - When Mega rejects this server with its shared-IP concurrency limit, Mylar can
   ask the private WUT agent endpoint for a Premiumize-resolved copy. The agent
   token is read from a mounted secret, the Premiumize key stays in WUT, and the

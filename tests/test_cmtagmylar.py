@@ -29,3 +29,27 @@ def test_comicvine_backoff_expires(monkeypatch):
 
     assert cmtagmylar._comicvine_backoff_active(now=109)
     assert not cmtagmylar._comicvine_backoff_active(now=110)
+
+
+def test_cbz_skips_archive_conversion():
+    assert cmtagmylar._requires_archive_conversion('Issue 001.cbz') is False
+    assert cmtagmylar._requires_archive_conversion('Issue 001.CBZ') is False
+    assert cmtagmylar._requires_archive_conversion('Issue 001.cbr') is True
+
+
+def test_comictagger_version_is_cached(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cmtagmylar, '_comictagger_versions', {})
+
+    def check_output(command, stderr):
+        calls.append((command, stderr))
+        return b'ComicTagger 1.3.5 [test]'
+
+    monkeypatch.setattr(cmtagmylar.subprocess, 'check_output', check_output)
+
+    first = cmtagmylar._comictagger_version('/app/comictagger.py')
+    second = cmtagmylar._comictagger_version('/app/comictagger.py')
+
+    assert first == (b'ComicTagger 1.3.5 [test]', '135')
+    assert second == first
+    assert len(calls) == 1

@@ -21,6 +21,7 @@ from mylar import logger, notifiers
 
 COMICVINE_BACKOFF_SECONDS = 15 * 60
 _comicvine_backoff_until = 0
+_comictagger_versions = {}
 
 
 def _sanitize_comictagger_output(output):
@@ -52,6 +53,25 @@ def _comicvine_backoff_active(now=None):
     if now is None:
         now = time.time()
     return now < _comicvine_backoff_until
+
+
+def _comictagger_version(comictagger_cmd):
+    cached = _comictagger_versions.get(comictagger_cmd)
+    if cached is not None:
+        return cached
+    output = subprocess.check_output(
+        [sys.executable, comictagger_cmd, '--version'],
+        stderr=subprocess.STDOUT,
+    )
+    version_end = str(output).find('[')
+    version = re.sub('[^0-9]', '', str(output)[:version_end])
+    cached = (output, version)
+    _comictagger_versions[comictagger_cmd] = cached
+    return cached
+
+
+def _requires_archive_conversion(filename):
+    return not str(filename).lower().endswith('.cbz')
 
 
 def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filename=None, module=None, manualmeta=False, readingorder=None, agerating=None):
@@ -178,7 +198,7 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
 
     try:
         #from comictaggerlib import ctversion
-        ct_check = subprocess.check_output([sys.executable, comictagger_cmd, "--version"], stderr=subprocess.STDOUT)
+        ct_check, ct_version = _comictagger_version(comictagger_cmd)
     except subprocess.CalledProcessError as e:
         #logger.warn(module + "[WARNING] "command '{}' return with error (code {}): {}".format(e.cmd, e.returncode, e.output))
         logger.warn(module + '[WARNING] Make sure that you are using the comictagger included with Mylar.')
@@ -186,8 +206,6 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
         return "fail"
 
     logger.info('ct_check: %s' % ct_check)
-    ctend = str(ct_check).find('[')
-    ct_version = re.sub("[^0-9]", "", str(ct_check)[:ctend])
     if parse_version(ct_version) >= parse_version('1.3.1'):
         if any([mylar.CONFIG.COMICVINE_API == 'None', mylar.CONFIG.COMICVINE_API is None]):
             logger.fdebug('%s ComicTagger v.%s being used - no personal ComicVine API Key supplied. Take your chances.' % (module, ct_version))
@@ -242,7 +260,9 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
 
     original_tagoptions = tagoptions
     og_tagtype = None
-    initial_ctrun = True
+    # CBZ is already the desired archive format. Avoid launching ComicTagger
+    # once for a guaranteed "Archive is not a RAR" result before metadata.
+    initial_ctrun = _requires_archive_conversion(filename)
     error_remove = False
 
     while (i <= tagcnt):

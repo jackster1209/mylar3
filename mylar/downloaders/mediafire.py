@@ -62,28 +62,224 @@ class MediaFire(object):
             if m:
                 return m.groups()[0]
 
-    def ddl_download(self, url, id, issueid):
-        url_origin = url
+    @staticmethod
+    def _folder_key(url):
+        parsed = urllib.parse.urlparse(url or '')
+        match = re.search(r'/folder/([^/]+)', parsed.path)
+        return match.group(1) if match else None
 
+    def _folder_content(self, folder_key, content_type):
+        chunk = 1
         while True:
-            t = self.session.get(
-                    url,
+            response = self.session.get(
+                'https://www.mediafire.com/api/1.5/folder/get_content.php',
+                params={
+                    'folder_key': folder_key,
+                    'content_type': content_type,
+                    'chunk': chunk,
+                    'response_format': 'json',
+                },
+                headers=self.headers,
+                timeout=(30, 30),
+            )
+            try:
+                response.raise_for_status()
+                payload = response.json().get('response', {})
+                content = payload.get('folder_content', {})
+            finally:
+                response.close()
+
+            for item in content.get(content_type, []):
+                yield item
+            if str(content.get('more_chunks', 'no')).lower() != 'yes':
+                break
+            chunk += 1
+
+    def _folder_files(self, folder_key):
+        pending = [(folder_key, ())]
+        seen = set()
+        while pending:
+            current_key, relative_parts = pending.pop(0)
+            if current_key in seen:
+                continue
+            seen.add(current_key)
+
+            for file_item in self._folder_content(current_key, 'files'):
+                yield relative_parts, file_item
+            for folder_item in self._folder_content(current_key, 'folders'):
+                child_key = folder_item.get('folderkey')
+                if not child_key:
+                    continue
+                child_name = os.path.basename(
+                    str(folder_item.get('name') or child_key)
+                )
+                pending.append((child_key, relative_parts + (child_name,)))
+
+    def _resolve_download_response(self, url):
+        seen = set()
+        for _ in range(5):
+            if not url or url in seen:
+                return None
+            seen.add(url)
+            response = self.session.get(
+                url,
+                verify=True,
+                headers=self.headers,
+                stream=True,
+                timeout=(30, 30),
+            )
+            if 'Content-Disposition' in response.headers:
+                return response
+            next_url = self.extractDownloadLink(response.text)
+            response.close()
+            url = next_url
+        return None
+
+    def _download_folder_file(self, file_item, filepath):
+        normal_download = file_item.get('links', {}).get('normal_download')
+        response = self._resolve_download_response(normal_download)
+        if response is None:
+            raise IOError(
+                'MediaFire folder item has no working download link: %s'
+                % file_item.get('filename')
+            )
+
+        direct_url = response.url
+        expected_size = int(file_item.get('size') or 0)
+        supports_ranges = (
+            response.headers.get('Accept-Ranges', '').lower() == 'bytes'
+        )
+        response.close()
+
+        parallel_complete = False
+        if supports_ranges and expected_size:
+            parallel_complete = self._parallel_download(
+                direct_url, filepath, expected_size
+            )
+
+        stream = None
+        try:
+            if not parallel_complete:
+                stream = self.session.get(
+                    direct_url,
                     verify=True,
                     headers=self.headers,
                     stream=True,
-                    timeout=(30,30)
+                    timeout=(30, 30),
                 )
+                stream.raise_for_status()
+                with open(filepath, 'wb') as target:
+                    for chunk in stream.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            target.write(chunk)
+        finally:
+            if stream is not None:
+                stream.close()
 
-            if 'Content-Disposition' in t.headers:
-                # This is the file
-                break
+        actual_size = os.path.getsize(filepath)
+        if expected_size and actual_size != expected_size:
+            raise IOError(
+                'MediaFire folder item size mismatch for %s (%s / %s)'
+                % (file_item.get('filename'), actual_size, expected_size)
+            )
 
-            # Need to redirect with confiramtion
-            url = self.extractDownloadLink(t.text)
+    def _download_folder(self, folder_url, id, issueid):
+        folder_key = self._folder_key(folder_url)
+        if not folder_key:
+            return {
+                'success': False,
+                'filename': None,
+                'path': None,
+                'link_type_failure': 'GC-Media',
+            }
 
-            if url is None:
-                #link no longer valid
-                t.close()
+        slug = urllib.parse.unquote_plus(
+            urllib.parse.urlparse(folder_url).path.rstrip('/').split('/')[-1]
+        )
+        slug = re.sub(r'[\\/:*?"<>|]+', '_', slug).strip() or folder_key
+        folder_name = '%s[__%s__]' % (slug[:180], issueid)
+        folder_path = os.path.join(self.dl_location, folder_name)
+        shutil.rmtree(folder_path, ignore_errors=True)
+        os.makedirs(folder_path)
+
+        files = list(self._folder_files(folder_key))
+        if not files:
+            shutil.rmtree(folder_path, ignore_errors=True)
+            return {
+                'success': False,
+                'filename': None,
+                'path': None,
+                'link_type_failure': 'GC-Media',
+            }
+
+        total_size = sum(int(item.get('size') or 0) for _, item in files)
+        myDB = db.DBConnection()
+        myDB.upsert(
+            'ddl_info',
+            {
+                'tmp_filename': folder_name,
+                'remote_filesize': str(total_size),
+                'size': helpers.human_size(total_size),
+            },
+            {'id': id},
+        )
+
+        logger.info(
+            '[MediaFire] Downloading folder %s containing %s file(s).',
+            folder_key,
+            len(files),
+        )
+        try:
+            for index, (relative_parts, file_item) in enumerate(files, 1):
+                target_dir = os.path.join(folder_path, *relative_parts)
+                os.makedirs(target_dir, exist_ok=True)
+                filename = os.path.basename(
+                    str(file_item.get('filename') or file_item.get('quickkey'))
+                )
+                if not filename:
+                    raise IOError('MediaFire folder item has no filename')
+                logger.info(
+                    '[MediaFire] Downloading folder item %s/%s: %s',
+                    index,
+                    len(files),
+                    filename,
+                )
+                self._download_folder_file(
+                    file_item, os.path.join(target_dir, filename)
+                )
+        except Exception as error:
+            logger.warn('[MediaFire] Folder download failed: %s', error)
+            shutil.rmtree(folder_path, ignore_errors=True)
+            return {
+                'success': False,
+                'filename': None,
+                'path': None,
+                'link_type_failure': 'GC-Media',
+            }
+
+        return {'success': True, 'filename': None, 'path': folder_path}
+
+    def ddl_download(self, url, id, issueid):
+        url_origin = url
+
+        t = self.session.get(
+            url,
+            verify=True,
+            headers=self.headers,
+            stream=True,
+            timeout=(30, 30),
+        )
+        if 'Content-Disposition' in t.headers:
+            pass
+        elif self._folder_key(t.url):
+            folder_url = t.url
+            t.close()
+            return self._download_folder(folder_url, id, issueid)
+        else:
+            next_url = self.extractDownloadLink(t.text)
+            t.close()
+            t = self._resolve_download_response(next_url)
+            if t is None:
                 return {"success": False, "filename": None, "path": None, "link_type_failure": 'GC-Media'}
 
         m = re.search(
