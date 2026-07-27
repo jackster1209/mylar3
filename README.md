@@ -1,5 +1,12 @@
 ## ![Mylar Logo](https://github.com/MylarComics/mylar3/blob/stable/data/images/mylarlogo.png) Mylar3
 
+> [!IMPORTANT]
+> This is a personal, AI-maintained fork of Mylar3, customized for its owner's
+> own library and deployment. It is not an official Mylar release, and its
+> behavior may intentionally differ from upstream. For the supported community
+> project, documentation, and releases, use
+> [MylarComics/mylar3](https://github.com/MylarComics/mylar3).
+
 [![GitHub release (latest SemVer)](https://img.shields.io/github/v/release/MylarComics/mylar3?color=blue&label=current%20release&sort=semver)](https://github.com/MylarComics/mylar3/releases)
 [![Docker Pulls](https://img.shields.io/docker/pulls/linuxserver/mylar3)](https://hub.docker.com/r/linuxserver/mylar3)
 
