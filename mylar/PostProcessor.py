@@ -4017,6 +4017,7 @@ class PostProcessor(object):
                     issueid=issueid,
                     detail='downloaded, archive-checked, post-processed, and moved',
                     imageFile=imageFile,
+                    batch=True,
                 )
 
             if mylar.CONFIG.SLACK_ENABLED:

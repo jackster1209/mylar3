@@ -150,7 +150,9 @@ Last reviewed against upstream `nightly`: **2026-07-27**
 
 - Telegram notifications describe the real lifecycle stage instead of treating
   `Snatched` as a completed download:
-  - `QUEUED` means accepted but not downloaded and tells the owner to wait.
+  - `QUEUED` means accepted but not downloaded and tells the owner to wait. It
+    is sent only for manual searches; automatic searches suppress this
+    low-value intermediate notice.
   - `RETRYING` means a source or mirror failed but automatic recovery continues.
   - `READY` means the archive passed checks, was post-processed, and reached the
     library.
@@ -159,8 +161,9 @@ Last reviewed against upstream `nightly`: **2026-07-27**
 - A 15-minute watchdog sends one action alert for DDL jobs or orphaned
   `Snatched` rows that have made no progress for two hours. Alerts are
   deduplicated within the running process.
-- Pack imports batch their completion notices so one archive does not produce a
-  burst of misleading per-issue success messages.
+- Successful imports arriving within 45 seconds are summarized in one `READY`
+  message. Pack imports use the same batching path, so automatic recovery cannot
+  produce bursts of per-issue queue and completion notices.
 
 ## Post-processing and metadata
 

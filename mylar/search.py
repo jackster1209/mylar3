@@ -1533,6 +1533,7 @@ def verification(verified_matches, is_info):
                     verified_matches[verified_index]['nzbprov'],
                     True,
                     issueid=is_info['IssueID'],
+                    manual=is_info.get('manual', False),
                 )
             else:
                 notify_snatch(
@@ -1543,6 +1544,7 @@ def verification(verified_matches, is_info):
                     is_info['nzbprov'],
                     True,
                     issueid=is_info['IssueID'],
+                    manual=is_info.get('manual', False),
                 )
 
         else:
@@ -1604,6 +1606,7 @@ def verification(verified_matches, is_info):
                 tmpprov,
                 False,
                 issueid=is_info['IssueID'],
+                manual=is_info.get('manual', False),
             )
 
         #prov_count == 0
@@ -3918,6 +3921,7 @@ def searcher(
             tmpprov,
             False,
             issueid=IssueID,
+            manual=manual,
         )
         return return_val
 
@@ -3930,6 +3934,7 @@ def notify_snatch(
     nzbprov,
     pack,
     issueid=None,
+    manual=False,
 ):
     # pack = {"pack": True, "issues": '#1 - 60', "years": "(1997-2002"}
     #logger.fdebug('sent_to: %s' % sent_to)
@@ -3979,16 +3984,22 @@ def notify_snatch(
             method='POST',
         )
     if mylar.CONFIG.TELEGRAM_ENABLED and mylar.CONFIG.TELEGRAM_ONSNATCH:
-        logger.info("Sending Telegram notification")
-        notifiers.notify_operational(
-            'queued',
-            comicname,
-            year=comyear,
-            issue=IssueNumber,
-            issueid=issueid,
-            provider=nzbprov,
-            detail='accepted by the provider and queued for download/import',
-        )
+        if manual is True:
+            logger.info("Sending Telegram notification")
+            notifiers.notify_operational(
+                'queued',
+                comicname,
+                year=comyear,
+                issue=IssueNumber,
+                issueid=issueid,
+                provider=nzbprov,
+                detail='accepted by the provider and queued for download/import',
+            )
+        else:
+            logger.info(
+                '[NOTIFICATION] Suppressed automatic QUEUED notice for %s.',
+                snatched_name,
+            )
     if mylar.CONFIG.SLACK_ENABLED and mylar.CONFIG.SLACK_ONSNATCH:
         logger.info("Sending Slack notification")
         slack = notifiers.SLACK()

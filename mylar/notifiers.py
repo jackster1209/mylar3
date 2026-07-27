@@ -23,6 +23,7 @@ from http.client import HTTPSConnection
 from urllib.parse import urlencode
 import os.path
 import subprocess
+import threading
 import time
 import simplejson
 import json
@@ -34,6 +35,11 @@ from email.mime.text import MIMEText
 from email.utils import formatdate, make_msgid
 
 # This was obviously all taken from headphones with great appreciation :)
+
+READY_BATCH_SECONDS = 45
+_READY_BATCH = []
+_READY_BATCH_LOCK = threading.Lock()
+_READY_BATCH_TIMER = None
 
 
 def operational_message(
@@ -48,7 +54,7 @@ def operational_message(
     """Build an action-oriented notification for Mylar's real lifecycle state."""
     states = {
         'queued': (
-            '🟡 QUEUED — not downloaded yet',
+            '🔵 QUEUED — not downloaded yet',
             'WAIT. Mylar is handling it. Ping me if this is not READY within 2 hours.',
         ),
         'retrying': (
@@ -86,6 +92,63 @@ def operational_message(
     return '\n'.join(lines)
 
 
+def _ready_batch_message(items):
+    """Summarize successful imports without flooding the notification channel."""
+    if len(items) == 1:
+        return operational_message('ready', **items[0])
+
+    visible = items[:20]
+    lines = ['🟢 READY — %s issues added to your library' % len(items)]
+    for item in visible:
+        title = str(item.get('series') or 'Unknown title')
+        issue = item.get('issue')
+        if issue not in (None, '', 'None'):
+            issue = str(issue)
+            title += ' %s' % (
+                issue if issue.startswith('#') else '#%s' % issue
+            )
+        lines.append('• %s' % title)
+    if len(items) > len(visible):
+        lines.append('• …and %s more' % (len(items) - len(visible)))
+    lines.append('Stage: archive-checked, post-processed, and moved')
+    lines.append('Action: No action needed.')
+    return '\n'.join(lines)
+
+
+def _flush_ready_batch():
+    global _READY_BATCH_TIMER
+    with _READY_BATCH_LOCK:
+        items = list(_READY_BATCH)
+        _READY_BATCH[:] = []
+        _READY_BATCH_TIMER = None
+    if not items or not mylar.CONFIG.TELEGRAM_ENABLED:
+        return False
+    image_file = items[0].pop('imageFile', None) if len(items) == 1 else None
+    for item in items:
+        item.pop('imageFile', None)
+    return TELEGRAM().notify(
+        _ready_batch_message(items),
+        imageFile=image_file,
+    )
+
+
+def _queue_ready_notification(item, imageFile=None):
+    """Collect nearby READY events into one short Telegram notification."""
+    global _READY_BATCH_TIMER
+    item = dict(item)
+    item['imageFile'] = imageFile
+    with _READY_BATCH_LOCK:
+        _READY_BATCH.append(item)
+        if _READY_BATCH_TIMER is None:
+            _READY_BATCH_TIMER = threading.Timer(
+                READY_BATCH_SECONDS,
+                _flush_ready_batch,
+            )
+            _READY_BATCH_TIMER.daemon = True
+            _READY_BATCH_TIMER.start()
+    return True
+
+
 def notify_operational(
     state,
     series,
@@ -95,19 +158,25 @@ def notify_operational(
     provider=None,
     detail=None,
     imageFile=None,
+    batch=False,
 ):
     """Send an operational Telegram update when that channel is enabled."""
     if not mylar.CONFIG.TELEGRAM_ENABLED:
         return False
+    values = {
+        'series': series,
+        'year': year,
+        'issue': issue,
+        'issueid': issueid,
+        'provider': provider,
+        'detail': detail,
+    }
+    if state == 'ready' and batch:
+        return _queue_ready_notification(values, imageFile=imageFile)
     return TELEGRAM().notify(
         operational_message(
             state,
-            series,
-            year=year,
-            issue=issue,
-            issueid=issueid,
-            provider=provider,
-            detail=detail,
+            **values,
         ),
         imageFile=imageFile,
     )

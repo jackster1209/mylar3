@@ -36,6 +36,32 @@ def test_action_message_contains_exact_ping_command():
     assert '##4' not in message
 
 
+def test_ready_batch_summarizes_multiple_imports():
+    message = notifiers._ready_batch_message([
+        {
+            'series': 'Example Comic',
+            'year': '2026',
+            'issue': '4',
+            'issueid': '1234',
+            'provider': None,
+            'detail': 'downloaded',
+        },
+        {
+            'series': 'Another Comic',
+            'year': '2025',
+            'issue': '#7',
+            'issueid': '5678',
+            'provider': None,
+            'detail': 'downloaded',
+        },
+    ])
+
+    assert 'READY — 2 issues added' in message
+    assert '• Example Comic #4' in message
+    assert '• Another Comic #7' in message
+    assert 'No action needed' in message
+
+
 def test_action_needed_alert_is_deduplicated(monkeypatch):
     sent = []
     monkeypatch.setattr(
