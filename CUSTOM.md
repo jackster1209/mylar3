@@ -1,10 +1,28 @@
-# Personal Mylar build
+# Fork differences
 
 This branch carries the changes used by the `feedthejim` Mylar deployment.
 It is intentionally maintained for personal use and is not an upstream release
 branch.
 
-## Current safety changes
+This document is the canonical register of intentional differences from the
+`nightly` branch of [MylarComics/mylar3](https://github.com/MylarComics/mylar3).
+It describes behavior and operational tooling rather than attempting to list
+every changed file or commit. Agents must update it whenever they add, remove,
+or materially change a fork-specific behavior.
+
+Last reviewed against upstream `nightly`: **2026-07-27**
+
+## Difference index
+
+- [DDL acquisition, queueing, and safety](#ddl-acquisition-queueing-and-safety)
+- [Notifications and operator signals](#notifications-and-operator-signals)
+- [Post-processing and metadata](#post-processing-and-metadata)
+- [UI, API, and pull-list behavior](#ui-api-and-pull-list-behavior)
+- [Build and deployment](#build-and-deployment)
+- [Maintenance and repair tooling](#maintenance-and-repair-tooling)
+- [Verification](#verification)
+
+## DDL acquisition, queueing, and safety
 
 - Automatic GetComics issue packs are disabled by default and controlled by
   `DDL.allow_packs` in `config.ini` or the DDL settings page.
@@ -128,7 +146,50 @@ branch.
   so exact FCBD collection members are not discovered and then rejected.
 - The custom image is published only after the complete regression suite passes.
 
-## Image
+## Notifications and operator signals
+
+- Telegram notifications describe the real lifecycle stage instead of treating
+  `Snatched` as a completed download:
+  - `QUEUED` means accepted but not downloaded and tells the owner to wait.
+  - `RETRYING` means a source or mirror failed but automatic recovery continues.
+  - `READY` means the archive passed checks, was post-processed, and reached the
+    library.
+  - `PING ME` means automation needs intervention and includes the exact
+    IssueID to provide to an agent.
+- A 15-minute watchdog sends one action alert for DDL jobs or orphaned
+  `Snatched` rows that have made no progress for two hours. Alerts are
+  deduplicated within the running process.
+- Pack imports batch their completion notices so one archive does not produce a
+  burst of misleading per-issue success messages.
+
+## Post-processing and metadata
+
+- DDL downloads retain issue identity across extraction, restart recovery,
+  suffix cleanup, annual handling, and alternate publisher issue numbers.
+- Pack reconciliation returns advertised-but-missing members to `Wanted`,
+  records failed snatch history, and credits shared or collected archives only
+  after the physical file is verified.
+- Metadata tagging is best-effort and is tracked separately from file delivery:
+  a tagger failure cannot erase an otherwise valid import.
+- Existing CBZ files skip redundant archive-conversion probes, while final ZIP
+  integrity and expected issue checks remain mandatory.
+- ComicTagger can preserve RAR archive comments when exporting to CBZ.
+- Library repair paths use per-archive locking and backup-first operations to
+  avoid concurrent or partial metadata rewrites.
+
+## UI, API, and pull-list behavior
+
+- DDL pack controls are exposed in the settings UI and may be overridden per
+  watched series.
+- API refresh operations retain the series year needed to resolve exact issue
+  metadata.
+- Weekly pull-list rendering tolerates incomplete provider rows rather than
+  breaking the page, and dated weekly packs participate in exact-issue fallback
+  searches.
+- Web maintenance endpoints support the fork's bounded metadata and archive
+  repair workflows.
+
+## Build and deployment
 
 GitHub Actions builds the `custom` branch as an ARM64 LSIO-compatible image for
 the current Mac deployment:
@@ -146,6 +207,26 @@ For an immediate local build that uses the same pinned LSIO base image:
 docker build -f Dockerfile.local -t mylar3-custom:local .
 ```
 
+The fork also carries a pinned local Dockerfile and a custom image workflow that
+publishes `ghcr.io/feedthejim/mylar3:custom`. Live deployment is validated
+separately from committing and pushing source changes.
+
+## Maintenance and repair tooling
+
+The `utilities/` directory contains personal, backup-first tools that are not
+part of upstream Mylar:
+
+- audit library metadata, page/archive integrity, and Codex extras;
+- back up only the archives targeted by a repair;
+- canonicalize and reconcile `ComicInfo.xml` against the live Mylar schema;
+- repair metadata series fields and extra-page corruption;
+- remove a proven corrupt ZIP member without broad archive cleanup;
+- touch repaired archives when a downstream rescan requires an mtime change.
+
+Repair reports committed as JSON document specific completed maintenance runs;
+they do not contain the live Mylar database, credentials, or private runtime
+configuration.
+
 ## Verification
 
 GetComics regression cases are prioritized from issues currently marked Wanted
@@ -159,3 +240,9 @@ Run the focused regression suite with:
 ```bash
 .venv/bin/python -m pytest -q tests/test_getcomics_pack.py tests/test_search_filer.py
 ```
+
+The fork adds focused regression coverage for DDL hosts and queues, pack
+selection and extraction, restart recovery, post-processing, metadata repairs,
+notifications, weekly pulls, API refreshes, and verified file operations. These
+tests are a safety net for fork-specific behavior; live queue, archive, database,
+and service checks are still required for deployment-sensitive changes.
