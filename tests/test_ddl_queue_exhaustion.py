@@ -43,6 +43,7 @@ def test_finalize_exhausted_getcomics_marks_failed_and_clears_runtime_state():
         mock.patch.object(ddl.mylar, 'DDL_QUEUED', ['123']),
         mock.patch.object(ddl.helpers, 'reverse_the_pack_snatch') as reverse,
         mock.patch.object(ddl, 'ddl_cleanup') as cleanup,
+        mock.patch.object(ddl.notifiers, 'notify_operational') as notify,
         mock.patch('mylar.queues.search.queue_next_wanted') as advance,
         mock.patch.object(ddl.logger, 'info'),
     ):
@@ -64,6 +65,8 @@ def test_finalize_exhausted_getcomics_marks_failed_and_clears_runtime_state():
         trigger_issueid='issue-1',
     )
     cleanup.assert_called_once_with('123')
+    notify.assert_called_once()
+    assert notify.call_args.args[0] == 'retrying'
     advance.assert_called_once_with(
         'comic-1',
         preferred_issueid='issue-1',
@@ -77,6 +80,7 @@ def test_finalize_exhausted_getcomics_tolerates_missing_runtime_entry():
         mock.patch.object(ddl.mylar, 'DDL_QUEUED', []),
         mock.patch.object(ddl.helpers, 'reverse_the_pack_snatch'),
         mock.patch.object(ddl, 'ddl_cleanup'),
+        mock.patch.object(ddl.notifiers, 'notify_operational'),
         mock.patch('mylar.queues.search.queue_next_wanted'),
         mock.patch.object(ddl.logger, 'info'),
     ):

@@ -67,6 +67,7 @@ def test_local_metadata_line_escapes_values_and_avoids_empty_dates():
             'publisher': 'A=B Comics',
             'title': 'One, Two',
             'volume': '2026',
+            'web': 'https://comicvine.gamespot.com/issue/4000-123/',
             'notes': '[Issue ID 123]',
         },
         'volume=',
@@ -77,8 +78,31 @@ def test_local_metadata_line_escapes_values_and_avoids_empty_dates():
     assert 'series=Example^, Inc.' in line
     assert 'publisher=A^=B Comics' in line
     assert 'title=One^, Two' in line
+    assert 'web=https://comicvine.gamespot.com/issue/4000-123/' in line
     assert 'day=' not in line
     assert line.count('volume=') == 1
+
+
+def test_local_metadata_notes_include_explicit_comicvine_identifier():
+    notes = cmtagmylar._local_metadata_notes('731981')
+
+    assert '[Issue ID 731981]' in notes
+    assert 'urn:comicvine:4000-731981' in notes
+
+
+def test_local_metadata_web_uses_canonical_comicvine_issue_url():
+    assert cmtagmylar._local_metadata_web('731981') == (
+        'https://comicvine.gamespot.com/issue/4000-731981/'
+    )
+
+
+def test_local_metadata_series_distinguishes_annuals():
+    assert cmtagmylar.local_metadata_series('Thor') == 'Thor'
+    assert cmtagmylar.local_metadata_series('Thor', annual=True) == 'Thor Annual'
+    assert (
+        cmtagmylar.local_metadata_series('Thor Annual', annual=True)
+        == 'Thor Annual'
+    )
 
 
 def test_validate_tagged_archive_checks_crc_and_matching_comicinfo(tmp_path):
@@ -98,6 +122,88 @@ def test_validate_tagged_archive_checks_crc_and_matching_comicinfo(tmp_path):
     )
     assert valid is False
     assert 'issue mismatch' in reason
+
+
+def test_validate_tagged_archive_requires_matching_comicvine_issue_id(tmp_path):
+    archive_path = tmp_path / 'Thor 001.cbz'
+    with zipfile.ZipFile(archive_path, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+        archive.writestr(
+            'ComicInfo.xml',
+            (
+                '<ComicInfo><Series>Thor</Series><Number>1</Number>'
+                '<Web>https://www.comixology.com/Thor-1/digital-comic/1</Web>'
+                '</ComicInfo>'
+            ),
+        )
+
+    valid, reason = cmtagmylar.validate_tagged_archive(
+        archive_path,
+        expected_series='Thor',
+        expected_issue='1',
+        expected_issue_id='731981',
+    )
+
+    assert valid is False
+    assert reason == 'ComicInfo ComicVine issue ID is missing'
+
+
+def test_validate_tagged_archive_accepts_comicvine_url_or_urn(tmp_path):
+    web_archive = tmp_path / 'Thor 001 web.cbz'
+    urn_archive = tmp_path / 'Thor 001 urn.cbz'
+    comicinfo = (
+        '<ComicInfo><Series>Thor</Series><Number>1</Number>%s</ComicInfo>'
+    )
+    with zipfile.ZipFile(web_archive, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+        archive.writestr(
+            'ComicInfo.xml',
+            comicinfo
+            % (
+                '<Web>https://comicvine.gamespot.com/thor-1/'
+                '4000-731981/</Web>'
+            ),
+        )
+    with zipfile.ZipFile(urn_archive, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+        archive.writestr(
+            'ComicInfo.xml',
+            comicinfo
+            % '<Notes>urn:comicvine:4000-731981</Notes>',
+        )
+
+    for archive_path in (web_archive, urn_archive):
+        assert cmtagmylar.validate_tagged_archive(
+            archive_path,
+            expected_series='Thor',
+            expected_issue='1',
+            expected_issue_id='731981',
+        ) == (True, 'valid')
+
+
+def test_validate_tagged_archive_rejects_conflicting_comicvine_ids(tmp_path):
+    archive_path = tmp_path / 'Thor 001 conflicting.cbz'
+    with zipfile.ZipFile(archive_path, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+        archive.writestr(
+            'ComicInfo.xml',
+            (
+                '<ComicInfo><Series>Thor</Series><Number>1</Number>'
+                '<Web>https://comicvine.gamespot.com/issue/4000-999999/</Web>'
+                '<Notes>urn:comicvine:4000-731981</Notes></ComicInfo>'
+            ),
+        )
+
+    valid, reason = cmtagmylar.validate_tagged_archive(
+        archive_path,
+        expected_series='Thor',
+        expected_issue='1',
+        expected_issue_id='731981',
+    )
+
+    assert valid is False
+    assert 'expected 731981' in reason
+    assert '999999' in reason
 
 
 def test_normalized_issue_number_handles_zero_padded_decimals():
@@ -135,4 +241,18 @@ def test_repair_detection_skips_only_matching_valid_cbz(tmp_path):
     ) is False
     assert cmtagmylar.needs_local_metadata_repair(
         cbz, 'Fables', '102'
+    ) is True
+
+
+def test_repair_detection_requires_matching_comicvine_issue_id(tmp_path):
+    cbz = tmp_path / 'Thor 001.cbz'
+    with zipfile.ZipFile(cbz, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+        archive.writestr(
+            'ComicInfo.xml',
+            '<ComicInfo><Series>Thor</Series><Number>1</Number></ComicInfo>',
+        )
+
+    assert cmtagmylar.needs_local_metadata_repair(
+        cbz, 'Thor', '1', '731981'
     ) is True

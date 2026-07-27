@@ -1485,7 +1485,13 @@ def verification(verified_matches, is_info):
         #logger.fdebug('mylar.COMICINFO: %s' % verified_matches)
         #logger.fdebug('verified_index: %s' % verified_index)
         #logger.fdebug('isinfo: %s' % is_info)
-        if verified_matches[verified_index]['pack'] is True:
+        if (
+            verified_matches[verified_index]['pack'] is True
+            and not searchresult.get('exact_member', False)
+            and not (
+                verified_matches[verified_index].get('pack_issuelist') or {}
+            ).get('exact_member_required', False)
+        ):
             try:
                 issinfo = verified_matches[verified_index]['pack_issuelist']
             except Exception:
@@ -1526,6 +1532,7 @@ def verification(verified_matches, is_info):
                     verified_matches[verified_index]['pack_numbers'],
                     verified_matches[verified_index]['nzbprov'],
                     True,
+                    issueid=is_info['IssueID'],
                 )
             else:
                 notify_snatch(
@@ -1535,6 +1542,7 @@ def verification(verified_matches, is_info):
                     None,
                     is_info['nzbprov'],
                     True,
+                    issueid=is_info['IssueID'],
                 )
 
         else:
@@ -1588,7 +1596,15 @@ def verification(verified_matches, is_info):
                 cyear = is_info['ComicYear']
             else:
                 cyear = verified_matches[verified_index]['comyear']
-            notify_snatch(sent_to, is_info['ComicName'], cyear, is_info['IssueNumber'], tmpprov, False)
+            notify_snatch(
+                sent_to,
+                is_info['ComicName'],
+                cyear,
+                is_info['IssueNumber'],
+                tmpprov,
+                False,
+                issueid=is_info['IssueID'],
+            )
 
         #prov_count == 0
         #return is_info
@@ -2978,6 +2994,7 @@ def searcher(
     provider_stat=None
 ):
     alt_nzbname = None
+    exact_member = False
     # load in the details of the issue from the tuple.
     ComicName = comicinfo[0]['ComicName']
     IssueNumber = comicinfo[0]['IssueNumber']
@@ -3338,6 +3355,7 @@ def searcher(
             #GC requires an extra step - do it now.
             ggc = getcomics.GC(issueid=tmp_issueid, comicid=ComicID)
             ddl_it = ggc.parse_downloadresults(nzbid, link, comicinfo, pack_info)
+            exact_member = ddl_it.get('exact_member', False)
             tnzbprov = nzbprov
             if ddl_it.get('transient'):
                 raise TransientSearchError(
@@ -3843,6 +3861,7 @@ def searcher(
         "SARC": SARC,
         "alt_nzbname": alt_nzbname,
         "t_hash": t_hash,
+        "exact_member": exact_member,
     }
 
     # if it's a directsend link (ie. via a retry).
@@ -3891,11 +3910,27 @@ def searcher(
             )
         # send out notifications for on snatch after the updater incase notification
         # fails (it would bugger up the updater/pp scripts)
-        notify_snatch(sent_to, ComicName, comyear, IssueNumber, tmpprov, False)
+        notify_snatch(
+            sent_to,
+            ComicName,
+            comyear,
+            IssueNumber,
+            tmpprov,
+            False,
+            issueid=IssueID,
+        )
         return return_val
 
 
-def notify_snatch(sent_to, comicname, comyear, IssueNumber, nzbprov, pack):
+def notify_snatch(
+    sent_to,
+    comicname,
+    comyear,
+    IssueNumber,
+    nzbprov,
+    pack,
+    issueid=None,
+):
     # pack = {"pack": True, "issues": '#1 - 60', "years": "(1997-2002"}
     #logger.fdebug('sent_to: %s' % sent_to)
     #logger.fdebug('pack: %s' % pack)
@@ -3945,8 +3980,15 @@ def notify_snatch(sent_to, comicname, comyear, IssueNumber, nzbprov, pack):
         )
     if mylar.CONFIG.TELEGRAM_ENABLED and mylar.CONFIG.TELEGRAM_ONSNATCH:
         logger.info("Sending Telegram notification")
-        telegram = notifiers.TELEGRAM()
-        telegram.notify("%s - %s - Mylar %s" % (snline, snatched_name, sent_to))
+        notifiers.notify_operational(
+            'queued',
+            comicname,
+            year=comyear,
+            issue=IssueNumber,
+            issueid=issueid,
+            provider=nzbprov,
+            detail='accepted by the provider and queued for download/import',
+        )
     if mylar.CONFIG.SLACK_ENABLED and mylar.CONFIG.SLACK_ONSNATCH:
         logger.info("Sending Slack notification")
         slack = notifiers.SLACK()

@@ -42,6 +42,7 @@ import cherrypy
 
 from mylar import logger, versioncheckit, rsscheckit, searchit, weeklypullit, PostProcessor, updater, helpers, sabnzbd
 from mylar.queues import (
+    audit_stuck_downloads,
     ddl_downloader,
     ddl_worker_count,
     recover_persisted_downloads,
@@ -574,6 +575,15 @@ def start():
             fm = PostProcessor.FolderCheck()
             MONITOR_SCHEDULER = SCHED.add_job(func=fm.run, id='monitor', name='Folder Monitor', trigger=IntervalTrigger(hours=0, minutes=int(CONFIG.DOWNLOAD_SCAN_INTERVAL), timezone='UTC'))
             MONITOR_SCHEDULER.pause()
+
+            SCHED.add_job(
+                func=audit_stuck_downloads,
+                id='ddl_watchdog',
+                name='DDL Notification Watchdog',
+                next_run_time=datetime.datetime.utcnow() + timedelta(minutes=5),
+                trigger=IntervalTrigger(minutes=15, timezone='UTC'),
+                replace_existing=True,
+            )
 
             #load up the previous runs from the job sql table so we know stuff...
             monitors = helpers.job_management(startup=True)

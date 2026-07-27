@@ -23,6 +23,18 @@ from mylar import logger, notifiers
 COMICVINE_BACKOFF_SECONDS = 15 * 60
 _comicvine_backoff_until = 0
 _comictagger_versions = {}
+_COMICVINE_URL_ISSUE_RE = re.compile(
+    r'(?:^|/)4000-(?P<issue_id>\d+)(?:/|$)',
+    flags=re.IGNORECASE,
+)
+_COMICVINE_URN_ISSUE_RE = re.compile(
+    r'\burn:comicvine:4000-(?P<issue_id>\d+)\b',
+    flags=re.IGNORECASE,
+)
+_COMICVINE_NOTES_ISSUE_RE = re.compile(
+    r'using info from comic\s*vine.*?\[Issue ID (?P<issue_id>\d+)\]',
+    flags=re.IGNORECASE,
+)
 
 
 def _sanitize_comictagger_output(output):
@@ -85,7 +97,7 @@ def _local_metadata_line(metadata, cvers, rorder, arating):
     fields = []
     for name in (
         'series', 'issue', 'issueCount', 'year', 'month', 'day',
-        'publisher', 'title', 'volume', 'notes',
+        'publisher', 'title', 'volume', 'web', 'notes',
     ):
         value = metadata.get(name)
         if value in (None, '', 'None', '00', '0000'):
@@ -96,6 +108,27 @@ def _local_metadata_line(metadata, cvers, rorder, arating):
         fields.append(cvers)
     fields.extend((rorder, arating))
     return ', '.join(fields)
+
+
+def _local_metadata_notes(issueid):
+    """Stamp a provider-qualified ComicVine issue identifier."""
+    return (
+        'Tagged by Mylar using info from comicvine '
+        '[Issue ID %s] urn:comicvine:4000-%s'
+    ) % (issueid, issueid)
+
+
+def _local_metadata_web(issueid):
+    """Return the canonical ComicVine issue URL for local metadata."""
+    return 'https://comicvine.gamespot.com/issue/4000-%s/' % issueid
+
+
+def local_metadata_series(series, annual=False):
+    """Return the canonical local series name for issue or annual metadata."""
+    series = str(series or '').strip()
+    if annual and 'annual' not in series.casefold():
+        return '%s Annual' % series
+    return series
 
 
 def _normalized_issue_number(value):
@@ -110,7 +143,33 @@ def _normalized_issue_number(value):
     return value.casefold()
 
 
-def validate_tagged_archive(path, expected_series=None, expected_issue=None):
+def _comicvine_issue_ids(root):
+    """Return explicit ComicVine issue identifiers from ComicInfo.xml."""
+    issue_ids = set()
+    for field, patterns in (
+        ('Web', (_COMICVINE_URL_ISSUE_RE,)),
+        (
+            'Notes',
+            (
+                _COMICVINE_URN_ISSUE_RE,
+                _COMICVINE_NOTES_ISSUE_RE,
+            ),
+        ),
+    ):
+        value = root.findtext(field) or ''
+        for pattern in patterns:
+            issue_ids.update(
+                match.group('issue_id') for match in pattern.finditer(value)
+            )
+    return issue_ids
+
+
+def validate_tagged_archive(
+    path,
+    expected_series=None,
+    expected_issue=None,
+    expected_issue_id=None,
+):
     """Prove a locally tagged CBZ is readable and contains matching metadata."""
     try:
         with zipfile.ZipFile(path, 'r') as archive:
@@ -146,10 +205,28 @@ def validate_tagged_archive(path, expected_series=None, expected_issue=None):
         != _normalized_issue_number(expected_issue)
     ):
         return False, 'ComicInfo issue mismatch: %s' % actual_issue
+    if expected_issue_id is not None:
+        expected_issue_id = str(expected_issue_id).strip()
+        comicvine_issue_ids = _comicvine_issue_ids(root)
+        if comicvine_issue_ids != {expected_issue_id}:
+            if comicvine_issue_ids:
+                return False, (
+                    'ComicInfo ComicVine issue mismatch: expected %s, found %s'
+                    % (
+                        expected_issue_id,
+                        ', '.join(sorted(comicvine_issue_ids)),
+                    )
+                )
+            return False, 'ComicInfo ComicVine issue ID is missing'
     return True, 'valid'
 
 
-def needs_local_metadata_repair(path, expected_series=None, expected_issue=None):
+def needs_local_metadata_repair(
+    path,
+    expected_series=None,
+    expected_issue=None,
+    expected_issue_id=None,
+):
     """Return whether an on-disk issue needs conversion or core metadata."""
     if not path or not os.path.isfile(path) or not str(path).lower().endswith('.cbz'):
         return True
@@ -157,6 +234,7 @@ def needs_local_metadata_repair(path, expected_series=None, expected_issue=None)
         path,
         expected_series=expected_series,
         expected_issue=expected_issue,
+        expected_issue_id=expected_issue_id,
     )
     return not valid
 
@@ -519,6 +597,7 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
             filepath,
             expected_series=local_metadata.get('series'),
             expected_issue=local_metadata.get('issue'),
+            expected_issue_id=local_metadata.get('comicvine_issue_id'),
         )
         if not valid:
             logger.warn(

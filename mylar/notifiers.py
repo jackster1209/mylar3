@@ -35,6 +35,84 @@ from email.utils import formatdate, make_msgid
 
 # This was obviously all taken from headphones with great appreciation :)
 
+
+def operational_message(
+    state,
+    series,
+    year=None,
+    issue=None,
+    issueid=None,
+    provider=None,
+    detail=None,
+):
+    """Build an action-oriented notification for Mylar's real lifecycle state."""
+    states = {
+        'queued': (
+            '🟡 QUEUED — not downloaded yet',
+            'WAIT. Mylar is handling it. Ping me if this is not READY within 2 hours.',
+        ),
+        'retrying': (
+            '🟠 RETRYING — source failed',
+            'WAIT. Mylar is trying another source; I will flag it if that also fails.',
+        ),
+        'ready': (
+            '🟢 READY — in your library',
+            'No action needed.',
+        ),
+        'action': (
+            '🔴 PING ME — Mylar needs help',
+            'Send me: “check Mylar IssueID %s”.' % (issueid or 'shown below'),
+        ),
+    }
+    heading, action = states.get(
+        state,
+        ('ℹ️ MYLAR UPDATE', 'Review the status below.'),
+    )
+    title = str(series or 'Unknown title')
+    if year not in (None, '', 'None'):
+        title += ' (%s)' % year
+    if issue not in (None, '', 'None'):
+        issue = str(issue)
+        title += ' %s' % (issue if issue.startswith('#') else '#%s' % issue)
+
+    lines = [heading, title]
+    if detail:
+        lines.append('Stage: %s' % detail)
+    if provider:
+        lines.append('Source: %s' % provider)
+    if issueid:
+        lines.append('IssueID: %s' % issueid)
+    lines.append('Action: %s' % action)
+    return '\n'.join(lines)
+
+
+def notify_operational(
+    state,
+    series,
+    year=None,
+    issue=None,
+    issueid=None,
+    provider=None,
+    detail=None,
+    imageFile=None,
+):
+    """Send an operational Telegram update when that channel is enabled."""
+    if not mylar.CONFIG.TELEGRAM_ENABLED:
+        return False
+    return TELEGRAM().notify(
+        operational_message(
+            state,
+            series,
+            year=year,
+            issue=issue,
+            issueid=issueid,
+            provider=provider,
+            detail=detail,
+        ),
+        imageFile=imageFile,
+    )
+
+
 class PROWL:
 
     keys = []

@@ -383,6 +383,53 @@ def test_pack_enabled_search_exhausts_exact_queries_before_collection(
 
 
 @pytest.mark.unit
+def test_pack_enabled_search_prefers_predictable_issue_before_indexed_pack(
+    monkeypatch,
+):
+    exact = _release_candidate('https://getcomics.test/exact')
+    collection = _release_candidate(
+        'https://getcomics.test/collection', pack=True
+    )
+    collector = SimpleNamespace(
+        check_for_results=lambda entries, *args, **kwargs: list(entries)
+    )
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.query = {'comicname': 'Example', 'issue': '1', 'year': '2024'}
+    parser.issueid = None
+    parser.comicid = None
+    parser.search_format = ['%s #%s']
+    parser.cookie_receipt = lambda: None
+    parser.direct_issue_results = lambda is_info: iter([exact])
+    indexed_calls = []
+
+    def indexed_results(is_info):
+        indexed_calls.append(True)
+        return iter([collection])
+
+    parser.indexed_pack_results = indexed_results
+    monkeypatch.setattr(
+        getcomics.search_filer, 'search_check', lambda: collector
+    )
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(PACK_PRIORITY=False, DDL_QUERY_DELAY=0),
+    )
+
+    results = parser.search(
+        is_info={
+            'chktpb': 0,
+            'IssueID': None,
+            'ComicID': None,
+            'allow_packs': True,
+        }
+    )
+
+    assert results == [exact]
+    assert indexed_calls == []
+
+
+@pytest.mark.unit
 def test_pack_enabled_search_uses_collection_after_exact_queries_fail(
     monkeypatch,
 ):
@@ -1010,6 +1057,96 @@ def test_oneoff_alias_accepts_only_safe_brand_adjective_difference():
     assert getcomics._oneoff_alias_result(
         'Giant-Size Hulk Deluxe Edition #1 (2024)', query, oneoff=True
     ) is None
+
+
+@pytest.mark.unit
+def test_oneoff_aliases_cover_provider_possessive_and_special_differences():
+    harley = {
+        'comicname': "Harley Quinn's Villain of the Year",
+        'issue': '1',
+        'year': '2019',
+    }
+    dc_special = {
+        'comicname': "DC's Year of the Villain Special",
+        'issue': '1',
+        'year': '2019',
+    }
+
+    assert "Harley Quinn Villain of the Year" in (
+        getcomics._oneoff_alias_comicnames(
+            harley['comicname'], oneoff=True
+        )
+    )
+    assert "DC's Year of the Villain" in (
+        getcomics._oneoff_alias_comicnames(
+            dc_special['comicname'], oneoff=True
+        )
+    )
+    assert getcomics._oneoff_alias_result(
+        'Harley Quinn - Villain Of The Year #1 (2019)',
+        harley,
+        oneoff=False,
+    )['series'] == harley['comicname']
+    assert getcomics._oneoff_alias_result(
+        "DC's Year Of The Villain #1 (2019)",
+        dc_special,
+        oneoff=False,
+    )['series'] == dc_special['comicname']
+    assert getcomics._oneoff_alias_result(
+        'Harley Quinn - Villain Of The Year #2 (2019)',
+        harley,
+        oneoff=True,
+    ) is None
+
+
+@pytest.mark.unit
+def test_direct_issue_probe_includes_the_issue_release_year():
+    exact_url = 'https://getcomics.org/dc/supergirl-annual-2-2019/'
+    requested_urls = []
+
+    def response_for(url, **kwargs):
+        requested_urls.append(url)
+        if url != exact_url:
+            return mock.Mock(status_code=404)
+        return mock.Mock(
+            status_code=200,
+            text=f'''<html><head>
+            <meta property="og:url" content="{exact_url}">
+            <meta property="og:title" content="Supergirl Annual #2 (2019) – GetComics">
+            <meta property="article:published_time" content="2019-11-27T00:00:00+00:00">
+            </head><body class="postid-146864">Year : 2019 | Size : 44 MB</body></html>''',
+        )
+
+    database = mock.Mock()
+    database.selectone.return_value.fetchone.return_value = {
+        'ComicPublisher': 'DC'
+    }
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.query = {
+        'comicname': 'Supergirl Annual',
+        'issue': '2',
+        'year': '2016',
+    }
+    parser.url = 'https://getcomics.org'
+    parser.headers = {}
+    parser.session = mock.Mock()
+    parser.session.get.side_effect = response_for
+    parser.pack_receipts = []
+    parser.oneoff = False
+
+    with mock.patch.object(getcomics.db, 'DBConnection', return_value=database):
+        results = list(parser.direct_issue_results({
+            'chktpb': 0,
+            'ComicID': '103836',
+            'IssueNumber': '2',
+            'UseFuzzy': None,
+            'StoreDate': '2019-11-27',
+            'IssueDate': '2020-01-01',
+        }))
+
+    assert len(results) == 1
+    assert results[0]['link'] == exact_url
+    assert exact_url in requested_urls
 
 
 def test_oneoff_direct_probe_uses_safe_brand_adjective_slug():
@@ -2222,14 +2359,21 @@ def test_remote_zip_member_supports_one_scoped_provider_filename_pattern():
 @pytest.mark.unit
 def test_remote_zip_queue_persists_integrity_metadata(monkeypatch):
     upserts = []
+    actions = []
     downloads = queue.Queue()
+
+    def record_action(query, args):
+        actions.append((query, args))
+        return SimpleNamespace(rowcount=1)
+
     monkeypatch.setattr(
         getcomics.db,
         'DBConnection',
         lambda: SimpleNamespace(
             upsert=lambda table, values, control: upserts.append(
                 (table, values, control)
-            )
+            ),
+            action=record_action,
         ),
     )
     monkeypatch.setattr(getcomics.mylar, 'DDL_QUEUE', downloads)
@@ -2254,6 +2398,14 @@ def test_remote_zip_queue_persists_integrity_metadata(monkeypatch):
         'ComicName': entry['series'],
         'comyear': '2009',
         'oneoff': False,
+        'pack': True,
+        'pack_numbers': '#1 - 5',
+        'pack_issuelist': {
+            'issues': [
+                {'issueid': 'issue'},
+                {'issueid': 'sibling-issue'},
+            ],
+        },
     }]
 
     result = parser.queue_remote_zip_download(
@@ -2264,12 +2416,36 @@ def test_remote_zip_queue_persists_integrity_metadata(monkeypatch):
         entry,
     )
 
-    assert result == {'success': True, 'site': 'GC-RemoteZip'}
+    assert result == {
+        'success': True,
+        'site': 'GC-RemoteZip',
+        'exact_member': True,
+    }
     assert upserts[0][1]['remote_zip_member'] == entry['remote_zip_member']
     assert upserts[0][1]['remote_zip_crc'] == '2006585083'
     payload = downloads.get_nowait()
     assert payload['link_type'] == 'GC-RemoteZip'
     assert payload['remote_zip_member_size'] == 10773142
+    assert comicinfo[0]['pack'] is False
+    assert comicinfo[0]['pack_numbers'] is None
+    assert comicinfo[0]['pack_issuelist'] is None
+    assert payload['comicinfo'][0]['pack'] is False
+    assert actions == [(
+        'UPDATE issues SET Status=? WHERE IssueID=? AND Status=? '
+        'AND NOT EXISTS (SELECT 1 FROM ddl_info '
+        'WHERE issueid=? AND link_type=? '
+        'AND status IN (?, ?, ?))',
+        [
+            'Wanted',
+            'sibling-issue',
+            'Snatched',
+            'sibling-issue',
+            'GC-RemoteZip',
+            'Queued',
+            'Downloading',
+            'Completed',
+        ],
+    )]
 
 
 @pytest.mark.unit

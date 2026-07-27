@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 import mylar
-from .. import db, logger, helpers
+from .. import db, logger, helpers, notifiers
 
 
 _DEFERRED_RETRIES = set()
@@ -13,6 +13,23 @@ _DEFERRED_RETRIES_LOCK = threading.Lock()
 _BACKFILL_FAILURES = {}
 _BACKFILL_LOCK = threading.Lock()
 _ACTIVE_SERIES = set()
+_ACTION_ALERTS = set()
+
+
+def _notify_action_needed(item, detail):
+    """Send one action alert per issue during the current process run."""
+    issueid = str(item.get('issueid'))
+    if issueid in _ACTION_ALERTS:
+        return False
+    _ACTION_ALERTS.add(issueid)
+    return notifiers.notify_operational(
+        'action',
+        item.get('comicname'),
+        year=item.get('seriesyear'),
+        issue=item.get('issuenumber'),
+        issueid=issueid,
+        detail=detail,
+    )
 
 
 def _queue_contains_series(work_queue, comicid):
@@ -283,6 +300,10 @@ def search_queue(queue):
                                 item['issueid'],
                             )
                             if item.get('auto_backfill'):
+                                _notify_action_needed(
+                                    item,
+                                    'provider search crashed; issue remains Wanted',
+                                )
                                 queue_next_wanted(
                                     item['comicid'],
                                     exclude_issueids=[item['issueid']],
@@ -294,6 +315,10 @@ def search_queue(queue):
                                 item.get('auto_backfill')
                                 and not (result and result.get('status'))
                             ):
+                                _notify_action_needed(
+                                    item,
+                                    'all current provider results were exhausted; issue remains Wanted',
+                                )
                                 queue_next_wanted(
                                     item['comicid'],
                                     exclude_issueids=[item['issueid']],

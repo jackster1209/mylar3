@@ -1,0 +1,16 @@
+{
+  "failures": [
+    {
+      "path": "/comics/Action Comics (2011)/Action Comics 44 (2015).cbz",
+      "issue_id": "499716",
+      "comic_id": "42563",
+      "corrupt_member": "Action Comics 044 (2015) (Digital-Empire)/Action-Comics-044-(2015)-(Digital-Empire)-010.jpg"
+    },
+    {
+      "path": "/comics/Descender (2015)/Descender 13 (2016).cbz",
+      "issue_id": "539268",
+      "comic_id": "80426",
+      "corrupt_member": "zWater.jpg"
+    }
+  ]
+}

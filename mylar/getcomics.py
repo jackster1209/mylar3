@@ -214,17 +214,31 @@ _ONEOFF_OPTIONAL_WORDS = {
 
 
 def _oneoff_alias_comicnames(comicname, oneoff=False):
-    """Return deterministic one-shot titles with one brand adjective removed."""
-    if not oneoff:
-        return []
-    words = _normalize_getcomics_text(comicname).split()
+    """Return narrow provider-title aliases, plus one-shot-only variants."""
+    normalized = _normalize_getcomics_text(comicname)
+    words = normalized.split()
     aliases = []
-    for position, word in enumerate(words):
-        if re.sub(r'[^a-z]', '', word.lower()) not in _ONEOFF_OPTIONAL_WORDS:
-            continue
-        reduced = ' '.join(words[:position] + words[position + 1:])
-        if reduced:
-            aliases.append(reduced)
+    if oneoff:
+        for position, word in enumerate(words):
+            if re.sub(r'[^a-z]', '', word.lower()) not in _ONEOFF_OPTIONAL_WORDS:
+                continue
+            reduced = ' '.join(words[:position] + words[position + 1:])
+            if reduced:
+                aliases.append(reduced)
+
+    # ComicVine and GetComics occasionally disagree only on a possessive
+    # publisher title (``Harley Quinn's`` vs ``Harley Quinn``), or on whether
+    # the generic trailing word ``Special`` is part of a one-shot's series
+    # name.  Probe only those deterministic variants; canonical URL, issue,
+    # year, and exact alias validation still apply to the returned page.
+    without_possessive = re.sub(r"(?<=[A-Za-z])['\u2019]s\b", '', normalized)
+    if without_possessive != normalized:
+        aliases.append(without_possessive)
+    without_special = re.sub(
+        r'\s+special\s*$', '', normalized, flags=re.IGNORECASE
+    )
+    if without_special != normalized:
+        aliases.append(without_special)
     return list(dict.fromkeys(aliases))
 
 
@@ -1331,9 +1345,7 @@ def _oneoff_alias_queries(comicname, issue, year, oneoff=False):
 
 
 def _oneoff_alias_result(title, query, oneoff=False):
-    """Accept an exact one-shot whose title differs by one safe adjective."""
-    if not oneoff:
-        return None
+    """Accept an exact title differing only by one approved safe alias."""
     parsed = _parse_issue_pack_title(title)
     if parsed is not None or re.search(
         r'\b(?:TPB|HC|GN|omnibus|collection|deluxe|panini)\b',
@@ -1355,17 +1367,16 @@ def _oneoff_alias_result(title, query, oneoff=False):
     if not issue or not year or not issue_matches or year not in str(title):
         return None
 
-    requested = _collection_title_tokens((query or {}).get('comicname'))
-    candidate = _collection_title_tokens(
-        re.sub(r'#\s*\d{1,4}\b', ' ', str(title))
-    )
-    requested_core = requested - _ONEOFF_OPTIONAL_WORDS
-    candidate_core = candidate - _ONEOFF_OPTIONAL_WORDS
-    if (
-        requested_core != candidate_core
-        or len(requested & candidate) < 2
-        or len(requested ^ candidate) > 1
-    ):
+    candidate_name = re.sub(r'#\s*\d{1,4}\b', ' ', str(title))
+    candidate_name = re.sub(
+        r'\(\s*(?:19|20)\d{2}\s*\)', ' ', candidate_name
+    ).strip(' -')
+    requested_name = (query or {}).get('comicname')
+    allowed_names = [requested_name]
+    allowed_names.extend(_oneoff_alias_comicnames(requested_name, oneoff))
+    if _pack_series_key(candidate_name) not in {
+        _pack_series_key(name) for name in allowed_names if name
+    }:
         return None
 
     comicname = query['comicname']
@@ -2339,6 +2350,27 @@ class GC(object):
             # degrades into 50 separate searches and downloads.  Pack title,
             # volume, year, watched bounds, and selected subrange are still
             # validated before anything is marked Snatched.
+            direct_matches = search_filer.search_check().check_for_results(
+                self.direct_issue_results(is_info),
+                is_info,
+                prefer_pack=False,
+                deprioritize_keys=failed_releases,
+            )
+            direct_matches = _prioritize_release_candidates(
+                direct_matches,
+                failed_releases,
+                prefer_pack=False,
+            )
+            if direct_matches and not _release_candidate_is_failed(
+                direct_matches[0], failed_releases
+            ):
+                logger.info(
+                    '[DDL-DIRECT-ISSUE] Found predictable issue page for %s #%s.',
+                    self.query.get('comicname'),
+                    self.query.get('issue'),
+                )
+                return direct_matches
+
             indexed_pack_matches = []
             if prefer_pack:
                 indexed_pack_matches = (
@@ -2364,27 +2396,6 @@ class GC(object):
                         self.query.get('issue'),
                     )
                     return indexed_pack_matches
-
-            direct_matches = search_filer.search_check().check_for_results(
-                self.direct_issue_results(is_info),
-                is_info,
-                prefer_pack=False,
-                deprioritize_keys=failed_releases,
-            )
-            direct_matches = _prioritize_release_candidates(
-                direct_matches,
-                failed_releases,
-                prefer_pack=False,
-            )
-            if direct_matches and not _release_candidate_is_failed(
-                direct_matches[0], failed_releases
-            ):
-                logger.info(
-                    '[DDL-DIRECT-ISSUE] Found predictable issue page for %s #%s.',
-                    self.query.get('comicname'),
-                    self.query.get('issue'),
-                )
-                return direct_matches
 
             direct_collected_matches = (
                 search_filer.search_check().check_for_results(
@@ -2727,13 +2738,25 @@ class GC(object):
             or getattr(self, 'oneoff', False)
             or (is_info or {}).get('booktype') == 'One-Shot'
         )
-        for slug in _direct_issue_slugs(
-            self.query.get('comicname'),
-            requested_issue,
-            self.query.get('year'),
-            is_info.get('UseFuzzy'),
-            title_oneoff,
-        ):
+        candidate_years = [str(self.query.get('year'))]
+        for field in ('StoreDate', 'IssueDate', 'digitaldate', 'DigitalDate'):
+            match = re.match(
+                r'^((?:19|20)\d{2})', str(is_info.get(field) or '')
+            )
+            if match and match.group(1) not in candidate_years:
+                candidate_years.append(match.group(1))
+        direct_slugs = []
+        for candidate_year in candidate_years:
+            direct_slugs.extend(
+                _direct_issue_slugs(
+                    self.query.get('comicname'),
+                    requested_issue,
+                    candidate_year,
+                    is_info.get('UseFuzzy'),
+                    title_oneoff,
+                )
+            )
+        for slug in dict.fromkeys(direct_slugs):
             for category in categories:
                 url = '%s/%s/%s/' % (self.url.rstrip('/'), category, slug)
                 response = self.session.get(
@@ -3612,6 +3635,9 @@ class GC(object):
             return {'success': False, 'links_exhausted': True}
 
         first = comicinfo[0]
+        pack_issues = (
+            (first.get('pack_issuelist') or {}).get('issues') or []
+        )
         comicid = self.comicid or first.get('ComicID')
         issueid = self.issueid or first.get('IssueID')
         oneoff = self.oneoff
@@ -3623,6 +3649,13 @@ class GC(object):
                 'refusing exact-member queue entry.'
             )
             return {'success': False, 'links_exhausted': True}
+
+        # This path queues one verified member, not the surrounding archive
+        # pack. Keep the shared match state consistent so search.verification
+        # marks only this issue as Snatched.
+        first['pack'] = False
+        first['pack_numbers'] = None
+        first['pack_issuelist'] = None
 
         mod_id = _ddl_queue_id(
             id,
@@ -3652,7 +3685,40 @@ class GC(object):
             'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
             'status': 'Queued',
         }
-        db.DBConnection().upsert('ddl_info', values, {'id': mod_id})
+        myDB = db.DBConnection()
+        myDB.upsert('ddl_info', values, {'id': mod_id})
+
+        reset_siblings = []
+        for sibling in pack_issues:
+            sibling_id = sibling.get('issueid')
+            if sibling_id in (None, issueid):
+                continue
+            result = myDB.action(
+                'UPDATE issues SET Status=? '
+                'WHERE IssueID=? AND Status=? '
+                'AND NOT EXISTS ('
+                'SELECT 1 FROM ddl_info '
+                'WHERE issueid=? AND link_type=? '
+                'AND status IN (?, ?, ?))',
+                [
+                    'Wanted',
+                    sibling_id,
+                    'Snatched',
+                    sibling_id,
+                    'GC-RemoteZip',
+                    'Queued',
+                    'Downloading',
+                    'Completed',
+                ],
+            )
+            if getattr(result, 'rowcount', 0) > 0:
+                reset_siblings.append(sibling_id)
+        if reset_siblings:
+            logger.info(
+                '[DDL-REMOTE-ZIP] Exact-member outcome superseded the pack '
+                'fallback; returned %s sibling issue status(es) to Wanted.',
+                len(reset_siblings),
+            )
 
         payload = {
             'link': entry['remote_zip_url'],
@@ -3682,7 +3748,11 @@ class GC(object):
             entry['remote_zip_member'],
             entry['remote_zip_member_size'],
         )
-        return {'success': True, 'site': 'GC-RemoteZip'}
+        return {
+            'success': True,
+            'site': 'GC-RemoteZip',
+            'exact_member': True,
+        }
 
     def parse_downloadresults(self, id, mainlink, comicinfo=None, packinfo=None, link_type_failure=None):
         try:
@@ -4153,6 +4223,63 @@ class GC(object):
                 item['site_type']: position
                 for position, item in enumerate(tmp_links)
             }
+
+            # Prove an exact range-addressable member before normal mirror
+            # preference collapses this list to one full-pack download, and
+            # before the full-pack span guard rejects an otherwise usable
+            # archive. A failed inspection changes nothing: the normal pack
+            # safety and mirror-selection paths still run below.
+            expected_years = {
+                str(value)[:4]
+                for value in (
+                    first.get('IssueDate'),
+                    first.get('StoreDate'),
+                    first.get('digitaldate'),
+                    first.get('comyear'),
+                    first.get('ComicYear'),
+                )
+                if re.match(r'^(?:19|20)\d{2}', str(value or ''))
+            }
+            for candidate in tmp_links:
+                if candidate.get('site', '').lower() not in (
+                    'pixeldrain',
+                    'download now',
+                    'mirror download',
+                    'main server',
+                ):
+                    continue
+                try:
+                    remote_member = _pixeldrain_pack_issue_member(
+                        self.session,
+                        self.headers,
+                        candidate['links'],
+                        first.get('ComicName'),
+                        first.get('IssueNumber'),
+                        expected_years,
+                    )
+                except Exception as error:
+                    logger.warn(
+                        '[DDL-REMOTE-ZIP] Unable to inspect pack mirror; '
+                        'trying the remaining safe candidates: %s',
+                        error,
+                    )
+                    continue
+                if remote_member is None:
+                    continue
+                entry = dict(first.get('entry') or {})
+                entry.update(remote_member)
+                entry.update({
+                    'series': first.get('ComicName'),
+                    'year': first.get('comyear') or first.get('ComicYear'),
+                })
+                logger.info(
+                    '[DDL-REMOTE-ZIP] Verified exact issue %s inside a '
+                    'range-addressable pack mirror; skipping the full archive.',
+                    first.get('IssueNumber'),
+                )
+                return self.queue_remote_zip_download(
+                    id, mainlink, comicinfo, None, entry
+                )
 
 
         #logger.fdebug('tmp_links: %s' % (tmp_links))

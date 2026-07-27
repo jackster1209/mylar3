@@ -1,0 +1,84 @@
+{
+  "failures": [
+    {
+      "action": "canonical_issue",
+      "path": "/comics/Batman and Robin (2009)/Batman and Robin #04.cbz",
+      "expected_series": "Batman and Robin",
+      "issue_number": "4",
+      "issue_id": "171379"
+    },
+    {
+      "action": "canonical_issue",
+      "path": "/comics/Batman and Robin (2009)/Batman and Robin #05.cbz",
+      "expected_series": "Batman and Robin",
+      "issue_number": "5",
+      "issue_id": "175094"
+    },
+    {
+      "action": "canonical_issue",
+      "path": "/comics/Batman and Robin (2009)/Batman and Robin #07.cbz",
+      "expected_series": "Batman and Robin",
+      "issue_number": "7",
+      "issue_id": "194484"
+    },
+    {
+      "action": "canonical_issue",
+      "path": "/comics/Batman and Robin (2009)/Batman and Robin #11.cbz",
+      "expected_series": "Batman and Robin",
+      "issue_number": "11",
+      "issue_id": "204462"
+    },
+    {
+      "action": "canonical_issue",
+      "path": "/comics/Batman and Robin (2009)/Batman and Robin #12.cbz",
+      "expected_series": "Batman and Robin",
+      "issue_number": "12",
+      "issue_id": "212152"
+    },
+    {
+      "action": "canonical_issue",
+      "path": "/comics/StoryArcs/Path To X of Swords (2020)/003-X-Force 012 (2020) (Digital) (Zone-Empire).cbz",
+      "expected_series": "X-Force",
+      "issue_number": "12",
+      "issue_id": "797987"
+    },
+    {
+      "action": "canonical_issue",
+      "path": "/comics/StoryArcs/X of Swords (2020 - 2021)/008-X-Force 013 (2020) (Digital) (Zone-Empire).cbz",
+      "expected_series": "X-Force",
+      "issue_number": "13",
+      "issue_id": "807580"
+    },
+    {
+      "action": "canonical_issue",
+      "path": "/comics/StoryArcs/X of Swords (2020 - 2021)/013-X-Force 014 (2021) (Digital) (Zone-Empire).cbz",
+      "expected_series": "X-Force",
+      "issue_number": "14",
+      "issue_id": "819097"
+    },
+    {
+      "action": "canonical_issue",
+      "path": "/comics/Wolverine (2020)/Wolverine 7 (2021).cbr",
+      "expected_series": "Wolverine",
+      "issue_number": "7",
+      "issue_id": "817706"
+    },
+    {
+      "action": "collected_edition",
+      "path": "/comics/Catwoman Lonely City (2021)/Catwoman - Lonely City (2022) (SD-Digital TPB).cbz",
+      "expected_series": "Catwoman: Lonely City",
+      "issue_number": "None",
+      "title": "Catwoman: Lonely City",
+      "year": "2022",
+      "metadata_member": "ComicInfo.xml"
+    },
+    {
+      "action": "collected_edition",
+      "path": "/comics/Monstress (2015)/Monstress Vol. 8 - Inferno (2023).cbz",
+      "expected_series": "Monstress",
+      "issue_number": "None",
+      "title": "Inferno",
+      "metadata_member": "Monstress v08 - Inferno (2023) (Digital) (XRA-Empire)/ComicInfo.xml"
+    }
+  ]
+}

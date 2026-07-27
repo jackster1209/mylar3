@@ -3522,10 +3522,9 @@ class PostProcessor(object):
                             'publisher': publisher,
                             'title': issuenzb['IssueName'],
                             'volume': vol_label,
-                            'notes': (
-                                'Tagged by Mylar from local series metadata. '
-                                '[Issue ID %s]' % issueid
-                            ),
+                            'comicvine_issue_id': issueid,
+                            'web': cmtagmylar._local_metadata_web(issueid),
+                            'notes': cmtagmylar._local_metadata_notes(issueid),
                         }
                     if ml is None:
                         pcheck = cmtagmylar.run(self.nzb_folder, issueid=issueid, comversion=vol_label, filename=os.path.join(odir, ofilename), readingorder=readingorder, agerating=agerating, local_metadata=local_metadata)
@@ -4010,8 +4009,15 @@ class PostProcessor(object):
                 pushbullet.notify(prline=prline, prline2=prline2, module=module)
 
             if mylar.CONFIG.TELEGRAM_ENABLED:
-                telegram = notifiers.TELEGRAM()
-                telegram.notify(prline2, imageFile)
+                notifiers.notify_operational(
+                    'ready',
+                    series,
+                    year=issueyear,
+                    issue=issuenumOG,
+                    issueid=issueid,
+                    detail='downloaded, archive-checked, post-processed, and moved',
+                    imageFile=imageFile,
+                )
 
             if mylar.CONFIG.SLACK_ENABLED:
                 slack = notifiers.SLACK()

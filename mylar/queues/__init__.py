@@ -1,6 +1,7 @@
 """Queue worker package."""
 
 from .ddl import (
+    audit_stuck_downloads,
     ddl_cleanup,
     ddl_downloader,
     ddl_worker_count,
@@ -15,6 +16,7 @@ from .utils import QueueInfo, queue_info
 
 __all__ = [
     "ddl_downloader",
+    "audit_stuck_downloads",
     "ddl_cleanup",
     "ddl_worker_count",
     "recover_persisted_downloads",

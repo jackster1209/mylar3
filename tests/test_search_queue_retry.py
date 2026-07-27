@@ -90,6 +90,85 @@ def test_getcomics_release_throttle_propagates_to_search_worker(monkeypatch):
     assert exc.value.retry_after == 75
 
 
+def test_exact_remote_member_never_marks_pack_siblings_snatched(monkeypatch):
+    found = []
+    monkeypatch.setattr(search, 'nzbname_create', lambda *args, **kwargs: 'Pack')
+    monkeypatch.setattr(
+        search,
+        'searcher',
+        mock.Mock(
+            side_effect=[
+                'ddl-fail',
+                {
+                    'nzbid': 'pack-release',
+                    'nzbname': 'Pack',
+                    'sent_to': 'DDL(GetComics)',
+                    'SARC': None,
+                    'alt_nzbname': None,
+                    't_hash': None,
+                    'exact_member': False,
+                },
+            ]
+        ),
+    )
+    monkeypatch.setattr(search.updater, 'nzblog', lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        search.updater,
+        'foundsearch',
+        lambda comicid, issueid, **kwargs: found.append(issueid),
+    )
+    monkeypatch.setattr(search, 'notify_snatch', lambda *args, **kwargs: None)
+    monkeypatch.setattr(mylar, 'LOG_LEVEL', 0, raising=False)
+
+    def match(release_id):
+        return {
+            'downloadit': True,
+            'chkit': None,
+            'ComicTitle': 'Example #2',
+            'entry': {
+                'id': release_id,
+                'link': 'https://getcomics.example/%s' % release_id,
+            },
+            'nzbprov': 'DDL(GetComics)',
+            'IssueID': 'requested',
+            'ComicID': 'comic',
+            'tmpprov': 'DDL(GetComics)',
+            'newznab': None,
+            'torznab': None,
+            'provider_stat': {'type': 'DDL'},
+            'pack': True,
+            'pack_numbers': '#1 - 5',
+            'pack_issuelist': {
+                'exact_member_required': True,
+                'issues': [
+                    {'issueid': 'requested'},
+                    {'issueid': 'sibling'},
+                ],
+            },
+            'nzbid': release_id,
+            'comyear': '2024',
+        }
+
+    is_info = {
+        'nzbprov': 'DDL(GetComics)',
+        'RSS': False,
+        'foundc': {'status': False, 'info': None},
+        'SARC': None,
+        'IssueArcID': None,
+        'ComicName': 'Example',
+        'ComicYear': '2024',
+        'ComicID': 'comic',
+        'IssueID': 'requested',
+        'IssueNumber': '2',
+        'oneoff': False,
+        'smode': 'series',
+    }
+
+    search.verification([match('failed'), match('exact')], is_info)
+
+    assert found == ['requested']
+
+
 def test_queue_next_wanted_advances_oldest_viable_issue(monkeypatch):
     database = mock.Mock()
     comic = {

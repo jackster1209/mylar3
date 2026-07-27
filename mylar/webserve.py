@@ -8271,7 +8271,10 @@ class WebInterface(object):
             if local_enabled:
                 issue_date = str(issuedata['IssueDate'] or '')
                 local_metadata = {
-                    'series': comicname,
+                    'series': cmtagmylar.local_metadata_series(
+                        comicname,
+                        annual=issue_table == 'annuals',
+                    ),
                     'issue': issuedata['Issue_Number'],
                     'year': issue_date[:4] or seriesyear,
                     'month': issue_date[5:7],
@@ -8279,10 +8282,9 @@ class WebInterface(object):
                     'publisher': issuedata['Publisher'],
                     'title': issuedata['IssueName'],
                     'volume': vol_label,
-                    'notes': (
-                        'Tagged by Mylar from local series metadata. '
-                        '[Issue ID %s]' % issueid
-                    ),
+                    'comicvine_issue_id': issueid,
+                    'web': cmtagmylar._local_metadata_web(issueid),
+                    'notes': cmtagmylar._local_metadata_notes(issueid),
                 }
 
             metaresponse = cmtagmylar.run(dirName, issueid=issueid, filename=filename, comversion=vol_label, manualmeta=True, readingorder=readingorder, agerating=agerating, local_metadata=local_metadata)
@@ -8308,6 +8310,7 @@ class WebInterface(object):
                     metaresponse,
                     expected_series=comicname,
                     expected_issue=issuedata['Issue_Number'],
+                    expected_issue_id=issueid,
                 )
                 if not valid:
                     raise ValueError(reason)
@@ -8498,8 +8501,12 @@ class WebInterface(object):
                     )
                     if cmtagmylar.needs_local_metadata_repair(
                         path,
-                        expected_series=comic['ComicName'],
+                        expected_series=cmtagmylar.local_metadata_series(
+                            comic['ComicName'],
+                            annual=table == 'annuals',
+                        ),
                         expected_issue=issue['Issue_Number'],
+                        expected_issue_id=issue['IssueID'],
                     ):
                         candidates.append(str(issue['IssueID']))
         except Exception:

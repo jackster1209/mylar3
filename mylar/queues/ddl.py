@@ -11,7 +11,7 @@ import zipfile
 import mylar
 from remotezip import RemoteZip
 from .. import logger, helpers
-from mylar import db, getcomics
+from mylar import db, getcomics, notifiers
 from mylar.downloaders import mediafire, mega, pixeldrain
 
 
@@ -19,6 +19,7 @@ _DOWNLOAD_LOCKS = {}
 _DOWNLOAD_LOCKS_GUARD = threading.Lock()
 _RATE_LIMIT_UNTIL = 0.0
 _RATE_LIMIT_GUARD = threading.Lock()
+_STUCK_ALERTED = set()
 
 
 def _extend_rate_limit_backoff(seconds):
@@ -1106,11 +1107,84 @@ def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
     ddl_cleanup(item['id'])
     from mylar.queues import search as search_queue
 
+    notifiers.notify_operational(
+        'retrying',
+        item.get('series'),
+        year=item.get('year'),
+        issue=(item.get('comicinfo') or [{}])[0].get('IssueNumber'),
+        issueid=item.get('issueid'),
+        provider='DDL / GetComics',
+        detail='all mirrors for this release failed; queued a fresh provider search',
+    )
     search_queue.queue_next_wanted(
         item['comicid'],
         preferred_issueid=item['issueid'],
         reason='exhausted download mirrors',
     )
+
+
+def audit_stuck_downloads(max_age_minutes=120):
+    """Alert once when queued or snatched work has made no progress."""
+    try:
+        max_age_minutes = max(15, int(max_age_minutes))
+    except (TypeError, ValueError):
+        max_age_minutes = 120
+    cutoff = (
+        datetime.datetime.now() - datetime.timedelta(minutes=max_age_minutes)
+    ).strftime('%Y-%m-%d %H:%M:%S')
+    myDB = db.DBConnection()
+    stale = list(
+        myDB.select(
+            """
+            SELECT d.ID AS alert_id, d.issueid, d.series, d.year,
+                   d.status, d.updated_date, i.Issue_Number
+              FROM ddl_info d
+              LEFT JOIN issues i ON i.IssueID=d.issueid
+             WHERE d.status IN ('Queued', 'Downloading')
+               AND datetime(d.updated_date) <= datetime(?)
+            """,
+            [cutoff],
+        )
+    )
+    stale.extend(
+        myDB.select(
+            """
+            SELECT 'orphan-' || s.IssueID AS alert_id, s.IssueID AS issueid,
+                   s.ComicName AS series, c.ComicYear AS year,
+                   'Snatched without an active download' AS status,
+                   s.DateAdded AS updated_date, s.Issue_Number
+              FROM snatched s
+              LEFT JOIN comics c ON c.ComicID=s.ComicID
+             WHERE s.Status='Snatched'
+               AND datetime(s.DateAdded) <= datetime(?)
+               AND NOT EXISTS (
+                   SELECT 1 FROM ddl_info d
+                    WHERE d.issueid=s.IssueID
+                      AND d.status IN ('Queued', 'Downloading')
+               )
+            """,
+            [cutoff],
+        )
+    )
+
+    current = set()
+    for item in stale:
+        key = str(item['alert_id'])
+        current.add(key)
+        if key in _STUCK_ALERTED:
+            continue
+        notifiers.notify_operational(
+            'action',
+            item['series'],
+            year=item['year'],
+            issue=item['Issue_Number'],
+            issueid=item['issueid'],
+            detail='%s has not advanced since %s'
+            % (item['status'], item['updated_date']),
+        )
+        _STUCK_ALERTED.add(key)
+    _STUCK_ALERTED.intersection_update(current)
+    return len(stale)
 
 
 def _remove_failed_download_artifact(path):
