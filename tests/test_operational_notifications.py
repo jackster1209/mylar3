@@ -1,6 +1,7 @@
 from unittest import mock
 
 from mylar import notifiers
+from mylar import helpers
 from mylar.queues import ddl
 from mylar.queues import search as search_queue
 
@@ -93,7 +94,11 @@ def test_stuck_watchdog_alerts_once_and_clears_resolved_state(monkeypatch):
         'Issue_Number': '4',
     }
     database = mock.Mock()
-    database.select.side_effect = [[row], [], [row], [], [], []]
+    database.select.side_effect = [
+        [row], [], [],
+        [row], [], [],
+        [], [], [],
+    ]
     sent = []
     monkeypatch.setattr(ddl.db, 'DBConnection', lambda: database)
     monkeypatch.setattr(
@@ -108,3 +113,31 @@ def test_stuck_watchdog_alerts_once_and_clears_resolved_state(monkeypatch):
     assert len(sent) == 1
     assert ddl.audit_stuck_downloads(120) == 0
     assert ddl._STUCK_ALERTED == set()
+
+    orphan_query = database.select.call_args_list[1].args[0]
+    annual_query = database.select.call_args_list[2].args[0]
+    assert "JOIN issues i ON i.IssueID=s.IssueID" in orphan_query
+    assert "i.Status='Snatched'" in orphan_query
+    assert "JOIN annuals a ON a.IssueID=s.IssueID" in annual_query
+    assert "a.Status='Snatched'" in annual_query
+
+
+def test_job_history_ignores_auxiliary_watchdog(monkeypatch):
+    class WatchdogJob:
+        def __str__(self):
+            return (
+                'DDL Notification Watchdog (trigger: interval[0:15:00], '
+                'next run at: 2026-07-27 17:18:53 UTC)'
+            )
+
+    database = mock.Mock()
+    monkeypatch.setattr(helpers.db, 'DBConnection', lambda: database)
+    monkeypatch.setattr(
+        helpers.mylar,
+        'SCHED',
+        mock.Mock(get_jobs=lambda: [WatchdogJob()]),
+    )
+
+    helpers.job_management(write=True)
+
+    database.upsert.assert_not_called()

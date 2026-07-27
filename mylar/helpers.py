@@ -3329,6 +3329,12 @@ def job_management(write=False, job=None, last_run_completed=None, current_run=N
             else:
                 mylar.MONITOR_STATUS = 'Paused'
             sched_status = mylar.MONITOR_STATUS
+        else:
+            # Auxiliary fork jobs (for example the DDL notification watchdog)
+            # manage no user-facing scheduler state or jobhistory timestamps.
+            # Ignore them here instead of reusing uninitialized values from
+            # one of the six legacy managed jobs.
+            continue
 
         #jobname = jobinfo[:jobinfo.find('(')-1].strip()
         #logger.fdebug('jobinfo: %s' % jobinfo)

@@ -1149,12 +1149,39 @@ def audit_stuck_downloads(max_age_minutes=120):
     stale.extend(
         myDB.select(
             """
-            SELECT 'orphan-' || s.IssueID AS alert_id, s.IssueID AS issueid,
+            SELECT 'orphan-issue-' || s.IssueID AS alert_id,
+                   s.IssueID AS issueid,
                    s.ComicName AS series, c.ComicYear AS year,
                    'Snatched without an active download' AS status,
                    s.DateAdded AS updated_date, s.Issue_Number
               FROM snatched s
-              LEFT JOIN comics c ON c.ComicID=s.ComicID
+              JOIN issues i ON i.IssueID=s.IssueID
+                           AND i.Status='Snatched'
+              LEFT JOIN comics c ON c.ComicID=i.ComicID
+             WHERE s.Status='Snatched'
+               AND datetime(s.DateAdded) <= datetime(?)
+               AND NOT EXISTS (
+                   SELECT 1 FROM ddl_info d
+                    WHERE d.issueid=s.IssueID
+                      AND d.status IN ('Queued', 'Downloading')
+               )
+            """,
+            [cutoff],
+        )
+    )
+    stale.extend(
+        myDB.select(
+            """
+            SELECT 'orphan-annual-' || s.IssueID AS alert_id,
+                   s.IssueID AS issueid,
+                   s.ComicName AS series, c.ComicYear AS year,
+                   'Snatched annual without an active download' AS status,
+                   s.DateAdded AS updated_date, s.Issue_Number
+              FROM snatched s
+              JOIN annuals a ON a.IssueID=s.IssueID
+                            AND a.Status='Snatched'
+                            AND NOT a.Deleted
+              LEFT JOIN comics c ON c.ComicID=a.ComicID
              WHERE s.Status='Snatched'
                AND datetime(s.DateAdded) <= datetime(?)
                AND NOT EXISTS (

@@ -158,9 +158,11 @@ Last reviewed against upstream `nightly`: **2026-07-27**
     library.
   - `PING ME` means automation needs intervention and includes the exact
     IssueID to provide to an agent.
-- A 15-minute watchdog sends one action alert for DDL jobs or orphaned
-  `Snatched` rows that have made no progress for two hours. Alerts are
-  deduplicated within the running process.
+- A 15-minute watchdog sends one action alert for DDL jobs or currently
+  `Snatched` issues/annuals that have made no progress for two hours. Historical
+  snatch records for removed, Archived, Wanted, or Downloaded issues are never
+  actionable and are ignored. Alerts are deduplicated within the running
+  process.
 - Successful imports arriving within 45 seconds are summarized in one `READY`
   message. Pack imports use the same batching path, so automatic recovery cannot
   produce bursts of per-issue queue and completion notices.
