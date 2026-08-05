@@ -79,8 +79,14 @@ def _issue_search_number(issue, default_key='Issue_Number'):
 
 
 def _search_as_unnumbered_one_shot(booktype, comicname, issue_number):
-    """Only discard #1, not an explicit alternate number, for one-shots."""
-    if booktype != 'One-Shot' and 'annual' not in comicname.lower():
+    """Only discard #1, not an explicit alternate number, for one-shots.
+
+    Annuals are numbered releases even when ComicVine models a standalone
+    annual as a regular ``Print`` series. Treating every title containing
+    ``Annual`` as an unnumbered one-shot prevents exact ``#1`` provider
+    matches and predictable URL probes.
+    """
+    if booktype != 'One-Shot':
         return False
     if issue_number is None:
         return True

@@ -213,7 +213,7 @@ _ONEOFF_OPTIONAL_WORDS = {
 }
 
 
-def _oneoff_alias_comicnames(comicname, oneoff=False):
+def _oneoff_alias_comicnames(comicname, oneoff=False, year=None):
     """Return narrow provider-title aliases, plus one-shot-only variants."""
     normalized = _normalize_getcomics_text(comicname)
     words = normalized.split()
@@ -239,6 +239,38 @@ def _oneoff_alias_comicnames(comicname, oneoff=False):
     )
     if without_special != normalized:
         aliases.append(without_special)
+
+    # ComicVine can omit the release year from a standalone annual's series
+    # name while GetComics places it directly beside ``Annual`` (for example,
+    # ``Superman Annual: Year One Thousand`` versus
+    # ``Superman 2026 Annual - Year One Thousand``). Add only the two adjacent
+    # year placements and retain exact issue/year checks at result validation.
+    annual_year = str(year or '')
+    if (
+        re.fullmatch(r'(?:19|20)\d{2}', annual_year)
+        and re.search(r'\bannual\b', normalized, re.IGNORECASE)
+        and not re.search(
+            r'\b%s\b' % re.escape(annual_year), normalized
+        )
+    ):
+        aliases.append(
+            re.sub(
+                r'\bannual\b',
+                '%s Annual' % annual_year,
+                normalized,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        )
+        aliases.append(
+            re.sub(
+                r'\bannual\b',
+                'Annual %s' % annual_year,
+                normalized,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        )
     return list(dict.fromkeys(aliases))
 
 
@@ -271,7 +303,7 @@ def _direct_issue_slugs(
     # provider omits (for example, Giant-Size Incredible Hulk vs Giant-Size
     # Hulk). Only one-shots receive this extra probe, and the returned page
     # still has to pass canonical URL plus exact title/issue/year validation.
-    for alias in _oneoff_alias_comicnames(comicname, oneoff):
+    for alias in _oneoff_alias_comicnames(comicname, oneoff, year):
         alias_slug = _getcomics_slug(alias)
         if alias_slug and alias_slug not in comic_slugs:
             comic_slugs.append(alias_slug)
@@ -1340,7 +1372,7 @@ def _oneoff_alias_queries(comicname, issue, year, oneoff=False):
         return []
     return [
         '%s #%s (%s)' % (alias, issue, year)
-        for alias in _oneoff_alias_comicnames(comicname, oneoff)
+        for alias in _oneoff_alias_comicnames(comicname, oneoff, year)
     ]
 
 
@@ -1364,7 +1396,16 @@ def _oneoff_alias_result(title, query, oneoff=False):
         )
     except (TypeError, ValueError):
         issue_matches = False
-    if not issue or not year or not issue_matches or year not in str(title):
+    title_year = re.search(
+        r'\(\s*((?:19|20)\d{2})\s*\)\s*$', str(title)
+    )
+    if (
+        not issue
+        or not year
+        or not issue_matches
+        or title_year is None
+        or title_year.group(1) != year
+    ):
         return None
 
     candidate_name = re.sub(r'#\s*\d{1,4}\b', ' ', str(title))
@@ -1373,7 +1414,9 @@ def _oneoff_alias_result(title, query, oneoff=False):
     ).strip(' -')
     requested_name = (query or {}).get('comicname')
     allowed_names = [requested_name]
-    allowed_names.extend(_oneoff_alias_comicnames(requested_name, oneoff))
+    allowed_names.extend(
+        _oneoff_alias_comicnames(requested_name, oneoff, year)
+    )
     if _pack_series_key(candidate_name) not in {
         _pack_series_key(name) for name in allowed_names if name
     }:

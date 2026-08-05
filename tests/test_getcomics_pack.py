@@ -1100,6 +1100,46 @@ def test_oneoff_aliases_cover_provider_possessive_and_special_differences():
 
 
 @pytest.mark.unit
+def test_annual_alias_accepts_only_adjacent_matching_release_year():
+    query = {
+        'comicname': 'Superman Annual: Year One Thousand',
+        'issue': '1',
+        'year': '2026',
+    }
+    provider_title = 'Superman 2026 Annual - Year One Thousand #1 (2026)'
+
+    aliases = getcomics._oneoff_alias_comicnames(
+        query['comicname'], oneoff=False, year=query['year']
+    )
+    assert 'Superman 2026 Annual: Year One Thousand' in aliases
+    assert getcomics._oneoff_alias_result(
+        provider_title, query, oneoff=False
+    )['series'] == query['comicname']
+    assert getcomics._oneoff_alias_result(
+        provider_title.replace('#1', '#2'), query, oneoff=False
+    ) is None
+    assert getcomics._oneoff_alias_result(
+        provider_title.replace('(2026)', '(2025)'), query, oneoff=False
+    ) is None
+    assert getcomics._oneoff_alias_result(
+        'Batman 2026 Annual - Year One Thousand #1 (2026)',
+        query,
+        oneoff=False,
+    ) is None
+
+
+@pytest.mark.unit
+def test_annual_year_alias_adds_predictable_issue_slug():
+    slugs = getcomics._direct_issue_slugs(
+        'Superman Annual: Year One Thousand', '1', '2026'
+    )
+
+    assert (
+        'superman-2026-annual-year-one-thousand-1-2026' in slugs
+    )
+
+
+@pytest.mark.unit
 def test_direct_issue_probe_includes_the_issue_release_year():
     exact_url = 'https://getcomics.org/dc/supergirl-annual-2-2019/'
     requested_urls = []

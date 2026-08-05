@@ -684,3 +684,6 @@ def test_one_shot_keeps_explicit_alternate_issue_number():
     )
     assert search._search_as_unnumbered_one_shot('One-Shot', 'JSA', '1')
     assert not search._search_as_unnumbered_one_shot('Print', 'JSA', '1')
+    assert not search._search_as_unnumbered_one_shot(
+        'Print', 'Superman Annual: Year One Thousand', '1'
+    )

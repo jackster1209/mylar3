@@ -144,6 +144,12 @@ Last reviewed against upstream `nightly`: **2026-07-27**
   canonical `#0`/`#1` also remains available to final result
   verification even while Mylar uses its historical unnumbered one-shot query,
   so exact FCBD collection members are not discovered and then rejected.
+- Numbered annual series retain their canonical issue number instead of being
+  treated as unnumbered one-shots solely because `Annual` appears in the
+  title. GetComics matching accepts the narrowly bounded publisher form that
+  places the exact release year immediately beside `Annual` and probes that
+  predictable URL, while exact issue/year verification and collection
+  rejection remain mandatory.
 - The custom image is published only after the complete regression suite passes.
 
 ## Notifications and operator signals
