@@ -225,7 +225,9 @@ Last reviewed against upstream `nightly`: **2026-08-06**
   whole table. Pull List uses paginated DataTables rendering and native lazy
   image decoding without applying layout containment to table rows.
 - The fixed desktop header uses the available viewport width and compact link
-  spacing so Search, Wanted, Acquisition, and Settings no longer overlap.
+  spacing so Search, Wanted, Acquisition, and Settings no longer overlap. Its
+  stylesheet URL follows the file modification timestamp so browser caches do
+  not preserve an obsolete layout after a custom image update.
 - Compressible HTML, JSON, JavaScript, CSS, and SVG responses use HTTP gzip;
   this is especially material for the action-rich Pull List page.
 - Shared frontend helpers register optional DataTables sort extensions only on

@@ -76,7 +76,10 @@ def test_pull_toolbar_has_distinct_refresh_actions_and_valid_row_markup():
 
 def test_desktop_header_has_room_for_search_and_every_nav_link():
     stylesheet = Path('data/interfaces/default/css/style.css').read_text()
+    base_template = Path('data/interfaces/default/base.html').read_text()
 
     assert 'max-width: 1180px;' in stylesheet
     assert 'width: calc(100% - 24px);' in stylesheet
     assert 'padding: 7px 10px;' in stylesheet
+    assert "os.path.getmtime" in base_template
+    assert 'style.css?v=${style_version}' in base_template

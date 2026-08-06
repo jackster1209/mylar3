@@ -1,5 +1,12 @@
 <%
+	import os
 	import mylar
+	try:
+		style_version = int(os.path.getmtime(os.path.join(
+			mylar.PROG_DIR, 'data', 'interfaces', interface, 'css', 'style.css'
+		)))
+	except (AttributeError, OSError, TypeError):
+		style_version = mylar.CURRENT_VERSION
 %>
 <!doctype html>
 <!--[if lt IE 7 ]> <html lang="en" class="no-js ie6"> <![endif]-->
@@ -18,7 +25,7 @@
 	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 	
 	<link rel="apple-touch-icon" href="images/mylarlogo.png" />
-        <link rel="stylesheet" type="text/css" href="interfaces/${interface}/css/style.css?v=${mylar.CURRENT_VERSION}" />
+	<link rel="stylesheet" type="text/css" href="interfaces/${interface}/css/style.css?v=${style_version}" />
 	<link rel="stylesheet" href="interfaces/${interface}/css/jquery-ui.css">
 	<link rel="icon" href="images/favicon.ico" type="image/x-icon" />
 	<link rel="shortcut icon" href="images/favicon.ico" type="image/x-icon" />
