@@ -9,6 +9,7 @@ RUN pip install --no-cache-dir remotezip==0.12.3
 # fixes to disappear from GHCR whenever their caller or helper was omitted.
 COPY mylar/ /app/mylar3/mylar/
 COPY data/interfaces/default/ /app/mylar3/data/interfaces/default/
+COPY data/js/plugins.js /app/mylar3/data/js/plugins.js
 
 # The local checkout may use a restrictive umask. Ensure copied source remains
 # readable by the unprivileged LinuxServer runtime user.
@@ -16,3 +17,4 @@ RUN find /app/mylar3/mylar -type d -exec chmod 0755 {} + \
     && find /app/mylar3/mylar -type f -name '*.py' -exec chmod 0644 {} + \
     && find /app/mylar3/data/interfaces/default -type d -exec chmod 0755 {} + \
     && find /app/mylar3/data/interfaces/default -type f -exec chmod 0644 {} +
+RUN chmod 0644 /app/mylar3/data/js/plugins.js
