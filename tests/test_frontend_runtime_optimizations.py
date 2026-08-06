@@ -78,6 +78,7 @@ def test_pull_toolbar_has_distinct_refresh_actions_and_valid_row_markup():
     assert 'Scheduler:' in template
     assert 'Last attempt:' in template
     assert 'Resume it in Manage.' in template
+    assert template.count('width: 100%;') >= 2
     assert '<a name="${weekly[' not in template
     assert 'content-visibility:auto' not in template
 
