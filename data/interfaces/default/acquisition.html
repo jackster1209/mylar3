@@ -47,7 +47,12 @@ function loadAcquisition() {
         var attention = data.recovery.stranded_snatched.length+' stranded Snatched issue(s), '+data.recovery.stale_jobs.length+' stale background job(s), '+data.validation_failures.length+' validation failure(s).';
         if (data.maintenance) attention += ' Last maintenance: '+data.maintenance.status+' at '+(data.maintenance.finished_at || data.maintenance.started_at)+'.';
         $('#acquisition_attention').text(attention);
-        var routes = (data.performance.routes || []).slice(0, 8).map(function(r){ return safe(r.route)+': '+r.avg_ms+' ms avg / '+r.max_ms+' ms max'; });
+        var persisted = (data.performance.current_24h || {}).routes || [];
+        var live = (data.performance.live || {}).routes || [];
+        var routes = (persisted.length ? persisted : live).slice(0, 8).map(function(r){
+            var comparison = r.avg_change_pct == null ? '' : ' / '+(r.avg_change_pct >= 0 ? '+' : '')+r.avg_change_pct+'% vs prior 24h';
+            return safe(r.route)+': '+r.avg_ms+' ms avg / p50 '+r.p50_ms+' / p95 '+r.p95_ms+' / p99 '+r.p99_ms+' ms'+comparison;
+        });
         $('#performance_hotspots').html(routes.length ? '<ul><li>'+routes.join('</li><li>')+'</li></ul>' : 'Telemetry is collecting; refresh after using Mylar.');
     });
 }

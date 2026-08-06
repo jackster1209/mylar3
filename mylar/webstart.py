@@ -85,19 +85,27 @@ def initialize(options):
         },
         '/interfaces': {
             'tools.staticdir.on': True,
-            'tools.staticdir.dir': "interfaces"
+            'tools.staticdir.dir': "interfaces",
+            'tools.response_headers.on': True,
+            'tools.response_headers.headers': [('Cache-Control', 'public, max-age=3600, must-revalidate')]
         },
         '/images': {
             'tools.staticdir.on': True,
-            'tools.staticdir.dir': "images"
+            'tools.staticdir.dir': "images",
+            'tools.response_headers.on': True,
+            'tools.response_headers.headers': [('Cache-Control', 'public, max-age=3600, must-revalidate')]
         },
         '/css': {
             'tools.staticdir.on': True,
-            'tools.staticdir.dir': "css"
+            'tools.staticdir.dir': "css",
+            'tools.response_headers.on': True,
+            'tools.response_headers.headers': [('Cache-Control', 'public, max-age=3600, must-revalidate')]
         },
         '/js': {
             'tools.staticdir.on': True,
-            'tools.staticdir.dir': "js"
+            'tools.staticdir.dir': "js",
+            'tools.response_headers.on': True,
+            'tools.response_headers.headers': [('Cache-Control', 'public, max-age=3600, must-revalidate')]
         },
         '/favicon.ico': {
             'tools.staticfile.on': True,
@@ -105,7 +113,15 @@ def initialize(options):
         },
         '/cache': {
             'tools.staticdir.on': True,
-            'tools.staticdir.dir': mylar.CONFIG.CACHE_DIR
+            'tools.staticdir.dir': mylar.CONFIG.CACHE_DIR,
+            'tools.response_headers.on': True,
+            'tools.response_headers.headers': [('Cache-Control', 'public, max-age=300, must-revalidate')]
+        },
+        '/cache/thumbnails': {
+            'tools.staticdir.on': True,
+            'tools.staticdir.dir': os.path.join(mylar.CONFIG.CACHE_DIR, 'thumbnails'),
+            'tools.response_headers.on': True,
+            'tools.response_headers.headers': [('Cache-Control', 'public, max-age=31536000, immutable')]
         }
     }
 

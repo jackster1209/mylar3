@@ -4,6 +4,7 @@ import datetime
 import json
 import os
 
+import mylar
 from mylar import db, search_cache
 
 
@@ -57,12 +58,15 @@ def prune_ephemeral(database=None, now=None):
         'DELETE FROM sql_performance WHERE recorded_at < ?',
         [((now or datetime.datetime.now(datetime.timezone.utc)) - datetime.timedelta(days=30)).isoformat()],
     )
+    from mylar import thumbnail_cache
+
     return {
         'expired_requests': removed_requests,
         'expired_result_rows': max(0, cursor.rowcount),
         'expired_decisions': max(0, decisions.rowcount),
         'expired_route_metrics': max(0, route_metrics.rowcount),
         'expired_sql_metrics': max(0, sql_metrics.rowcount),
+        'expired_thumbnails': thumbnail_cache.prune(mylar.CONFIG.CACHE_DIR),
     }
 
 
@@ -82,16 +86,26 @@ def _sample_archives(database, limit=5):
 
     rows = database.select(
         """
+        WITH candidates AS (
         SELECT i.IssueID, i.ComicID, i.ComicName, i.Issue_Number, i.Location,
-               c.ComicLocation, 0 AS annual
+               c.ComicLocation, 0 AS annual, i.DateAdded
           FROM issues i JOIN comics c ON c.ComicID=i.ComicID
          WHERE i.Status='Downloaded' AND i.Location IS NOT NULL
         UNION ALL
         SELECT a.IssueID, a.ComicID, a.ComicName, a.Issue_Number, a.Location,
-               c.ComicLocation, 1 AS annual
+               c.ComicLocation, 1 AS annual, a.DateAdded
           FROM annuals a JOIN comics c ON c.ComicID=a.ComicID
          WHERE a.Status='Downloaded' AND a.Location IS NOT NULL AND NOT a.Deleted
-         ORDER BY IssueID DESC LIMIT ?
+        )
+        SELECT candidates.*
+          FROM candidates
+          LEFT JOIN acquisition_validation validation
+            ON validation.IssueID=candidates.IssueID
+         ORDER BY CASE WHEN validation.validated_at IS NULL THEN 0 ELSE 1 END,
+                  validation.validated_at ASC,
+                  candidates.DateAdded DESC,
+                  candidates.IssueID DESC
+         LIMIT ?
         """,
         [max(1, int(limit))],
     )

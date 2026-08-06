@@ -59,7 +59,35 @@ def test_performance_aggregates_routes_and_redacts_numeric_literals():
     summary = performance.summary()
     assert summary['routes'][0]['count'] == 2
     assert summary['routes'][0]['avg_ms'] == 50
+    assert summary['routes'][0]['p50_ms'] == 50
+    assert summary['routes'][0]['p95_ms'] == 72.5
+    assert summary['routes'][0]['p99_ms'] == 74.5
     assert '1183005' not in summary['sql'][0]['query_sample']
+
+
+def test_performance_flush_persists_percentiles_and_reports_24h_change():
+    database = Database()
+    database.connection.executescript('''
+        CREATE TABLE route_performance(route TEXT, recorded_at TEXT, count INTEGER,
+            avg_ms REAL, max_ms REAL, p50_ms REAL, p95_ms REAL, p99_ms REAL, errors INTEGER);
+        CREATE TABLE sql_performance(query_key TEXT, query_sample TEXT, recorded_at TEXT,
+            count INTEGER, avg_ms REAL, max_ms REAL, p50_ms REAL, p95_ms REAL, p99_ms REAL);
+    ''')
+    now = datetime.datetime(2026, 8, 6, 12, tzinfo=datetime.timezone.utc)
+    database.connection.execute(
+        'INSERT INTO route_performance VALUES(?,?,?,?,?,?,?,?,?)',
+        ('pullist', (now - datetime.timedelta(hours=30)).isoformat(), 4, 100, 150, 90, 140, 148, 0),
+    )
+    database.connection.execute(
+        'INSERT INTO route_performance VALUES(?,?,?,?,?,?,?,?,?)',
+        ('pullist', (now - datetime.timedelta(hours=2)).isoformat(), 4, 50, 80, 45, 70, 78, 0),
+    )
+    database.connection.commit()
+
+    report = performance.report(database, now=now)
+    route = report['current_24h']['routes'][0]
+    assert route['p95_ms'] == 70
+    assert route['avg_change_pct'] == -50
 
 
 def test_provider_ranking_uses_smoothed_success_rate():

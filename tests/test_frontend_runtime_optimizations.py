@@ -1,0 +1,55 @@
+from types import SimpleNamespace
+from unittest import mock
+
+from PIL import Image
+
+import mylar
+from mylar import thumbnail_cache, updater, webserve
+
+
+def test_linked_annual_scan_discovers_exact_sibling_folder(tmp_path):
+    series_dir = tmp_path / 'Supergirl (2016)'
+    annual_dir = tmp_path / 'Supergirl Annual (2016)'
+    series_dir.mkdir()
+    annual_dir.mkdir()
+    series = {'ComicLocation': str(series_dir), 'ComicYear': '2016'}
+    annuals = [{'ReleaseComicName': 'Supergirl Annual'}]
+
+    assert updater._annual_scan_directories(series, annuals) == [str(annual_dir)]
+
+
+def test_absolute_annual_location_is_recognized_in_scan(tmp_path):
+    annual_dir = tmp_path / 'Supergirl Annual (2016)'
+    location = annual_dir / 'Supergirl Annual 1 (2017).cbz'
+    catalog = {'comiclist': [{
+        'ComicFilename': location.name,
+        'ComicLocation': str(annual_dir),
+    }]}
+    assert updater._location_exists_in_scan(catalog, str(location))
+
+
+def test_thumbnail_cache_persists_versioned_webp(tmp_path):
+    source = tmp_path / 'cover.jpg'
+    cache = tmp_path / 'cache'
+    Image.new('RGB', (1000, 1500), '#e31b23').save(source)
+
+    relative = thumbnail_cache.ensure(str(source), str(cache))
+    generated = cache / relative
+    assert generated.suffix == '.webp'
+    assert generated.stat().st_size < source.stat().st_size
+    with Image.open(generated) as image:
+        assert image.width <= 263
+        assert image.height <= 400
+    assert thumbnail_cache.ensure(str(source), str(cache)) == relative
+
+
+def test_home_does_not_run_config_check_inline():
+    original = mylar.CONFIG
+    mylar.CONFIG = SimpleNamespace(INTERFACE='default', ALPHAINDEX=True)
+    try:
+        with mock.patch.object(webserve.WebInterface, 'config_check') as config_check, \
+             mock.patch.object(webserve, 'serve_template', return_value='ok'):
+            assert webserve.WebInterface().home() == 'ok'
+            config_check.assert_not_called()
+    finally:
+        mylar.CONFIG = original

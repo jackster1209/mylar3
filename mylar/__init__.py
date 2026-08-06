@@ -544,6 +544,14 @@ def launch_browser(host, port, root):
     except Exception as e:
         logger.error('Could not launch browser: %s' % e)
 
+
+def _run_startup_config_check():
+    # Import lazily after CherryPy/webserve initialization to avoid the module
+    # cycle during package startup.
+    from mylar.webserve import WebInterface
+    WebInterface().config_check()
+    return {'status': 'completed'}
+
 def start():
 
     global _INITIALIZED, started
@@ -751,6 +759,13 @@ def start():
             except Exception as e:
                 logger.info(e)
                 SCHED.print_jobs()
+
+            job_manager.run_background(
+                'startup:config-check',
+                'startup_config_check',
+                _run_startup_config_check,
+                lease_seconds=300,
+            )
 
         started = True
 
@@ -1004,9 +1019,14 @@ def dbcheck():
     c.execute('CREATE TABLE IF NOT EXISTS search_requests(query_id TEXT PRIMARY KEY, query TEXT NOT NULL, normalized_query TEXT NOT NULL, search_type TEXT NOT NULL, mode TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS acquisition_validation(IssueID TEXT PRIMARY KEY, ComicID TEXT, path TEXT, archive_ok INTEGER NOT NULL, metadata_ok INTEGER, page_count INTEGER, status TEXT NOT NULL, reason TEXT, validated_at TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS acquisition_decisions(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, release_key TEXT, provider TEXT, stage TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT, candidate TEXT, created_at TEXT NOT NULL)')
-    c.execute('CREATE TABLE IF NOT EXISTS route_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, route TEXT NOT NULL, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, errors INTEGER DEFAULT 0)')
-    c.execute('CREATE TABLE IF NOT EXISTS sql_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, query_key TEXT NOT NULL, query_sample TEXT, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS route_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, route TEXT NOT NULL, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL, errors INTEGER DEFAULT 0)')
+    c.execute('CREATE TABLE IF NOT EXISTS sql_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, query_key TEXT NOT NULL, query_sample TEXT, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL)')
     c.execute('CREATE TABLE IF NOT EXISTS maintenance_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL, result TEXT, error TEXT)')
+    for performance_table in ('route_performance', 'sql_performance'):
+        performance_columns = {row[1] for row in c.execute('PRAGMA table_info(%s)' % performance_table)}
+        for percentile_column in ('p50_ms', 'p95_ms', 'p99_ms'):
+            if percentile_column not in performance_columns:
+                c.execute('ALTER TABLE %s ADD COLUMN %s REAL' % (performance_table, percentile_column))
     c.execute(
         "UPDATE background_jobs SET state='failed', progress=0, "
         "heartbeat_at=strftime('%Y-%m-%dT%H:%M:%f+00:00','now'), "

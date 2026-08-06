@@ -225,9 +225,20 @@ Last reviewed against upstream `nightly`: **2026-08-06**
   Queue tolerates historical DDL rows without a recorded size instead of
   failing the page. Comic detail views use cacheable cover URLs and enqueue
   directory rescans instead of walking storage and rescanning inline.
+- Linked annual series are rescanned from their exact sibling annual folders,
+  and files outside the parent series directory retain an absolute location.
+  This prevents already-post-processed annuals from drifting back to Wanted or
+  Archived merely because the parent series was rescanned.
+- Comic detail covers use persistent, content-versioned 263x400 WebP
+  thumbnails. Immutable thumbnail responses are cached for one year, while
+  unversioned interface assets use bounded revalidation; stale thumbnail
+  versions are pruned by daily maintenance.
+- The writable destination/configuration probe runs as a leased startup
+  background job instead of delaying the first Home request.
 - An Acquisition operations page summarizes current DDL and job states,
   validation failures, conservative recovery candidates, provider efficiency,
-  and measured route hotspots.
+  and measured route hotspots. Route and SQL aggregates persist p50, p95, and
+  p99 latency, and the page compares the current 24 hours with the prior 24.
 - Wanted issue management shows the last provider outcome, reason, retry
   boundary, active acquisition job, final archive validation, and bounded
   decision history.
@@ -258,8 +269,11 @@ Last reviewed against upstream `nightly`: **2026-08-06**
 - Bounded in-memory route and normalized SQL telemetry identifies slow paths
   without persisting request parameters. A daily leased maintenance job flushes
   aggregates, prunes expired cache/telemetry, performs `quick_check`, recovers
-  only abandoned job leases, samples recent archives, analyzes/checkpoints the
-  database, and creates a verified rotating SQLite backup.
+  only abandoned job leases, and samples archives in
+  least-recently-validated order so integrity coverage rotates through the
+  library instead of repeating the same newest files. It also
+  analyzes/checkpoints the database and creates a verified rotating SQLite
+  backup.
 - End-to-end acquisition fixtures and route performance budgets cover numbered
   annuals, stable job ownership, provider outcomes, final validation, cached
   Pull List rendering, and asynchronous Search behavior.

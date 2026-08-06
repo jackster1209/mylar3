@@ -35,5 +35,5 @@ def snapshot(database=None):
         "maintenance": dict(maintenance) if maintenance else None,
         "providers": provider_outcomes.rankings(database=database),
         "recovery": queue_recovery.reconcile(database=database, apply=False),
-        "performance": performance.summary(),
+        "performance": performance.report(database),
     }

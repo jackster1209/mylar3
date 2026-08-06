@@ -35,7 +35,38 @@ def _location_exists_in_scan(file_catalog, location):
         comiclist = file_catalog['comiclist']
     except (KeyError, TypeError):
         return False
-    return any(item['ComicFilename'] == location for item in comiclist)
+    normalized = os.path.normpath(location)
+    return any(
+        item['ComicFilename'] == location
+        or os.path.normpath(os.path.join(item.get('ComicLocation') or '', item['ComicFilename'])) == normalized
+        for item in comiclist
+    )
+
+
+def _annual_scan_directories(series, annuals):
+    """Return existing sibling folders used by linked annual series.
+
+    Mylar links annual records to the parent series, but post-processing can
+    correctly place their files in a sibling ``<ReleaseComicName> (<year>)``
+    directory.  Rescans must include those exact linked directories or a later
+    rescan can strand an already-downloaded annual as Wanted/Archived.
+    """
+    series_dir = os.path.normpath(series['ComicLocation'])
+    parent = os.path.dirname(series_dir)
+    year = str(series['ComicYear'] or '').strip()
+    directories = []
+    for annual in annuals or []:
+        name = str(annual['ReleaseComicName'] or '').strip()
+        if not name:
+            continue
+        candidates = [os.path.join(parent, name)]
+        if year:
+            candidates.insert(0, os.path.join(parent, '%s (%s)' % (name, year)))
+        for candidate in candidates:
+            normalized = os.path.normpath(candidate)
+            if normalized != series_dir and normalized not in directories and os.path.isdir(normalized):
+                directories.append(normalized)
+    return directories
 
 def addvialist(queue):
     while True:
@@ -1251,6 +1282,17 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
         comiccnt = int(tmpval['comiccount'])
         #logger.fdebug(module + 'comiccnt is:' + str(comiccnt))
         fca.append(tmpval)
+        for annual_dir in _annual_scan_directories(rescan, annscan):
+            logger.info(module + ' Now checking linked annual files in: ' + annual_dir)
+            annual_checker = filechecker.FileChecker(
+                dir=annual_dir,
+                watchcomic=rescan['ComicName'],
+                Publisher=rescan['ComicPublisher'],
+                AlternateSearch=altnames,
+            )
+            annual_values = annual_checker.listFiles()
+            comiccnt += int(annual_values['comiccount'])
+            fca.append(annual_values)
         try:
             if all([mylar.CONFIG.MULTIPLE_DEST_DIRS is not None, mylar.CONFIG.MULTIPLE_DEST_DIRS != 'None']):
                 if os.path.exists(os.path.join(mylar.CONFIG.MULTIPLE_DEST_DIRS, os.path.basename(rescan['ComicLocation']))):
@@ -1719,6 +1761,8 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
                             havefiles+=1
                             haveissue = "yes"
                             isslocation = tmpfc['ComicFilename'] #helpers.conversion(tmpfc['ComicFilename'])
+                            if os.path.normpath(tmpfc['ComicLocation']) != os.path.normpath(rescan['ComicLocation']):
+                                isslocation = os.path.join(tmpfc['ComicLocation'], tmpfc['ComicFilename'])
                             issSize = str(tmpfc['ComicSize'])
                             logger.fdebug(module + ' .......filename: ' + isslocation)
                             logger.fdebug(module + ' .......filesize: ' + str(tmpfc['ComicSize']))

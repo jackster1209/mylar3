@@ -81,6 +81,7 @@ from mylar import (
     search,
     search_cache,
     series_metadata,
+    thumbnail_cache,
     updater,
     weeklypull,
 )
@@ -440,8 +441,6 @@ class WebInterface(object):
 
     @performance.timed_route('home')
     def home(self, **kwargs):
-        if mylar.START_UP is True:
-            self.config_check()
         # pass the proper table colors here
         if mylar.CONFIG.INTERFACE == 'default':
             legend_colors = {'paused': '#f9cbe6',
@@ -710,6 +709,7 @@ class WebInterface(object):
                     comic['ComicYear'] = comic['Corrected_SeriesYear']
 
             comicImage = None
+            coverimage = None
             if comic['ComicImage'] is not None:
                 coverimage = os.path.join(mylar.CONFIG.CACHE_DIR, os.path.basename(comic['ComicImage']))
                 if os.path.exists(coverimage):
@@ -725,6 +725,11 @@ class WebInterface(object):
                     comicImage = "cache/%s?m=%s" % (urllib.parse.quote(os.path.basename(coverimage)), int(os.path.getmtime(coverimage)))
                 else:
                     comicImage = "images/blank.gif"
+
+            if coverimage and os.path.isfile(coverimage):
+                thumbnail = thumbnail_cache.ensure(coverimage, mylar.CONFIG.CACHE_DIR)
+                if thumbnail:
+                    comicImage = "cache/%s" % urllib.parse.quote(thumbnail)
 
             comicpublisher = helpers.publisherImages(comic['ComicPublisher'])
 
@@ -3517,7 +3522,7 @@ class WebInterface(object):
     maintenanceRun.exposed = True
 
     def performanceData(self):
-        return json.dumps(performance.summary())
+        return json.dumps(performance.report(db.DBConnection()))
     performanceData.exposed = True
 
     def fly_me_to_the_moon(self):
