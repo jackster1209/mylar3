@@ -3226,11 +3226,21 @@ class WebInterface(object):
                     'queued' if queued else 'reused',
                 )
 
+            snapshot_updates = [
+                row['CV_Last_Update'] for row in w_results
+                if row['CV_Last_Update']
+            ]
+            if snapshot_updates:
+                weekinfo['last_update'] = max(snapshot_updates)
+
             if all([w_results is None, generateonly is False]):
                 return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pullfilter=True, weekfold=weekinfo['week_folder'], wantedcount=0, weekinfo=weekinfo, auto_mass_add=helpers.checked(mylar.CONFIG.AUTO_MASS_ADD), pull_refresh=pull_refresh)
 
             watchlibrary = helpers.listLibrary()
             issueLibrary = helpers.listIssues(weekinfo['weeknumber'], weekinfo['year'])
+            issue_status_by_weekly_row = {
+                issue['WeeklyRowID']: issue for issue in issueLibrary
+            }
             oneofflist = helpers.listoneoffs(weekinfo['weeknumber'], weekinfo['year'])
             for weekly in w_results:
                 xfound = False
@@ -3243,11 +3253,10 @@ class WebInterface(object):
                             tmp_status = 'Paused'
                         elif (week is None or all([week is not None, int(week) >= int(weekinfo['weeknumber'])])) and all([mylar.CONFIG.AUTOWANT_UPCOMING, tmp_status == 'Skipped']):
                             tmp_status = 'Wanted'
-                    for x in issueLibrary:
-                        if weekly['IssueID'] == x['IssueID'] and tmp_status != 'Paused':
-                            xfound = True
-                            tmp_status = x['Status']
-                            break
+                    issue_match = issue_status_by_weekly_row.get(weekly['rowid'])
+                    if issue_match is not None and tmp_status != 'Paused':
+                        xfound = True
+                        tmp_status = issue_match['Status']
 
                 else:
                     xlist = [x['Status'] for x in oneofflist if x['IssueID'] == weekly['IssueID'] and weekly['IssueID'] is not None]

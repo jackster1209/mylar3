@@ -1,4 +1,5 @@
 import mimetypes
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -59,3 +60,23 @@ def test_home_does_not_run_config_check_inline():
             config_check.assert_not_called()
     finally:
         mylar.CONFIG = original
+
+
+def test_pull_toolbar_has_distinct_refresh_actions_and_valid_row_markup():
+    template = Path('data/interfaces/default/weeklypull.html').read_text()
+
+    assert 'Reload Library Status' in template
+    assert 'Refresh Pull List' in template
+    assert 'refreshPullList(this' in template
+    assert template.count('id="menu_link_pull_refresh"') == 1
+    assert template.count('id="menu_link_pull_search"') == 1
+    assert '<a name="${weekly[' not in template
+    assert 'content-visibility:auto' not in template
+
+
+def test_desktop_header_has_room_for_search_and_every_nav_link():
+    stylesheet = Path('data/interfaces/default/css/style.css').read_text()
+
+    assert 'max-width: 1180px;' in stylesheet
+    assert 'width: calc(100% - 24px);' in stylesheet
+    assert 'padding: 7px 10px;' in stylesheet

@@ -211,11 +211,21 @@ Last reviewed against upstream `nightly`: **2026-08-06**
   auto-adding series during a GET. Missing and manually recreated weeks use a
   deduplicated background job, display the latest cached snapshot when useful,
   and expose progress without freezing the page.
+- Pull List distinguishes a fast local-status reload from a real provider
+  refresh. Provider refreshes poll their background job and reload on
+  completion, each refreshed snapshot records its own timestamp, and the
+  toolbar wraps instead of clipping actions.
+- Pull List status reconciliation prefers the provider IssueID and safely falls
+  back to exact ComicID plus parsed issue number when early provider rows omit
+  or lag the IssueID. This keeps already downloaded regular issues and annuals
+  accurate without title-based cross-volume matching.
 - UI event refreshes target rows by explicit comic and issue attributes rather
   than rescanning the entire document body. Bursty table updates are debounced.
 - Visible issue rows poll one bounded status endpoint rather than refreshing a
-  whole table. Pull List defers row rendering and uses browser containment for
-  below-the-fold rows, while table images use native lazy decoding hints.
+  whole table. Pull List uses paginated DataTables rendering and native lazy
+  image decoding without applying layout containment to table rows.
+- The fixed desktop header uses the available viewport width and compact link
+  spacing so Search, Wanted, Acquisition, and Settings no longer overlap.
 - Compressible HTML, JSON, JavaScript, CSS, and SVG responses use HTTP gzip;
   this is especially material for the action-rich Pull List page.
 - Shared frontend helpers register optional DataTables sort extensions only on

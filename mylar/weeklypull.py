@@ -493,7 +493,8 @@ def pullit(forcecheck=None, weeknumber=None, year=None):
                                 'COMICID': None,
                                 'DYNAMICNAME': dynamic_name,
                                 'WEEKNUMBER': int(weeknumber),
-                                'YEAR': mylar.CURRENT_YEAR}
+                                'YEAR': mylar.CURRENT_YEAR,
+                                'CV_Last_Update': datetime.datetime.today().replace(second=0, microsecond=0).strftime('%Y-%m-%d %H:%M:%S')}
                 myDB.upsert("weekly", newValueDict, controlValueDict)
             except Exception as e:
                 #print ("Error - invald arguments...-skipping")

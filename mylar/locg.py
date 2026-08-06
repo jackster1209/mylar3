@@ -144,7 +144,8 @@ def locg(pulldate=None,weeknumber=None,year=None):
                                 'YEAR':        x['year'],
                                 'VOLUME':      x['volume'],
                                 'SERIESYEAR':  x['seriesyear'],
-                                'FORMAT':      x['format']}
+                                'FORMAT':      x['format'],
+                                'CV_Last_Update': todaydate.strftime('%Y-%m-%d %H:%M:%S')}
                 myDB.upsert("weekly", newValueDict, controlValueDict)
 
             logger.info('[PULL-LIST] Successfully populated pull-list into Mylar for week %s of %s' % (weeknumber, year))

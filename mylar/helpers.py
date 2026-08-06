@@ -1774,48 +1774,110 @@ def manualArc(issueid, reading_order, storyarcid):
     return
 
 def listIssues(weeknumber, year):
-    #import db
+    """Return library issue states matched to rows in one pull snapshot.
+
+    Provider snapshots do not always have an IssueID when they are first
+    published.  Keep the provider IssueID as the preferred identity, but fall
+    back to the exact ComicID and parsed issue number when it is absent or
+    stale.  The weekly rowid is returned so the renderer never has to infer a
+    match from a title.
+    """
     library = []
     myDB = db.DBConnection()
-    # Get individual issues
-    list = myDB.select("SELECT issues.Status, issues.ComicID, issues.IssueID, issues.ComicName, issues.IssueDate, issues.ReleaseDate, weekly.publisher, issues.Issue_Number from weekly, issues where weekly.IssueID = issues.IssueID and weeknumber = ? and year = ?", [int(weeknumber), year])
-    for row in list:
-        if row['ReleaseDate'] is None:
-            tmpdate = row['IssueDate']
-        else:
-            tmpdate = row['ReleaseDate']
-        library.append({'ComicID': row['ComicID'],
-                        'Status':  row['Status'],
-                        'IssueID': row['IssueID'],
-                        'ComicName': row['ComicName'],
-                        'Publisher': row['publisher'],
-                        'Issue_Number': row['Issue_Number'],
-                        'IssueYear': tmpdate})
 
-    # Add the annuals
+    weekly_rows = myDB.select(
+        "SELECT rowid, IssueID, ComicID, Issue, publisher FROM weekly "
+        "WHERE weeknumber = ? AND year = ?",
+        [int(weeknumber), year],
+    )
+    if not weekly_rows:
+        return library
+
+    issue_ids = {str(row['IssueID']) for row in weekly_rows if row['IssueID']}
+    comic_ids = {str(row['ComicID']) for row in weekly_rows if row['ComicID']}
+
+    def select_ids(table, field, values, columns, suffix=''):
+        rows = []
+        values = sorted(values)
+        for offset in range(0, len(values), 800):
+            batch = values[offset:offset + 800]
+            placeholders = ','.join(['?'] * len(batch))
+            rows.extend(myDB.select(
+                "SELECT %s FROM %s WHERE %s IN (%s)%s" % (
+                    columns, table, field, placeholders, suffix
+                ),
+                batch,
+            ))
+        return rows
+
+    issue_columns = (
+        'Status, ComicID, IssueID, ComicName, IssueDate, ReleaseDate, Issue_Number'
+    )
+    issue_candidates = select_ids(
+        'issues', 'IssueID', issue_ids, issue_columns
+    ) + select_ids('issues', 'ComicID', comic_ids, issue_columns)
+
+    annual_candidates = []
     if mylar.CONFIG.ANNUALS_ON:
-        list = myDB.select("SELECT annuals.Status, annuals.ComicID, annuals.ReleaseComicID, annuals.IssueID, annuals.ComicName, annuals.ReleaseDate, annuals.IssueDate, weekly.publisher, annuals.Issue_Number from weekly, annuals where weekly.IssueID = annuals.IssueID and weeknumber = ? and year = ?", [int(weeknumber), year])
-        for row in list:
-            if row['ReleaseDate'] is None:
-                tmpdate = row['IssueDate']
-            else:
-                tmpdate = row['ReleaseDate']
-            library.append({'ComicID': row['ComicID'],
-                            'Status':  row['Status'],
-                            'IssueID': row['IssueID'],
-                            'ComicName': row['ComicName'],
-                            'Publisher': row['publisher'],
-                            'Issue_Number': row['Issue_Number'],
-                            'IssueYear': tmpdate})
+        annual_columns = (
+            'Status, ComicID, ReleaseComicID, IssueID, ComicName, IssueDate, '
+            'ReleaseDate, Issue_Number'
+        )
+        annual_candidates = select_ids(
+            'annuals', 'IssueID', issue_ids, annual_columns, ' AND NOT Deleted'
+        ) + select_ids(
+            'annuals', 'ReleaseComicID', comic_ids, annual_columns,
+            ' AND NOT Deleted'
+        )
 
-    #tmplist = library
-    #librarylist = []
-    #for liblist in tmplist:
-    #    lb = myDB.select('SELECT ComicVersion, Type, ComicYear, ComicID from comics WHERE ComicID=?', [liblist['ComicID']])
-    #    librarylist.append(liblist)
-    #    librarylist.update({'Comic_Volume': lb['ComicVersion'],
-    #                        'ComicYear': lb['ComicYear'],
-    #                        'ComicType': lb['Type']})
+    candidates_by_issueid = {}
+    candidates_by_number = {}
+    ambiguous_numbers = set()
+
+    def index_candidates(rows, annual=False):
+        for row in rows:
+            candidates_by_issueid[str(row['IssueID'])] = (row, annual)
+            release_comicid = row['ReleaseComicID'] if annual else row['ComicID']
+            number_key = (
+                str(release_comicid),
+                issue_number_parser(row['Issue_Number']).asInt,
+            )
+            existing = candidates_by_number.get(number_key)
+            if existing is not None and str(existing[0]['IssueID']) != str(row['IssueID']):
+                candidates_by_number.pop(number_key, None)
+                ambiguous_numbers.add(number_key)
+            elif number_key not in ambiguous_numbers:
+                candidates_by_number[number_key] = (row, annual)
+
+    index_candidates(issue_candidates)
+    index_candidates(annual_candidates, annual=True)
+
+    for weekly in weekly_rows:
+        match = None
+        if weekly['IssueID']:
+            match = candidates_by_issueid.get(str(weekly['IssueID']))
+        if match is None and weekly['ComicID']:
+            number_key = (
+                str(weekly['ComicID']),
+                issue_number_parser(weekly['Issue']).asInt,
+            )
+            match = candidates_by_number.get(number_key)
+        if match is None:
+            continue
+
+        row, annual = match
+        library.append({
+            'ComicID': row['ComicID'],
+            'ReleaseComicID': row['ReleaseComicID'] if annual else None,
+            'Status': row['Status'],
+            'IssueID': row['IssueID'],
+            'ComicName': row['ComicName'],
+            'Publisher': weekly['publisher'],
+            'Issue_Number': row['Issue_Number'],
+            'IssueYear': row['ReleaseDate'] or row['IssueDate'],
+            'WeeklyRowID': weekly['rowid'],
+        })
+
     return library
 
 def incr_snatched(ComicID):

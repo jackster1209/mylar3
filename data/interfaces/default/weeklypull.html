@@ -6,12 +6,13 @@
 %>
 
 <%def name="headerIncludes()">
-	<div id="subhead_container">
-		<div id="subhead_menu">
-                        <a href="#" id="menu_link_refresh" onclick="doAjaxCall('pullist?week=${weekinfo['weeknumber']}&year=${weekinfo['year']}',$(this),'table')" data-success="Refresh submitted.">Refresh Pull-list</a>
-                        <a href="#" id="menu_link_retry" onclick="doAjaxCall('pullrecreate?weeknumber=${weekinfo['weeknumber']}&year=${weekinfo['year']}',$(this),'table',false,'post')" data-success="Refreshing Pull List for week ${weekinfo['weeknumber']}, ${weekinfo['year']} in the background">Recreate Pull-list</a>
+	<div id="subhead_container" class="pull-toolbar">
+                <a href="home" class="back">&laquo; Back to overview</a>
+		<div id="subhead_menu" class="pull-toolbar-actions">
+                        <a href="pullist?week=${weekinfo['weeknumber']}&year=${weekinfo['year']}" id="menu_link_reload" title="Re-read issue statuses from your local library">Reload Library Status</a>
+                        <a href="#" id="menu_link_pull_refresh" onclick="refreshPullList(this, '${weekinfo['weeknumber']}', '${weekinfo['year']}'); return false;" title="Fetch the latest provider snapshot and then reload this page">Refresh Pull List</a>
 <!--
-                        <a href="#" id="menu_link_retry" onclick="doAjaxCall('create_readlist?weeknumber=${weekinfo['weeknumber']}&year=${weekinfo['year']}',$(this),'table')" data-success="Submitted request for reading-list generation for this week">Generate Reading-List</a>
+                        <a href="#" id="menu_link_readlist" onclick="doAjaxCall('create_readlist?weeknumber=${weekinfo['weeknumber']}&year=${weekinfo['year']}',$(this),'table')" data-success="Submitted request for reading-list generation for this week">Generate Reading-List</a>
 -->
                         <a href="#" id="menu_link_delete" title="Add all series to your watchlist for week ${weekinfo['weeknumber']}">Mass.Add.it.All.NOW</a>
                            <div id="publisher_dialog" title="Mass publisher selection" style="display:none">
@@ -41,13 +42,12 @@
                         %if mylar.CONFIG.WEEKFOLDER:
                             <a id="menu_link_scan" title="copy weekly snatched items into weekly folder of ${weekfold}" class="button">Download</a>
                         %endif
-                        <a href="#" id="menu_link_refresh" title="Search for all issues marked as Wanted for week ${weekinfo['weeknumber']}" onclick="doAjaxCall('pullSearch?week=${weekinfo['weeknumber']}&year=${weekinfo['year']}',$(this),'table')" data-success="Submitted background search request for new pull issues">Manually check for issues</a>
+                        <a href="#" id="menu_link_pull_search" title="Search for all issues marked as Wanted for week ${weekinfo['weeknumber']}" onclick="doAjaxCall('pullSearch?week=${weekinfo['weeknumber']}&year=${weekinfo['year']}',$(this),'table')" data-success="Submitted background search request for new pull issues">Manually check for issues</a>
                         %if all([mylar.CONFIG.ENABLE_TORRENT_SEARCH is True, mylar.CONFIG.ENABLE_32P is True, mylar.CONFIG.MODE_32P is True]):
-                            <a href="#" id="menu_link_refresh" onclick="doAjaxCall('download_0day?week=${weekinfo['midweek']}',$(this),'table')" data-success="Submitted background search request for 0-day pack for this week">Download 0-Day Pack</a>
+                            <a href="#" id="menu_link_0day" onclick="doAjaxCall('download_0day?week=${weekinfo['midweek']}',$(this),'table')" data-success="Submitted background search request for 0-day pack for this week">Download 0-Day Pack</a>
                         %endif
 		</div>
 	</div>
-	<a href="home" class="back">&laquo; Back to overview</a>
 </%def>
 
 <%def name="body()">
@@ -156,7 +156,6 @@
 
 			%>
 			<tr class="grade${grade}" data-comicid="${weekly['COMICID'] or ''}" data-issueid="${weekly['ISSUEID'] or ''}">
-                                <a name="${weekly['COMIC']}_${weekly['ISSUE']}"></a>
                                 %if pullfilter is True:
                                         <td class="publisher">${weekly['PUBLISHER']}</td>
                                         <td class="comicname">
@@ -322,7 +321,7 @@
         <div style="z-index:10;overflow: hidden;margin-top:10px;">
         <div style="z-index:10;float: left; text-align:center;margin-top:5px;">
             <div style="display:inline-block;">
-                 <small>last updated: ${weekinfo['last_update']}</small>
+                 <small>provider snapshot updated: ${weekinfo['last_update']}</small>
             </div>
         </div>
 
@@ -343,7 +342,29 @@
         <meta name="referrer" content="no-referrer" />
 	<link rel="stylesheet" href="interfaces/${interface}/css/data_table.css">
         <link rel="stylesheet" type="text/css" href="css/selectize.default.css">
-        <style>#pull_table tbody tr { content-visibility:auto; contain-intrinsic-size:44px; }</style>
+        <style>
+          #subhead .pull-toolbar {
+            align-items: flex-start;
+            display: flex;
+            gap: 12px;
+            height: auto;
+            justify-content: space-between;
+            min-height: 36px;
+          }
+          #subhead .pull-toolbar .back {
+            flex: 0 0 auto;
+            float: none;
+            margin-top: 8px;
+          }
+          #subhead .pull-toolbar-actions {
+            display: flex;
+            flex-wrap: wrap;
+            float: none;
+            gap: 4px;
+            justify-content: flex-end;
+            margin-top: 5px;
+          }
+        </style>
 </%def>
 
 <%def name="javascriptIncludes()">
@@ -363,6 +384,39 @@
         </script>
 
 	<script>
+        function pollPullRefresh(jobKey, trigger) {
+                $.getJSON('jobstatus', {job_key: jobKey}, function(job) {
+                        if (job.state === 'completed') {
+                                window.location.reload();
+                        } else if (job.state === 'failed') {
+                                $(trigger).text('Refresh failed');
+                        } else {
+                                window.setTimeout(function() {
+                                        pollPullRefresh(jobKey, trigger);
+                                }, 1000);
+                        }
+                }).fail(function() {
+                        $(trigger).text('Refresh failed');
+                });
+        }
+
+        function refreshPullList(trigger, weeknumber, year) {
+                var button = $(trigger);
+                button.text('Refreshing...');
+                $.post('pullrecreate', {weeknumber: weeknumber, year: year})
+                  .done(function(response) {
+                        var result = typeof response === 'string' ? JSON.parse(response) : response;
+                        if (!result.job_key) {
+                                button.text('Refresh failed');
+                                return;
+                        }
+                        pollPullRefresh(result.job_key, trigger);
+                  })
+                  .fail(function() {
+                        button.text('Refresh failed');
+                  });
+        }
+
         function getAvailableDownloads(issueid, comicname, comicid, issue, comicvolume, mode, publisher, pullinfo, pullweek, pullyear, dl) {
                 ShowSpinner();
                 $.getJSON("choose_specific_download", {issueid: issueid, comicname: comicname, comicid: comicid, issue: issue, comicvolume: comicvolume, mode: mode, publisher: publisher, pullinfo: pullinfo, pullweek: pullweek, pullyear: pullyear, action: dl}, function(data) {

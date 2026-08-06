@@ -454,7 +454,7 @@ ul#nav li {
 ul#nav li a {
   color: #343434;
   display: block;
-  padding: 7px 15px;
+  padding: 7px 10px;
   text-shadow: 1px 1px 0px #FFF;
   text-transform: capitalize;
   border: 1px solid transparent;
@@ -518,7 +518,8 @@ header .wrapper {
   margin: 0 auto;
   overflow: hidden;
   position: relative;
-  width: 960px;
+  max-width: 1180px;
+  width: calc(100% - 24px);
 }
 header #logo {
   float: left;
