@@ -70,6 +70,9 @@ def test_pull_toolbar_has_distinct_refresh_actions_and_valid_row_markup():
     assert 'refreshPullList(this' in template
     assert template.count('id="menu_link_pull_refresh"') == 1
     assert template.count('id="menu_link_pull_search"') == 1
+    assert '$("#menu_link_reload").button' in template
+    assert '$("#menu_link_pull_refresh").button' in template
+    assert '$("#menu_link_pull_search").button' in template
     assert '<a name="${weekly[' not in template
     assert 'content-visibility:auto' not in template
 

@@ -533,6 +533,9 @@
         };
 
         function initThisPage() {
+                $("#menu_link_reload").button({ icons: { primary: "ui-icon-refresh" } });
+                $("#menu_link_pull_refresh").button({ icons: { primary: "ui-icon-arrowrefresh-1-e" } });
+                $("#menu_link_pull_search").button({ icons: { primary: "ui-icon-search" } });
                 $("#weekfolder").click(function(){
                         if ($("#weekfolder").is(":checked"))
                         {
