@@ -73,3 +73,19 @@ def test_page_round_trip_and_expiry():
         database=database,
         now=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2),
     ) is None
+
+
+def test_expired_page_can_be_served_during_stale_grace():
+    database = Database()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    query_id = search_cache.register('Superman', database=database)
+    search_cache.store_page(
+        query_id, 'Superman', 'comic', 'series', 1, 25,
+        [{'comicid': '1'}], 1, database=database,
+    )
+    stale = search_cache.get_page(
+        query_id, 1, 25, database=database,
+        now=now + datetime.timedelta(hours=2), allow_stale=True,
+    )
+    assert stale['stale'] is True
+    assert stale['results'][0]['comicid'] == '1'

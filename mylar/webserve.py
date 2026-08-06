@@ -58,6 +58,7 @@ from mylar import (
     carepackage,
     config,
     db,
+    db_maintenance,
     Failed,
     filechecker,
     helpers,
@@ -71,6 +72,9 @@ from mylar import (
     parseit,
     PostProcessor,
     provider_outcomes,
+    operations,
+    performance,
+    queue_recovery,
     readinglist,
     req_test,
     sabparse,
@@ -122,6 +126,17 @@ def _queue_pull_refresh(weeknumber, year):
     return job_key, queued
 
 
+def _queue_series_rescan(comicid):
+    return job_manager.run_background(
+        'series-rescan:%s' % comicid,
+        'series_rescan',
+        updater.forceRescan,
+        args=(comicid,),
+        payload={'comicid': str(comicid)},
+        lease_seconds=1800,
+    )
+
+
 def _search_result_values(result, query_id, mode, search_type, created_at, expires_at):
     return {
         'comicname': result.get('name'),
@@ -142,6 +157,44 @@ def _search_result_values(result, query_id, mode, search_type, created_at, expir
         'created_at': created_at,
         'expires_at': expires_at,
     }
+
+
+def _fetch_search_page(query_id, page, length):
+    """Fetch and persist exactly one ComicVine result page."""
+    myDB = db.DBConnection()
+    request = search_cache.get_request(query_id, database=myDB)
+    if request is None:
+        return {"results": [], "total": 0}
+    fetched = mb.findComic(
+        request['query'], request['mode'], issue=None,
+        search_type=None if request['search_type'] == 'comic' else request['search_type'],
+        page=int(page), pageSize=int(length), return_metadata=True,
+    ) or {"results": [], "total": 0}
+    search_cache.store_page(
+        query_id, request['query'], request['search_type'], request['mode'],
+        page, length, fetched['results'], fetched['total'], database=myDB,
+    )
+    for result in fetched['results']:
+        myDB.upsert(
+            'tmp_searches',
+            _search_result_values(
+                result, query_id, request['mode'], request['search_type'],
+                request['created_at'], request['expires_at'],
+            ),
+            {'query_id': query_id, 'comicid': int(result['comicid'])},
+        )
+    return fetched
+
+
+def _queue_search_page(query_id, page, length, purpose='refresh'):
+    key = 'search-page:%s:%s:%s' % (query_id, int(page), int(length))
+    queued = job_manager.run_background(
+        key, 'search_%s' % purpose, _fetch_search_page,
+        args=(query_id, int(page), int(length)),
+        payload={'query_id': query_id, 'page': int(page), 'length': int(length)},
+        lease_seconds=300,
+    )
+    return key, queued
 
 
 def _search_result_count(value):
@@ -385,6 +438,7 @@ class WebInterface(object):
         if c_status == 'failure':
             mylar.GLOBAL_MESSAGES = {'event': 'config_check', 'status': c_status, 'message': c_msg}
 
+    @performance.timed_route('home')
     def home(self, **kwargs):
         if mylar.START_UP is True:
             self.config_check()
@@ -427,6 +481,7 @@ class WebInterface(object):
     alpha_volume_counts.exposed = True
 
 
+    @performance.timed_route('loadhome')
     def loadhome(self, **kwargs):
         iDisplayStart = int(kwargs['start'])
         iDisplayLength = int(kwargs['length'])
@@ -541,6 +596,7 @@ class WebInterface(object):
         })
     loadhome.exposed = True
 
+    @performance.timed_route('comicDetails')
     def comicDetails(self, ComicID, addbyid=0, **kwargs):
         myDB = db.DBConnection()
         comic = myDB.selectone('SELECT * FROM comics WHERE ComicID=?', [ComicID]).fetchone()
@@ -613,57 +669,17 @@ class WebInterface(object):
                 run_them_down = True
 
             if all([run_them_down is False, comic['ComicLocation'] is not None, mylar.CONFIG.SCAN_ON_SERIES_CHANGES is True]):
-                if os.path.exists(comic['ComicLocation']):
-                    if run_them_down is False:
-                        file_listing = []
-                        filepaths = [comic['ComicLocation']]
-                        if secondary_folders is not None:
-                            if os.path.exists(secondary_folders):
-                                filepaths.append(secondary_folders)
+                filepaths = [comic['ComicLocation']]
+                if secondary_folders is not None:
+                    filepaths.append(secondary_folders)
+                run_them_down = any(
+                    os.path.exists(path) and os.stat(path)[stat.ST_MTIME] > filesupdated.timestamp()
+                    for path in filepaths
+                )
 
-                        for rootpaths in filepaths:
-                            if os.stat(rootpaths)[stat.ST_MTIME] > filesupdated.timestamp():
-                                # this will pick up any file deletions, renames, additions
-                                logger.info('Detected root directory changes @ %s - running them down' % rootpaths)
-                                run_them_down = True
-                                break
-                            for root,dir,files in os.walk(rootpaths):
-                                for dr in dir:
-                                    if rootpaths == ''.join(dr):
-                                        direc = None
-                                    else:
-                                        direc = ''.join(dr)
-                                        if os.stat(os.path.join(root, direc))[stat.ST_MTIME] > filesupdated.timestamp():
-                                            logger.info('detected sub-directory changes in %s - running them down' % direc)
-                                            run_them_down = True
-                                            break
-                                for file in files:
-                                    if run_them_down is True:
-                                        break
-                                    if file.startswith('._'):
-                                        continue
-                                    if file.endswith(tuple(['cbr', 'cbz', 'cb7'])):
-                                        mtime = os.path.getmtime(os.path.join(root, file))
-                                        if mylar.OS_DETECT == 'Windows':
-                                            ctime = os.path.getctime(os.path.join(root, file))
-                                        else:
-                                            ctime = 0
-                                        if mtime > ctime:
-                                            the_time = mtime
-                                        else:
-                                            the_time = ctime
-                                        if the_time > filesupdated.timestamp():
-                                            logger.info('NEW FILE DETECTED: %s - running them down' % file)
-                                            run_them_down = True
-                                            break
-                            if run_them_down is True:
-                                break
-
-                if run_them_down is True:
-                    updater.forceRescan(ComicID)
-                    comic = myDB.selectone('SELECT * FROM comics WHERE ComicID=?', [ComicID]).fetchone()
-                    if comic is not None:
-                        comic = dict(comic)
+            if run_them_down is True:
+                if _queue_series_rescan(ComicID):
+                    logger.info('Detected series directory changes; queued background rescan for ComicID %s', ComicID)
 
             totalissues = comic['Total']
             haveissues = comic['Have']
@@ -697,14 +713,18 @@ class WebInterface(object):
             if comic['ComicImage'] is not None:
                 coverimage = os.path.join(mylar.CONFIG.CACHE_DIR, os.path.basename(comic['ComicImage']))
                 if os.path.exists(coverimage):
-                    comicImage = "data:image/webp;base64,%s" % mylar.getimage.load_image(coverimage, 263)
+                    comicImage = "cache/%s?m=%s" % (
+                        urllib.parse.quote(os.path.basename(coverimage)), int(os.path.getmtime(coverimage))
+                    )
             if not comicImage:
                 if os.path.exists(os.path.join(mylar.CONFIG.CACHE_DIR, ComicID + '.jpg')):
-                    comicImage = "data:image/webp;base64,%s" % mylar.getimage.load_image(os.path.join(mylar.CONFIG.CACHE_DIR, ComicID + '.jpg'), 263)
+                    coverimage = os.path.join(mylar.CONFIG.CACHE_DIR, ComicID + '.jpg')
+                    comicImage = "cache/%s?m=%s" % (urllib.parse.quote(os.path.basename(coverimage)), int(os.path.getmtime(coverimage)))
                 elif os.path.exists(os.path.join(mylar.CONFIG.CACHE_DIR, ComicID + '.png')):
-                    comicImage = "data:image/webp;base64,%s" % mylar.getimage.load_image(os.path.join(mylar.CONFIG.CACHE_DIR, ComicID + '.png'), 263)
+                    coverimage = os.path.join(mylar.CONFIG.CACHE_DIR, ComicID + '.png')
+                    comicImage = "cache/%s?m=%s" % (urllib.parse.quote(os.path.basename(coverimage)), int(os.path.getmtime(coverimage)))
                 else:
-                    comicImage = "data:image/gif;base64,%s" % mylar.getimage.load_image(os.path.join(mylar.PROG_DIR, 'data', 'images', 'blank.gif'),263)
+                    comicImage = "images/blank.gif"
 
             comicpublisher = helpers.publisherImages(comic['ComicPublisher'])
 
@@ -913,6 +933,7 @@ class WebInterface(object):
         return json.dumps({'status': 'success', 'filters': isCounts})
     update_series_filters.exposed = True
 
+    @performance.timed_route('loadIssueDetails')
     def loadIssueDetails(self, ComicID=None, iDisplayStart=0, iDisplayLength=25, iSortCol_0='1', sSortDir_0="desc", sSearch="", **kwargs):
         if ComicID is None:
             ComicID = kwargs['Paging_ComicID']
@@ -1163,6 +1184,7 @@ class WebInterface(object):
         })
     loadAnnualDetails.exposed = True
 
+    @performance.timed_route('loadSearchResults')
     def loadSearchResults(self, query=None, iDisplayStart=0, iDisplayLength=25, iSortCol_0='1', sSortDir_0="desc", sSearch="", **kwargs):
 
         logger.fdebug('query: %s' % query)
@@ -1176,23 +1198,13 @@ class WebInterface(object):
             start = max(0, int(iDisplayStart))
             length = max(1, min(100, int(iDisplayLength)))
             page = (start // length) + 1
-            cached = search_cache.get_page(query, page, length, database=myDB)
+            cached = search_cache.get_page(
+                query, page, length, database=myDB, allow_stale=True
+            )
             cache_hit = cached is not None
             if cached is None:
                 try:
-                    fetched = mb.findComic(
-                        search_request['query'],
-                        search_request['mode'],
-                        issue=None,
-                        search_type=(
-                            None
-                            if search_request['search_type'] == 'comic'
-                            else search_request['search_type']
-                        ),
-                        page=page,
-                        pageSize=length,
-                        return_metadata=True,
-                    )
+                    fetched = _fetch_search_page(query, page, length)
                 except Exception as error:
                     logger.exception(
                         '[SEARCH-UI] ComicVine search failed for %s: %s',
@@ -1208,30 +1220,14 @@ class WebInterface(object):
                 if not fetched:
                     fetched = {'results': [], 'total': 0}
                 cached = fetched
-                search_cache.store_page(
-                    query,
-                    search_request['query'],
-                    search_request['search_type'],
-                    search_request['mode'],
-                    page,
-                    length,
-                    fetched['results'],
-                    fetched['total'],
-                    database=myDB,
-                )
-                for result in fetched['results']:
-                    myDB.upsert(
-                        'tmp_searches',
-                        _search_result_values(
-                            result,
-                            query,
-                            search_request['mode'],
-                            search_request['search_type'],
-                            search_request['created_at'],
-                            search_request['expires_at'],
-                        ),
-                        {'query_id': query, 'comicid': int(result['comicid'])},
-                    )
+            stale = bool(cached.get('stale'))
+            refresh_job = None
+            if stale:
+                refresh_job, _ = _queue_search_page(query, page, length, 'refresh')
+            next_page = page + 1
+            if next_page <= max(1, (int(cached['total']) + length - 1) // length):
+                if search_cache.get_page(query, next_page, length, database=myDB) is None:
+                    _queue_search_page(query, next_page, length, 'prefetch')
 
             rows = []
             for result in cached['results']:
@@ -1253,6 +1249,8 @@ class WebInterface(object):
                 'iTotalRecords': cached['total'],
                 'aaData': rows,
                 'cached': cache_hit,
+                'stale': stale,
+                'refresh_job': refresh_job,
             })
 
         queryline = "SELECT * FROM tmp_searches WHERE query_id=?" # ORDER BY %s" % sortcolumn
@@ -3149,6 +3147,7 @@ class WebInterface(object):
             return
     pullSearch.exposed = True
 
+    @performance.timed_route('pullist')
     def pullist(self, **args): #week=None, year=None, generateonly=False, current=None):
         week = None
         year = None
@@ -3477,6 +3476,49 @@ class WebInterface(object):
             'decisions': acquisition_trace.issue_summary(IssueID, database=myDB),
         })
     issueAcquisitionStatus.exposed = True
+
+    def issueStatusBatch(self, issueids=None):
+        ids = [value.strip() for value in str(issueids or '').split(',') if value.strip()][:200]
+        if not ids:
+            return json.dumps({'issues': []})
+        myDB = db.DBConnection()
+        marks = ','.join('?' for _ in ids)
+        rows = myDB.select(
+            "SELECT IssueID, ComicID, Status FROM issues WHERE IssueID IN (%s) " % marks
+            + "UNION ALL SELECT IssueID, ComicID, Status FROM annuals WHERE NOT Deleted AND IssueID IN (%s)" % marks,
+            ids + ids,
+        )
+        return json.dumps({'issues': [dict(row) for row in rows]})
+    issueStatusBatch.exposed = True
+
+    def acquisition(self):
+        return serve_template(templatename='acquisition.html', title='Acquisition Operations')
+    acquisition.exposed = True
+
+    def acquisitionData(self):
+        return json.dumps(operations.snapshot())
+    acquisitionData.exposed = True
+
+    def acquisitionRecover(self):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Queue recovery requires POST')
+        return json.dumps(queue_recovery.reconcile(apply=True))
+    acquisitionRecover.exposed = True
+
+    def maintenanceRun(self):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Maintenance requires POST')
+        queued = job_manager.run_background(
+            'maintenance:daily', 'daily_maintenance',
+            db_maintenance.run_daily,
+            lease_seconds=21600,
+        )
+        return json.dumps({'status': 'queued' if queued else 'running', 'job_key': 'maintenance:daily'})
+    maintenanceRun.exposed = True
+
+    def performanceData(self):
+        return json.dumps(performance.summary())
+    performanceData.exposed = True
 
     def fly_me_to_the_moon(self):
         todaydate = datetime.datetime.today()
@@ -4121,232 +4163,40 @@ class WebInterface(object):
         return json.dumps({'status': True, 'message': linemessage})
     ddl_requeue.exposed = True
 
+    @performance.timed_route('queueManage')
     def queueManage(self): # **args):
         myDB = db.DBConnection()
-
-        resultlist = 'There are currently no items waiting in the Direct Download (DDL) Queue for processing.'
-        s_info = myDB.select("SELECT a.ComicName, a.ComicVersion, a.ComicID, a.ComicYear, b.Issue_Number, b.IssueID, c.series as filename, c.size, c.status, c.id, c.updated_date, c.issues, c.year, c.pack FROM comics as a INNER JOIN issues as b ON a.ComicID = b.ComicID INNER JOIN ddl_info as c ON b.IssueID = c.IssueID") # WHERE c.status != 'Downloading'")
-        o_info = myDB.select("Select a.ComicName, b.Issue_Number, a.IssueID, a.ComicID, c.series as filename, c.size, c.status, c.id, c.updated_date, c.issues, c.year, c.pack from oneoffhistory a join snatched b on a.issueid=b.issueid join ddl_info c on b.issueid=c.issueid where b.provider like 'DDL%'")
-        tmp_list = {}
-        if s_info:
-            resultlist = []
-            for si in s_info:
-                if si['issues'] is None:
-                    issue = si['Issue_Number']
-                    year = si['ComicYear']
-                    if issue is not None:
-                        issue = '#%s' % issue
-                else:
-                    year = si['year']
-                    issue = '#%s' % si['issues']
-
-                if si['pack']:
-                    series = si['filename']
-                else:
-                    series = si['ComicName']
-
-                if si['status'] == 'Completed':
-                    si_status = '100%'
-                else:
-                    si_status = ''
-                resultlist.append({'series':       series,
-                                   'issue':        issue,
-                                   'id':           si['id'],
-                                   'volume':       si['ComicVersion'],
-                                   'year':         year,
-                                   'size':         si['size'].strip(),
-                                   'comicid':      si['ComicID'],
-                                   'issueid':      si['IssueID'],
-                                   'status':       si['status'],
-                                   'updated_date': si['updated_date'],
-                                   'progress':     si_status})
-                tmp_list[si['id']] = {
-                                     'comicid': si['comicid'],
-                                     'issueid': si['issueid'],
-                                     'updated_date': si['updated_date']
-                                     }
-            #logger.info('s_info: %s' % (resultlist))
-        if o_info:
-            if type(resultlist) is str:
-                resultlist = []
-
-            for oi in o_info:
-                if oi['id'] in tmp_list:
-                    continue
-
-                if oi['issues'] is None:
-                    issue = oi['Issue_Number']
-                    year = oi['year']
-                    if issue is not None:
-                        issue = '#%s' % issue
-                else:
-                    year = oi['year']
-                    issue = '#%s' % oi['issues']
-
-                if oi['pack']:
-                    series = oi['filename']
-                else:
-                    series = oi['ComicName']
-
-                if oi['status'] == 'Completed':
-                    oi_status = '100%'
-                else:
-                    oi_status = ''
-
-                resultlist.append({'series':       series,
-                                   'issue':        issue,
-                                   'id':           oi['id'],
-                                   'volume':       None,
-                                   'year':         year,
-                                   'size':         oi['size'].strip(),
-                                   'comicid':      oi['ComicID'],
-                                   'issueid':      oi['IssueID'],
-                                   'status':       oi['status'],
-                                   'updated_date': oi['updated_date'],
-                                   'progress':     oi_status})
-
-            #logger.info('o_info: %s' % (resultlist))
-
-        return serve_template(templatename="queue_management.html", title="Queue Management", resultlist=resultlist) #activelist=activelist, resultlist=resultlist)
+        count = myDB.selectone('SELECT COUNT(*) FROM ddl_info').fetchone()[0]
+        resultlist = [] if count else 'There are currently no items waiting in the Direct Download (DDL) Queue for processing.'
+        return serve_template(templatename="queue_management.html", title="Queue Management", resultlist=resultlist)
     queueManage.exposed = True
 
+    @performance.timed_route('queueManageIt')
     def queueManageIt(self, iDisplayStart=0, iDisplayLength=100, iSortCol_0=5, sSortDir_0="desc", sSearch="", **kwargs):
-        iDisplayStart = int(iDisplayStart)
-        iDisplayLength = int(iDisplayLength)
-        filtered = []
-
+        start, length = max(0, int(iDisplayStart)), max(1, min(250, int(iDisplayLength)))
         myDB = db.DBConnection()
-        resultlist = 'There are currently no items waiting in the Direct Download (DDL) Queue for processing.'
-        s_info = myDB.select("SELECT a.ComicName, a.ComicVersion, a.ComicID, a.ComicYear, b.Issue_Number, b.IssueID, c.series as filename, c.size, c.status, c.id, c.updated_date, c.issues, c.year, c.pack, c.link_type FROM comics as a INNER JOIN issues as b ON a.ComicID = b.ComicID INNER JOIN ddl_info as c ON b.IssueID = c.IssueID") # WHERE c.status != 'Downloading'")
-        o_info = myDB.select("Select a.ComicName, b.Issue_Number, a.IssueID, a.ComicID, c.series as filename, c.size, c.status, c.id, c.updated_date, c.issues, c.year, c.pack, c.link_type from oneoffhistory a join snatched b on a.issueid=b.issueid join ddl_info c on b.issueid=c.issueid where b.provider like 'DDL%'")
-        tmp_list = {}
-        if s_info:
-            resultlist = []
-            for si in s_info:
-                if si['issues'] is None:
-                    issue = si['Issue_Number']
-                    year = si['ComicYear']
-                    if issue is not None:
-                        issue = '#%s' % issue
-                else:
-                    year = si['year']
-                    issue = '#%s' % si['issues']
-
-                if si['status'] == 'Completed':
-                    si_status = '100%'
-                else:
-                    si_status = ''
-
-                if si['pack']:
-                    if si['year'] is not None and si['year'] not in si['filename']:
-                        series = '%s (%s)' % (si['filename'], si['year'])
-                    else:
-                        series = si['filename']
-                else:
-                    if issue is not None:
-                        if si['ComicVersion'] is not None:
-                            series = '%s %s %s (%s)' % (si['ComicName'], si['ComicVersion'], issue, year)
-                        else:
-                            series = '%s %s (%s)' % (si['ComicName'], issue, year)
-                    else:
-                        if si['ComicVersion'] is not None:
-                            series = '%s %s (%s)' % (si['ComicName'], si['ComicVersion'], year)
-                        else:
-                            series = '%s (%s)' % (si['ComicName'], year)
-
-                resultlist.append({'series':       series, #i['ComicName'],
-                                   'issue':        issue,
-                                   'queueid':      si['id'],
-                                   'linktype':     si['link_type'],
-                                   'volume':       si['ComicVersion'],
-                                   'year':         year,
-                                   'size':         si['size'].strip(),
-                                   'comicid':      si['ComicID'],
-                                   'issueid':      si['IssueID'],
-                                   'status':       si['status'],
-                                   'updated_date': si['updated_date'],
-                                   'progress':     si_status})
-                tmp_list[si['id']] = {
-                                     'comicid': si['comicid'],
-                                     'issueid': si['issueid'],
-                                     'updated_date': si['updated_date']
-                                     }
-            #logger.info('s_info: %s' % (resultlist))
-        if o_info:
-            if type(resultlist) is str:
-                resultlist = []
-
-            for oi in o_info:
-                if oi['id'] in tmp_list:
-                    #logger.fdebug('duplicate entry: %s' % (oi,))
-                    continue
-
-                if oi['issues'] is None:
-                    issue = oi['Issue_Number']
-                    year = oi['year']
-                    if issue is not None:
-                        issue = '#%s' % issue
-                else:
-                    year = oi['year']
-                    issue = '#%s' % oi['issues']
-
-                if oi['status'] == 'Completed':
-                    oi_status = '100%'
-                else:
-                    oi_status = ''
-
-                if oi['pack']:
-                    if oi['year'] not in oi['filename']:
-                        series = '%s (%s)' % (oi['filename'], oi['year'])
-                    else:
-                        series = oi['filename']
-                else:
-                    if issue is not None:
-                        series = '%s %s (%s)' % (oi['ComicName'], issue, year)
-                    else:
-                        series = '%s (%s)' % (oi['ComicName'], year)
-
-                resultlist.append({'series':       series,
-                                   'issue':        issue,
-                                   'queueid':      oi['id'],
-                                   'volume':       None,
-                                   'linktype':     oi['link_type'],
-                                   'year':         year,
-                                   'size':         oi['size'].strip(),
-                                   'comicid':      oi['ComicID'],
-                                   'issueid':      oi['IssueID'],
-                                   'status':       oi['status'],
-                                   'updated_date': oi['updated_date'],
-                                   'progress':     oi_status})
-
-            #logger.info('o_info: %s' % (resultlist))
-
-        if sSearch == "" or sSearch == None:
-            filtered = resultlist[::]
-        else:
-            filtered = [row for row in resultlist if any([sSearch.lower() in row['series'].lower(), sSearch.lower() in row['status'].lower()])]
-        sortcolumn = 'series'
-        if iSortCol_0 == '1':
-            sortcolumn = 'series'
-        elif iSortCol_0 == '2':
-            sortcolumn = 'size'
-        elif iSortCol_0 == '3':
-            sortcolumn = 'progress'
-        elif iSortCol_0 == '4':
-            sortcolumn = 'status'
-        elif iSortCol_0 == '5':
-            sortcolumn = 'updated_date'
-        filtered.sort(key=lambda x: (x[sortcolumn] is None, x[sortcolumn] == '', x[sortcolumn]), reverse=sSortDir_0 == "desc")
-        if iDisplayLength != -1:
-            rows = filtered[iDisplayStart:(iDisplayStart + iDisplayLength)]
-        else:
-            rows = filtered
-        rows = [[row['series'], row['size'], row['progress'], row['status'], row['updated_date'], row['queueid'], row['issueid'], row['comicid'], row['linktype']] for row in rows]
-        #rows = [{'comicid': row['comicid'], 'series': row['series'], 'size': row['size'], 'progress': row['progress'], 'status': row['status'], 'updated_date': row['updated_date']} for row in rows]
-        #logger.info('rows: %s' % rows)
+        search_text = str(sSearch or '').strip()
+        where, args = '', []
+        if search_text:
+            where = "WHERE (COALESCE(d.series,c.ComicName,'') LIKE ? OR COALESCE(d.status,'') LIKE ?)"
+            args = ['%%%s%%' % search_text, '%%%s%%' % search_text]
+        joins = " FROM ddl_info d LEFT JOIN issues i ON i.IssueID=d.issueid LEFT JOIN comics c ON c.ComicID=COALESCE(d.comicid,i.ComicID) "
+        total = int(myDB.selectone('SELECT COUNT(*) FROM ddl_info').fetchone()[0])
+        filtered = int(myDB.selectone('SELECT COUNT(*)' + joins + where, args).fetchone()[0])
+        sort_columns = {'0': "COALESCE(d.series,c.ComicName,'')", '1': "COALESCE(d.size,'')", '3': "COALESCE(d.status,'')", '4': "COALESCE(d.updated_date,'')", '5': "COALESCE(d.updated_date,'')"}
+        order = sort_columns.get(str(iSortCol_0), "COALESCE(d.updated_date,'')")
+        direction = 'ASC' if str(sSortDir_0).lower() == 'asc' else 'DESC'
+        resultlist = myDB.select(
+            "SELECT d.id AS queueid, d.issueid, COALESCE(d.comicid,i.ComicID) AS comicid, "
+            "COALESCE(d.series,c.ComicName,'Unknown') AS series, COALESCE(d.size,'') AS size, "
+            "COALESCE(d.status,'Unknown') AS status, d.updated_date, COALESCE(d.link_type,'') AS linktype "
+            + joins + where + ' ORDER BY ' + order + ' ' + direction + ' LIMIT ? OFFSET ?',
+            args + [length, start],
+        )
+        rows = [[row['series'], row['size'], '100%' if row['status'] == 'Completed' else '', row['status'], row['updated_date'], row['queueid'], row['issueid'], row['comicid'], row['linktype']] for row in resultlist]
         return json.dumps({
-            'iTotalDisplayRecords': len(filtered),
-            'iTotalRecords': len(resultlist),
+            'iTotalDisplayRecords': filtered,
+            'iTotalRecords': total,
             'aaData': rows,
         })
 
@@ -4907,82 +4757,36 @@ class WebInterface(object):
         return serve_template(templatename="history.html", title="History")
     history.exposed = True
 
+    @performance.timed_route('loadhistory')
     def loadhistory(self, iDisplayStart=0, iDisplayLength=100, iSortCol_0=5, sSortDir_0="desc", sSearch="", **kwargs):
         myDB = db.DBConnection()
-        r_list = myDB.select("select b.StoryArcID, b.StoryArc, b.IssueArcID, a.*, c.weeknumber, c.year from snatched a left join storyarcs b on b.issueid=a.issueid left join oneoffhistory c on a.issueid=c.issueid order by DateAdded DESC")
-        iDisplayStart = int(iDisplayStart)
-        iDisplayLength = int(iDisplayLength)
-        resultlist = []
-        watchlist = helpers.listLibrary()
-        for rt in r_list:
-            tmplist = {'StoryArc': rt['StoryArc'],
-                       'StoryArcID': rt['StoryArcID'],
-                       'IssueArcID': rt['IssueArcID'],
-                       'ComicName': rt['ComicName'],
-                       'Issue_Number': rt['Issue_Number'],
-                       'Status': rt['Status'],
-                       'DateAdded': rt['DateAdded'],
-                       'Provider': rt['Provider'],
-                       'IssueID': rt['IssueID'],
-                       'ComicID': rt['ComicID'],
-                       'weeknumber': rt['weeknumber'],
-                       'weekyear': rt['year'],
-                       'Oneoff':  None}
-
-            if rt['IssueID'] is not None and all(['_' in rt['IssueID'], rt['StoryArc'] is None]):
-                tmp = myDB.selectone("Select StoryArc FROM storyarcs where IssueArcID=?", [re.sub('S', '', rt['IssueID'])]).fetchone()
-                if tmp:
-                    tmplist['StoryArc'] = tmp['StoryArc']
-
-            resultlist.append(tmplist)
-
-        filtered = []
-        if sSearch == "" or sSearch == None:
-            filtered = resultlist[::]
-        else:
-            searchname = sSearch.split()
-            searchname = '*'.join(searchname)
-            searchname = re.sub(r'[\:\-\%\$\#\@\!\.\,\;\/\(\)\+\=\?]','*', sSearch.lower())
-            searchpattern = '*%s*' % re.sub(r'\s','*', searchname.lower())
-            for row in resultlist:
-                searchname = fnmatch.fnmatch(row['ComicName'].lower(), searchpattern)
-                if row['StoryArc'] is not None:
-                    if not searchname:
-                        searchname = fnmatch.fnmatch(row['StoryArc'].lower(), searchpattern)
-                    if any([searchname is True, sSearch.lower() in row['Status'].lower(), sSearch.lower() in row['DateAdded'], sSearch.lower() in row['Issue_Number']]):
-                        filtered.append(row)
-                else:
-                    if any([searchname is True, sSearch.lower() in row['Status'].lower(), sSearch.lower() in row['DateAdded'], sSearch.lower() in row['Issue_Number']]):
-                        filtered.append(row)
-
-        sortcolumn = 'DateAdded'
-        if iSortCol_0 == '1':
-            sortcolumn = 'DateAdded'
-        if iSortCol_0 == '2':
-            sortcolumn = 'ComicName'
-        elif iSortCol_0 == '3':
-            sortcolumn = 'Issue_Number'
-        elif iSortCol_0 == '4':
-            sortcolumn = 'Status'
-        #below sort is for multi-sort columns, maybe make them user configurable - not sure how to pass mutli-sort thru otherwise
-        #filtered.sort(key= itemgetter(sortcolumn2, sortcolumn), reverse=sSortDir_0 == "desc")
-
-        filtered.sort(key=lambda x: (x[sortcolumn] is None, x[sortcolumn] == '', x[sortcolumn]), reverse=sSortDir_0 == "asc")
-        if iDisplayLength != -1:
-            trows = filtered[iDisplayStart:(iDisplayStart + iDisplayLength)]
-        else:
-            trows = filtered
-        rows = []
-        for r in trows:
-            tmpr = r
-            if all([r['ComicID'] not in watchlist, r['weeknumber'] is not None, r['StoryArc'] is None]):
-                tmpr['Oneoff'] = '%s-%s' % (r['weeknumber'], r['weekyear'])
-            rows.append(tmpr)
-
-        rows = [[row['DateAdded'], row['ComicName'], row['Issue_Number'], row['Status'], row['IssueID'], row['ComicID'], row['Provider'], row['StoryArc'], row['IssueArcID'], row['StoryArcID'], row['Oneoff']] for row in rows]
+        start, length = max(0, int(iDisplayStart)), max(1, min(250, int(iDisplayLength)))
+        search_text = str(sSearch or '').strip()
+        arc_name = "(SELECT StoryArc FROM storyarcs sa WHERE sa.IssueID=s.IssueID LIMIT 1)"
+        where, args = '', []
+        if search_text:
+            like = '%%%s%%' % search_text
+            where = " WHERE (s.ComicName LIKE ? OR COALESCE(s.Status,'') LIKE ? OR COALESCE(s.DateAdded,'') LIKE ? OR COALESCE(s.Issue_Number,'') LIKE ? OR COALESCE(%s,'') LIKE ?)" % arc_name
+            args = [like] * 5
+        total = int(myDB.selectone('SELECT COUNT(*) FROM snatched').fetchone()[0])
+        filtered = int(myDB.selectone('SELECT COUNT(*) FROM snatched s' + where, args).fetchone()[0])
+        sort_columns = {'0': 's.DateAdded', '1': 's.DateAdded', '2': 's.ComicName', '3': 's.Issue_Number', '4': 's.Status'}
+        order = sort_columns.get(str(iSortCol_0), 's.DateAdded')
+        direction = 'ASC' if str(sSortDir_0).lower() == 'asc' else 'DESC'
+        resultlist = myDB.select(
+            "SELECT s.DateAdded, s.ComicName, s.Issue_Number, s.Status, s.IssueID, s.ComicID, s.Provider, "
+            + arc_name + " AS StoryArc, "
+            "(SELECT IssueArcID FROM storyarcs sa WHERE sa.IssueID=s.IssueID LIMIT 1) AS IssueArcID, "
+            "(SELECT StoryArcID FROM storyarcs sa WHERE sa.IssueID=s.IssueID LIMIT 1) AS StoryArcID, "
+            "o.weeknumber, o.year AS weekyear, CASE WHEN c.ComicID IS NULL AND o.weeknumber IS NOT NULL THEN o.weeknumber || '-' || o.year ELSE NULL END AS Oneoff "
+            "FROM snatched s LEFT JOIN oneoffhistory o ON o.IssueID=s.IssueID LEFT JOIN comics c ON c.ComicID=s.ComicID "
+            + where + ' ORDER BY ' + order + ' ' + direction + ' LIMIT ? OFFSET ?',
+            args + [length, start],
+        )
+        rows = [[row['DateAdded'], row['ComicName'], row['Issue_Number'], row['Status'], row['IssueID'], row['ComicID'], row['Provider'], row['StoryArc'], row['IssueArcID'], row['StoryArcID'], row['Oneoff']] for row in resultlist]
         return json.dumps({
-            'iTotalDisplayRecords': len(filtered),
-            'iTotalRecords': len(resultlist),
+            'iTotalDisplayRecords': filtered,
+            'iTotalRecords': total,
             'aaData': rows,
         })
     loadhistory.exposed = True

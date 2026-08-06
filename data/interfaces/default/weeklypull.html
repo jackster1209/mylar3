@@ -343,6 +343,7 @@
         <meta name="referrer" content="no-referrer" />
 	<link rel="stylesheet" href="interfaces/${interface}/css/data_table.css">
         <link rel="stylesheet" type="text/css" href="css/selectize.default.css">
+        <style>#pull_table tbody tr { content-visibility:auto; contain-intrinsic-size:44px; }</style>
 </%def>
 
 <%def name="javascriptIncludes()">
@@ -575,6 +576,7 @@
                 $('#pull_table').dataTable (
                         {
                                 "bDestroy": true,
+                                "deferRender": true,
                                 //"aoColumnDefs": [
                                 //       { 'bSortable': false, 'aTargets': [ 2,3 ] }
                                 //],

@@ -57,6 +57,11 @@ def initialize(options):
         'tools.encode.encoding': 'utf-8',
         'tools.encode.text_only': False,
         'tools.decode.on': True,
+        'tools.gzip.on': True,
+        'tools.gzip.mime_types': {
+            'text/html', 'text/css', 'text/javascript', 'application/javascript',
+            'application/json', 'image/svg+xml',
+        },
         'log.screen': options['cherrypy_logging'],
         'engine.autoreload.on': False,
     }

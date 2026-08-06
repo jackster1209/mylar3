@@ -57,6 +57,7 @@
 				<li><a href="manage">Manage</a></li>
 				<li><a href="storyarc_main">StoryArcs</a></li>
 				<li><a href="history">History</a></li>
+				<li><a href="acquisition">Acquisition</a></li>
 				<li><a href="config" class="config"><img src="${icons['icon_gear']}" alt="settings"/></a></li>
 			</ul>
 			<div id="searchbar">
@@ -820,6 +821,27 @@
         $(document).ready(function() {
             //$("#notifs_table").dataTable();
             check_the_update();
+
+            // Poll only issue rows currently rendered by the active view. This
+            // replaces full-page/table reloads for normal acquisition changes.
+            window.mylarIssuePoll = setInterval(function() {
+                if (document.hidden) return;
+                var rows = $('[data-issueid]:visible');
+                var ids = [];
+                rows.each(function(){ var id=$(this).attr('data-issueid'); if(id && ids.indexOf(id)<0) ids.push(id); });
+                if (!ids.length) return;
+                $.getJSON('issueStatusBatch', {issueids: ids.slice(0,200).join(',')}, function(data) {
+                    $.each(data.issues || [], function(_, issue) {
+                        var row = $('[data-issueid="'+issue.IssueID+'"]');
+                        var cell = row.find('.status').first();
+                        if (cell.length && $.trim(cell.text()) !== issue.Status) cell.text(issue.Status);
+                    });
+                });
+            }, 10000);
+
+            // Dynamic issue details and search previews receive browser-native
+            // decoding hints without delaying logos or above-the-fold covers.
+            $('table img, .table_wrapper img').attr('loading','lazy').attr('decoding','async');
         });
         </script>
 	<!-- This template is made by Elmar Kouwenhoven -->

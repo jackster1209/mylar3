@@ -21,6 +21,7 @@
                 <input type="hidden" id="search_query" name="search_query" value="${query_id}" />
 
 		<h1 class="clearfix"><img src="${icons['icon_search']}" alt="Search results"/>${searchtext}</h1>
+                <div id="search_cache_state" role="status" aria-live="polite"></div>
 <!--
             <div>
               <form action="CreateFolders" method="GET" id="CreatetheFolders">
@@ -494,7 +495,17 @@
                      "serverData": function ( sSource, aoData, fnCallback ) {
                                 /* Add some extra data to the sender */
                                 aoData.push({"name": "search_query", "value": retrieve_searchquery() });
-                                $.getJSON(sSource, aoData, function (json) {
+                                if (window.mylarSearchRequest) {
+                                    window.mylarSearchRequest.abort();
+                                }
+                                window.mylarSearchRequest = $.getJSON(sSource, aoData, function (json) {
+                                        if (json.stale) {
+                                            $('#search_cache_state').text('Showing cached results while Mylar refreshes them.');
+                                        } else if (json.cached) {
+                                            $('#search_cache_state').text('Results loaded from the local cache.');
+                                        } else {
+                                            $('#search_cache_state').text('Results refreshed.');
+                                        }
                                         fnCallback(json)
                                 });
                      },

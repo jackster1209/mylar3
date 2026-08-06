@@ -96,7 +96,7 @@
                 <td id="mainimg">
                    <fieldset>
                        <div id="artistImg">
-                          <img src="${comicConfig['ComicImage']}" alt="" height="400px" width="263px" />
+                          <img src="${comicConfig['ComicImage']}" alt="Cover for ${comic['ComicName']}" height="400px" width="263px" decoding="async" />
                        </div>
                    </fieldset>
                          <%
@@ -305,7 +305,7 @@
                 <td id="mainimg">
                    <fieldset>
                        <div class="row" id="artistImg">
-                          <img src="${comicConfig['ComicImage']}" alt="" height="400" width="263" />
+                          <img src="${comicConfig['ComicImage']}" alt="Cover for ${comic['ComicName']}" height="400" width="263" loading="lazy" decoding="async" />
                        </div>
                    </fieldset>
                    <div style="display:table;position:relative;margin:auto;top:0px;"><span title="${comicConfig['percent']}"></span>${css}<div style="width:${comicConfig['percent']}%"><span class="progressbar-front-text">${comicConfig['haveissues']}/${comicConfig['totalissues']}</span></div></div></div>
@@ -1833,6 +1833,7 @@
                          "infoFiltered":"(filtered from _MAX_ total issues)"
                     },
                     "rowCallback": function (nRow, aData, iDisplayIndex, iDisplayIndexFull) {
+                         nRow.setAttribute('data-issueid', aData[4]);
                          if (aData[3] === "Skipped") {
                             $('td', nRow).closest('tr').addClass("Skipped gradeZ");
                          } else if (aData[3] === "Wanted") {
@@ -1854,6 +1855,7 @@
                          nRow.children[1].id = 'issuename';
                          nRow.children[2].id = 'reldate';
                          nRow.children[3].id = 'status';
+                         nRow.children[3].classList.add('status');
                          nRow.children[4].id = 'issueid';
                          //[5] = location;
                          //[6] = comicsize;
@@ -2041,6 +2043,7 @@
                          }
                     },
                     "rowCallback": function (nRow, aData, iDisplayIndex, iDisplayIndexFull) {
+                         nRow.setAttribute('data-issueid', aData[4]);
                          if (aData[3] === "Skipped") {
                             $('td', nRow).closest('tr').addClass("Skipped gradeZ");
                          } else if (aData[3] === "Wanted") {
@@ -2062,6 +2065,7 @@
                          nRow.children[1].id = 'aissuename';
                          nRow.children[2].id = 'areldate';
                          nRow.children[3].id = 'astatus';
+                         nRow.children[3].classList.add('status');
                          nRow.children[4].id = 'aissueid';
                          //[5] = location;
                          //[6] = comicsize;

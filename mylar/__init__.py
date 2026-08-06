@@ -40,7 +40,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 import cherrypy
 
-from mylar import logger, versioncheckit, rsscheckit, searchit, weeklypullit, PostProcessor, updater, helpers, sabnzbd
+from mylar import logger, versioncheckit, rsscheckit, searchit, weeklypullit, PostProcessor, updater, helpers, sabnzbd, db_maintenance, job_manager
 from mylar.queues import (
     audit_stuck_downloads,
     ddl_downloader,
@@ -584,6 +584,17 @@ def start():
                 trigger=IntervalTrigger(minutes=15, timezone='UTC'),
                 replace_existing=True,
             )
+            SCHED.add_job(
+                func=lambda: job_manager.run_background(
+                    'maintenance:daily', 'daily_maintenance', db_maintenance.run_daily,
+                    lease_seconds=21600,
+                ),
+                id='daily_maintenance',
+                name='Database and Acquisition Maintenance',
+                next_run_time=datetime.datetime.utcnow() + timedelta(minutes=20),
+                trigger=IntervalTrigger(hours=24, timezone='UTC'),
+                replace_existing=True,
+            )
 
             #load up the previous runs from the job sql table so we know stuff...
             monitors = helpers.job_management(startup=True)
@@ -993,6 +1004,9 @@ def dbcheck():
     c.execute('CREATE TABLE IF NOT EXISTS search_requests(query_id TEXT PRIMARY KEY, query TEXT NOT NULL, normalized_query TEXT NOT NULL, search_type TEXT NOT NULL, mode TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS acquisition_validation(IssueID TEXT PRIMARY KEY, ComicID TEXT, path TEXT, archive_ok INTEGER NOT NULL, metadata_ok INTEGER, page_count INTEGER, status TEXT NOT NULL, reason TEXT, validated_at TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS acquisition_decisions(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, release_key TEXT, provider TEXT, stage TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT, candidate TEXT, created_at TEXT NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS route_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, route TEXT NOT NULL, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, errors INTEGER DEFAULT 0)')
+    c.execute('CREATE TABLE IF NOT EXISTS sql_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, query_key TEXT NOT NULL, query_sample TEXT, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS maintenance_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL, result TEXT, error TEXT)')
     c.execute(
         "UPDATE background_jobs SET state='failed', progress=0, "
         "heartbeat_at=strftime('%Y-%m-%dT%H:%M:%f+00:00','now'), "
@@ -1018,6 +1032,10 @@ def dbcheck():
     c.execute('CREATE INDEX IF NOT EXISTS search_requests_expiry on search_requests(expires_at)')
     c.execute('CREATE INDEX IF NOT EXISTS acquisition_validation_status on acquisition_validation(status, validated_at)')
     c.execute('CREATE INDEX IF NOT EXISTS acquisition_decisions_issue_date on acquisition_decisions(IssueID, created_at DESC)')
+    c.execute('CREATE INDEX IF NOT EXISTS route_performance_date on route_performance(recorded_at DESC)')
+    c.execute('CREATE INDEX IF NOT EXISTS sql_performance_date on sql_performance(recorded_at DESC)')
+    c.execute('CREATE INDEX IF NOT EXISTS ddl_info_updated_status on ddl_info(updated_date DESC, status)')
+    c.execute('CREATE INDEX IF NOT EXISTS snatched_date_status on snatched(DateAdded DESC, Status)')
 
     #might enable these at a later date.
     #c.execute('''PRAGMA synchronous = EXTRA''')

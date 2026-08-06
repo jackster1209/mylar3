@@ -26,6 +26,8 @@ import time
 import queue
 import re
 
+from . import performance
+
 import mylar
 from . import logger
 
@@ -93,6 +95,7 @@ class DBConnection:
             sqlResult = None
             attempt = 0
 
+            started = time.perf_counter()
             while attempt < 5:
                 try:
                     if args == None:
@@ -117,6 +120,7 @@ class DBConnection:
                     logger.error('Fatal error executing query: %s' % e)
                     raise
 
+            performance.record_sql(query, (time.perf_counter() - started) * 1000)
             return sqlResult
 
 
@@ -130,6 +134,7 @@ class DBConnection:
             sqlResult = None
             attempt = 0
 
+            started = time.perf_counter()
             while attempt < 5:
                 try:
                     if args == None:
@@ -153,6 +158,8 @@ class DBConnection:
                     else:
                         logger.error('Database error executing %s :: %s' % (query, e))
                         raise
+            if not any(name in str(query) for name in ('route_performance', 'sql_performance')):
+                performance.record_sql(query, (time.perf_counter() - started) * 1000)
             return sqlResult
 
     def select(self, query, args=None):
@@ -196,4 +203,3 @@ class DBConnection:
         #    self.queue.put( (tableName, valueDict, keyDict) )
         #    #assuming this is coming in from a seperate thread, so loop it until it's free to write.
         #    #self.queuesend()
-

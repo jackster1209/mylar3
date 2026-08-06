@@ -10,7 +10,7 @@ It describes behavior and operational tooling rather than attempting to list
 every changed file or commit. Agents must update it whenever they add, remove,
 or materially change a fork-specific behavior.
 
-Last reviewed against upstream `nightly`: **2026-08-05**
+Last reviewed against upstream `nightly`: **2026-08-06**
 
 ## Difference index
 
@@ -204,12 +204,27 @@ Last reviewed against upstream `nightly`: **2026-08-05**
   DataTables page, caches identical pages for one hour, and uses one shared
   rate limiter with bounded timeouts and transient retries. Expired result rows
   are pruned instead of accumulating indefinitely.
+- Search uses stale-while-revalidate for recently expired pages, coalesces
+  duplicate refreshes, prefetches the next result page, and aborts superseded
+  browser requests. Cache state is visible without blocking new searches.
 - Pull List reads cached weekly snapshots without running provider work or
   auto-adding series during a GET. Missing and manually recreated weeks use a
   deduplicated background job, display the latest cached snapshot when useful,
   and expose progress without freezing the page.
 - UI event refreshes target rows by explicit comic and issue attributes rather
   than rescanning the entire document body. Bursty table updates are debounced.
+- Visible issue rows poll one bounded status endpoint rather than refreshing a
+  whole table. Pull List defers row rendering and uses browser containment for
+  below-the-fold rows, while table images use native lazy decoding hints.
+- Compressible HTML, JSON, JavaScript, CSS, and SVG responses use HTTP gzip;
+  this is especially material for the action-rich Pull List page.
+- Queue and History perform filter, sort, count, and pagination in SQLite.
+  Queue tolerates historical DDL rows without a recorded size instead of
+  failing the page. Comic detail views use cacheable cover URLs and enqueue
+  directory rescans instead of walking storage and rescanning inline.
+- An Acquisition operations page summarizes current DDL and job states,
+  validation failures, conservative recovery candidates, provider efficiency,
+  and measured route hotspots.
 - Wanted issue management shows the last provider outcome, reason, retry
   boundary, active acquisition job, final archive validation, and bounded
   decision history.
@@ -222,6 +237,9 @@ Last reviewed against upstream `nightly`: **2026-08-05**
 - Provider misses and transient failures persist per canonical release identity,
   provider, and search mode. Automatic searches respect retry boundaries while
   manual searches can override them.
+- Providers with sufficient recent evidence are adaptively ordered by a
+  smoothed success score; configured order remains the tie-breaker and providers
+  without evidence are not penalized.
 - Series, year, issue, volume, annual, and edition identity share one canonical
   normalization path across provider matching, queue ownership, and final
   ComicInfo validation. Punctuation, Unicode, decimal, and fraction variants no
@@ -234,6 +252,11 @@ Last reviewed against upstream `nightly`: **2026-08-05**
   ephemeral retention, and consistent online-backup snapshots. Maintenance can
   checkpoint and compact reclaimable pages during an operator-chosen quiet
   window.
+- Bounded in-memory route and normalized SQL telemetry identifies slow paths
+  without persisting request parameters. A daily leased maintenance job flushes
+  aggregates, prunes expired cache/telemetry, performs `quick_check`, recovers
+  only abandoned job leases, samples recent archives, analyzes/checkpoints the
+  database, and creates a verified rotating SQLite backup.
 - End-to-end acquisition fixtures and route performance budgets cover numbered
   annuals, stable job ownership, provider outcomes, final validation, cached
   Pull List rendering, and asynchronous Search behavior.

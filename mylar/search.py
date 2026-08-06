@@ -848,6 +848,9 @@ def provider_order(initial_run=False):
     prov_order, torznab_info, newznab_info = provider_sequence(
         nzbprovider, torprovider, newznab_hosts, torznab_hosts, ddlprovider
     )
+    # Preserve configured order as the tie-breaker, but allow accumulated
+    # success evidence to put productive providers first.
+    prov_order = provider_outcomes.order(prov_order)
 
     #if initial_run:
     #    logger.fdebug('search provider order is %s' % prov_order)

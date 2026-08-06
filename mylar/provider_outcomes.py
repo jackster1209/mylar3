@@ -82,3 +82,42 @@ def issue_summary(issueid, database=None):
             [str(issueid)],
         )
     ]
+
+
+def rankings(database=None, minimum_attempts=1):
+    """Rank providers by recent accepted results while retaining sample size."""
+    database = database or db.DBConnection()
+    rows = database.select(
+        """
+        SELECT provider,
+               COUNT(*) AS attempts,
+               SUM(CASE WHEN outcome='found' THEN 1 ELSE 0 END) AS successes,
+               SUM(CASE WHEN outcome='transient' THEN 1 ELSE 0 END) AS transient_failures,
+               MAX(attempted_at) AS last_attempt
+          FROM provider_outcomes
+         WHERE attempted_at >= datetime('now','-90 days')
+         GROUP BY provider
+        HAVING COUNT(*) >= ?
+        """,
+        [max(1, int(minimum_attempts))],
+    )
+    ranked = []
+    for row in rows:
+        attempts = int(row['attempts'] or 0)
+        successes = int(row['successes'] or 0)
+        # Wilson-style prior prevents one lucky hit from dominating.
+        score = (successes + 1.0) / (attempts + 2.0)
+        values = dict(row)
+        values.update(success_rate=round(successes / attempts, 3), score=round(score, 3))
+        ranked.append(values)
+    return sorted(ranked, key=lambda row: (row['score'], row['successes']), reverse=True)
+
+
+def order(providers, database=None):
+    """Adapt configured order only when outcome evidence exists."""
+    scores = {row['provider'].casefold(): row['score'] for row in rankings(database=database)}
+    indexed = list(enumerate(providers))
+    return [provider for _, provider in sorted(
+        indexed,
+        key=lambda item: (-scores.get(str(item[1]).casefold(), -1.0), item[0]),
+    )]

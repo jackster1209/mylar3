@@ -9,6 +9,7 @@ from mylar import db
 
 
 DEFAULT_TTL_SECONDS = 3600
+STALE_GRACE_SECONDS = 86400
 CACHE_VERSION = "v2"
 
 
@@ -66,7 +67,8 @@ def page_key(query_id, page, page_size):
     )
 
 
-def get_page(query_id, page, page_size, database=None, now=None):
+def get_page(query_id, page, page_size, database=None, now=None, allow_stale=False,
+             stale_grace_seconds=STALE_GRACE_SECONDS):
     database = database or db.DBConnection()
     row = database.selectone(
         "SELECT * FROM search_cache WHERE cache_key=?",
@@ -81,9 +83,14 @@ def get_page(query_id, page, page_size, database=None, now=None):
         return None
     if expires.tzinfo is None:
         expires = expires.replace(tzinfo=datetime.timezone.utc)
-    if current >= expires:
+    stale = current >= expires
+    if stale and (not allow_stale or current >= expires + datetime.timedelta(seconds=stale_grace_seconds)):
         return None
-    return {"results": json.loads(row["result_json"]), "total": int(row["total"] or 0)}
+    return {
+        "results": json.loads(row["result_json"]),
+        "total": int(row["total"] or 0),
+        "stale": stale,
+    }
 
 
 def store_page(
@@ -118,9 +125,11 @@ def store_page(
     )
 
 
-def purge(database=None, now=None):
+def purge(database=None, now=None, stale_grace_seconds=STALE_GRACE_SECONDS):
     database = database or db.DBConnection()
-    boundary = _timestamp(now or _now())
+    boundary = _timestamp(
+        (now or _now()) - datetime.timedelta(seconds=max(0, int(stale_grace_seconds)))
+    )
     expired = database.select(
         "SELECT query_id FROM search_requests WHERE expires_at < ?", [boundary]
     )
