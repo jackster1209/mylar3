@@ -946,6 +946,32 @@ def _record_snatched_completion(myDB, issueid, provider, values):
     return 1
 
 
+def _transition_to_snatched(myDB, table, issueid):
+    """Atomically reject late workers that would regress a terminal issue."""
+    current = myDB.selectone(
+        'SELECT Status FROM %s WHERE IssueID=?' % table,
+        [issueid],
+    ).fetchone()
+    if current is None:
+        return False
+    if current['Status'] == 'Snatched':
+        return True
+    if current['Status'] in ('Downloaded', 'Archived'):
+        logger.warn(
+            '[QUEUE-STATE] Refusing late Snatched transition for %s IssueID %s '
+            'because its current state is %s.',
+            table,
+            issueid,
+            current['Status'],
+        )
+        return False
+    cursor = myDB.action(
+        'UPDATE %s SET Status=? WHERE IssueID=? AND Status=?' % table,
+        ['Snatched', issueid, current['Status']],
+    )
+    return cursor.rowcount == 1
+
+
 def foundsearch(ComicID, IssueID, mode=None, down=None, provider=None, SARC=None, IssueArcID=None, module=None, hash=None, crc=None, comicname=None, issuenumber=None, pullinfo=None):
     # When doing a Force Search (Wanted tab), the resulting search calls this to update.
 
@@ -1013,13 +1039,25 @@ def foundsearch(ComicID, IssueID, mode=None, down=None, provider=None, SARC=None
                               }
 
         else:
+            transitioned = True
             if mode == 'want_ann':
                 controlValue = {"IssueID":   IssueID}
-                myDB.upsert("annuals", newValue, controlValue)
+                transitioned = _transition_to_snatched(
+                    myDB, 'annuals', IssueID
+                )
             else:
                 controlValue = {"IssueID":   IssueID}
                 if mode != 'pullwant':
-                    myDB.upsert("issues", newValue, controlValue)
+                    transitioned = _transition_to_snatched(
+                        myDB, 'issues', IssueID
+                    )
+
+            if not transitioned:
+                logger.info(
+                    '[QUEUE-STATE] Ignoring superseded provider result for IssueID %s.',
+                    IssueID,
+                )
+                return
 
             # update the snatched DB
             snatchedupdate = {"IssueID":     IssueID,

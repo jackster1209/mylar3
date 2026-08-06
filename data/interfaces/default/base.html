@@ -359,18 +359,20 @@
                     }
                     var cid = retrieve_comicid();
                     var tt = document.getElementById("page_name");
+                    var pageName = tt ? tt.value : '';
+                    var eventTargetsPage = page_references_comic(data.comicid) || data.comicid == cid;
                     if (data.status == 'success'){
                         $('#ajaxMsg').addClass('success').fadeIn().delay(3000).fadeOut();
                         console.log('data.comicid:'+data.comicid)
-                        if ( ( tt.value != "config" ) && ( tt.value != "cblimport") && (data.tables == 'both' || data.tables == 'tables') && ( document.body.innerHTML.search(data.comicid) != -1 || tt.value == "history" || tt.value == "search_results") ){
+                        if ( pageName != "config" && pageName != "cblimport" && (data.tables == 'both' || data.tables == 'tables' || data.tables == 'table') && eventTargetsPage ){
                             console.log('reloading table1...');
                             reload_table();
                         }
-                        else if ( (data.tables == 'both' || data.tables == 'tables') && (data.comicid == cid) ){
+                        else if ( (data.tables == 'both' || data.tables == 'tables' || data.tables == 'table') && (data.comicid == cid) ){
                             console.log('reloading table2...');
                             reload_table();
                         }
-                        if ( (data.tables == 'both' || data.tables == 'tabs') && ( tt.value != "config") ) {
+                        if ( (data.tables == 'both' || data.tables == 'tabs') && pageName != "config" && eventTargetsPage ) {
                             reload_tabs();
                         }
                         if( data.comicid == cid && document.getElementById("page_name").value == 'series_detail'){
@@ -381,7 +383,7 @@
                         }
                     } else if (data.status == 'failure') {
                         $('#ajaxMsg').addClass('error').fadeIn().delay(3000).fadeOut();
-                        if ( (data.tables == 'both' || data.tables == 'tables') && ( document.body.innerHTML.search(data.comicid) || tt.value == 'history' || tt.value == 'search_results') ){
+                        if ( (data.tables == 'both' || data.tables == 'tables' || data.tables == 'table') && eventTargetsPage ){
                             console.log('reloading table1...');
                             reload_table();
                         }
@@ -389,7 +391,7 @@
                             console.log('reloading table2...');
                             reload_table();
                         }
-                        if (data.tables == 'both' || data.tables == 'tabs'){
+                        if ((data.tables == 'both' || data.tables == 'tabs') && eventTargetsPage){
                             reload_tabs();
                         }
                         if( data.comicid == cid && document.getElementById("page_name").value == 'series_detail' ){
@@ -414,6 +416,17 @@
             }
         }
 
+        function page_references_comic(comicid) {
+            if (comicid === null || typeof comicid === 'undefined' || comicid === 'None') {
+                return false;
+            }
+            var value = String(comicid).replace(/[^a-zA-Z0-9_-]/g, '');
+            if (!value) return false;
+            return document.querySelector('[data-comicid="' + value + '"]') !== null ||
+                   document.querySelector('a[href*="ComicID=' + value + '"]') !== null ||
+                   document.getElementById('addbyid_' + value) !== null;
+        }
+
         function update_mylar(){
             "location.href=\'comicDetails?ComicID='+data.comicid+'\';"/
             $.ajax({
@@ -428,7 +441,13 @@
             })
         }
 
+        var tableReloadTimer = null;
         function reload_table() {
+            clearTimeout(tableReloadTimer);
+            tableReloadTimer = setTimeout(reload_table_now, 100);
+        }
+
+        function reload_table_now() {
             var tables = $('table.display').DataTable();
             var tt = document.getElementById("page_name");
             if(typeof(tt) != 'undefined' && tt != null){

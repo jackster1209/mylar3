@@ -1,0 +1,20 @@
+{
+  "wanted": {
+    "series": "Superman Annual: Year One Thousand",
+    "issue": "1",
+    "year": "2026",
+    "volume": "1",
+    "annual": true,
+    "issueid": "1183005",
+    "comicid": "175267"
+  },
+  "candidate": {
+    "series": "Superman Annual - Year One Thousand",
+    "issue": "001",
+    "year": "2026",
+    "volume": "1",
+    "annual": true,
+    "provider": "DDL(GetComics)",
+    "source": "fixture-release"
+  }
+}

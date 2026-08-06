@@ -363,7 +363,7 @@
                         document.getElementById("markresult").style.display = "none";
                         document.getElementById("results-select-all").checked = false;
                     },
-                    "sDom": '<"clear"f><"clear"lp><"clear">rt<"clear"ip>',
+                    "sDom": '<"clear"lp><"clear">rt<"clear"ip>',
                     "destroy": true,
                     "processing": true,
                     "serverSide": true,
@@ -453,16 +453,17 @@
                     "paginationType": "simple_numbers",
                     "aaSorting": [[3, 'desc']],
                     "displayLength": 25,
-                    "lengthMenu": [[10, 15, 25, 50, 100, 200, -1], [10, 15, 25, 50, 100, 200, 'All' ]],
+                    "lengthMenu": [[10, 25, 50, 100], [10, 25, 50, 100]],
                     "language": {
                          "search":"Filter:",
-                         "lengthMenu":"Show _MENU_ issues per page",
+                         "lengthMenu":"Show _MENU_ results per page",
                          "emptyTable": "No search results",
                          "info":"Showing _START_ to _END_ of _TOTAL_ issues",
                          "infoEmpty":"Showing 0 to 0 of 0 issues",
                          "infoFiltered":"(filtered from _MAX_ total issues)"
                     },
                     "rowCallback": function (nRow, aData, iDisplayIndex, iDisplayIndexFull) {
+                        nRow.setAttribute('data-comicid', aData[0]);
                         if (aData[7] === "Digital" || aData[7] === "TPB" || aData[7] === "GN" || aData[7] == "HC") {
                             if (aData[9] === "No") {
                                 $('td', nRow).closest('tr').addClass("gradeZ");

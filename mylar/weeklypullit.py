@@ -17,7 +17,16 @@
 
 import mylar
 
-from mylar import logger, helpers, weeklypull
+from mylar import db_maintenance, logger, helpers, job_manager, weeklypull
+
+
+def _scheduled_pull():
+    try:
+        result = weeklypull.pullit()
+        weeklypull.future_check()
+        return result
+    finally:
+        db_maintenance.prune_ephemeral()
 
 class Weekly():
     def __init__(self):
@@ -27,8 +36,13 @@ class Weekly():
         logger.info('[WEEKLY] Checking Weekly Pull-list for new releases/updates')
         helpers.job_management(write=True, job='Weekly Pullist', current_run=helpers.utctimestamp(), status='Running')
         mylar.WEEKLY_STATUS = 'Running'
-        weeklypull.pullit()
-        weeklypull.future_check()
+        queued = job_manager.run_background(
+            'pull:scheduled',
+            'pull_scheduled',
+            _scheduled_pull,
+            lease_seconds=7200,
+        )
+        if not queued:
+            logger.info('[WEEKLY] A pull refresh is already active; skipping duplicate schedule.')
         helpers.job_management(write=True, job='Weekly Pullist', last_run_completed=helpers.utctimestamp(), status='Waiting')
         #mylar.WEEKLY_STATUS = 'Waiting'
-

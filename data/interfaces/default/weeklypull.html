@@ -9,7 +9,7 @@
 	<div id="subhead_container">
 		<div id="subhead_menu">
                         <a href="#" id="menu_link_refresh" onclick="doAjaxCall('pullist?week=${weekinfo['weeknumber']}&year=${weekinfo['year']}',$(this),'table')" data-success="Refresh submitted.">Refresh Pull-list</a>
-                        <a href="#" id="menu_link_retry" onclick="doAjaxCall('pullrecreate?weeknumber=${weekinfo['weeknumber']}&year=${weekinfo['year']}',$(this),'table')" data-success="Recreating Pullist for week ${weekinfo['weeknumber']}, ${weekinfo['year']}">Recreate Pull-list</a>
+                        <a href="#" id="menu_link_retry" onclick="doAjaxCall('pullrecreate?weeknumber=${weekinfo['weeknumber']}&year=${weekinfo['year']}',$(this),'table',false,'post')" data-success="Refreshing Pull List for week ${weekinfo['weeknumber']}, ${weekinfo['year']} in the background">Recreate Pull-list</a>
 <!--
                         <a href="#" id="menu_link_retry" onclick="doAjaxCall('create_readlist?weeknumber=${weekinfo['weeknumber']}&year=${weekinfo['year']}',$(this),'table')" data-success="Submitted request for reading-list generation for this week">Generate Reading-List</a>
 -->
@@ -52,6 +52,32 @@
 
 <%def name="body()">
         <input type="hidden" id="page_name" value="weekly" />
+        %if pull_refresh:
+          <div id="pull-refresh-status" data-job-key="${pull_refresh['job_key']}" style="margin: 12px 0; padding: 10px; border: 1px solid #777;">
+            %if pull_refresh.get('displayed'):
+              Week ${pull_refresh['requested']['weeknumber']} (${pull_refresh['requested']['year']}) is refreshing in the background. Showing cached week ${pull_refresh['displayed']['weeknumber']} (${pull_refresh['displayed']['year']}) until it is ready.
+            %else:
+              Pull List data for this week is refreshing in the background. This page will update when the snapshot is ready.
+            %endif
+          </div>
+          <script>
+            (function pollPullRefresh() {
+              var box = $('#pull-refresh-status');
+              var jobKey = box.data('job-key');
+              if (!jobKey) return;
+              $.getJSON('jobstatus', {job_key: jobKey}, function(job) {
+                if (job.state === 'completed') {
+                  window.location.reload();
+                } else if (job.state === 'failed') {
+                  box.text('Pull List refresh failed: ' + (job.error || 'unknown error'));
+                } else {
+                  box.text('Pull List refresh is ' + job.state + ' (' + (job.progress || 0) + '%).');
+                  setTimeout(pollPullRefresh, 2000);
+                }
+              }).fail(function() { setTimeout(pollPullRefresh, 4000); });
+            }());
+          </script>
+        %endif
         <div>
            </br></br>
            <table width="100%" align="center">
@@ -129,7 +155,7 @@
                                         grade = 'E'
 
 			%>
-			<tr class="grade${grade}">
+			<tr class="grade${grade}" data-comicid="${weekly['COMICID'] or ''}" data-issueid="${weekly['ISSUEID'] or ''}">
                                 <a name="${weekly['COMIC']}_${weekly['ISSUE']}"></a>
                                 %if pullfilter is True:
                                         <td class="publisher">${weekly['PUBLISHER']}</td>
@@ -578,4 +604,3 @@
         });
       </script>
 </%def>
-

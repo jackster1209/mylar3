@@ -43,6 +43,14 @@ except AttributeError:
 LOG_LANG = language
 LOG_CHARSET = charset
 
+
+def _configured_log_level():
+    """Treat an uninitialized runtime log level as quiet instead of crashing."""
+    try:
+        return int(mylar.LOG_LEVEL or 0)
+    except (TypeError, ValueError):
+        return 0
+
 if not LOG_LANG.startswith('en'):
     # Simple rotating log handler that uses RotatingFileHandler
     class RotatingLogger(object):
@@ -142,7 +150,7 @@ if not LOG_LANG.startswith('en'):
             if PY2:
                 message = safe_unicode(message)
                 message = message.encode(mylar.SYS_ENCODING)
-            if level != 'DEBUG' or mylar.LOG_LEVEL >= 2:
+            if level != 'DEBUG' or _configured_log_level() >= 2:
                 mylar.LOGLIST.insert(0, (helpers.now(), message, level, threadname))
                 if len(mylar.LOGLIST) > 2500:
                     del mylar.LOGLIST[-1]
@@ -161,15 +169,15 @@ if not LOG_LANG.startswith('en'):
     filename = 'mylar.log'
 
     def debug(message, *args, **kwargs):
-        if mylar.LOG_LEVEL > 1:
+        if _configured_log_level() > 1:
             mylar_log.log(message, 'DEBUG', *args, **kwargs)
 
     def fdebug(message, *args, **kwargs):
-        if mylar.LOG_LEVEL > 1:
+        if _configured_log_level() > 1:
             mylar_log.log(message, 'DEBUG', *args, **kwargs)
 
     def info(message, *args, **kwargs):
-        if mylar.LOG_LEVEL > 0:
+        if _configured_log_level() > 0:
             mylar_log.log(message, 'INFO', *args, **kwargs)
 
     def warn(message, *args, **kwargs):

@@ -106,7 +106,7 @@
           <center><small>Issues listed here are not on CV yet <a href="https://mylar.nerdfirehurricane.com/docs/where_metadata" target="_new">(read more)</a></small></center>
         </div>
         <div id="tabs-2">
-           <a id="menu_link_edit" href="future_check">Force Check Availability</a>
+           <a id="menu_link_edit" href="#" onclick="doAjaxCall('future_check',$(this),'table',false,'post')" data-success="Future availability check queued">Force Check Availability</a>
            <div style="float:right;text-align:right;font-size:20px;font-weight:bold;" title="manually add issue to auto-want list">+</div>
            <div class="table_wrapper">
                 <table class="display_no_select" id="upcoming_nodata_table">

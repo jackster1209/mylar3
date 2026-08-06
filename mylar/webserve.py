@@ -54,6 +54,7 @@ from string import ascii_lowercase
 
 import mylar
 from mylar import (
+    acquisition_trace,
     carepackage,
     config,
     db,
@@ -61,6 +62,7 @@ from mylar import (
     filechecker,
     helpers,
     importer,
+    job_manager,
     librarysync,
     logger,
     mb,
@@ -68,15 +70,18 @@ from mylar import (
     notifiers,
     parseit,
     PostProcessor,
+    provider_outcomes,
     readinglist,
     req_test,
     sabparse,
     search,
+    search_cache,
     series_metadata,
     updater,
     weeklypull,
 )
 from mylar.queues import queue_info
+from mylar.queues.search import enqueue_search
 from mylar.auth import (
     AuthController,
     require,
@@ -84,6 +89,66 @@ from mylar.auth import (
 
 _METADATA_REPAIR_LOCK = threading.Lock()
 _METADATA_REPAIRS = set()
+
+
+def _future_check_job():
+    weeklypull.future_check()
+    return {"status": "success"}
+
+
+def _pull_refresh_job(weeknumber, year):
+    """Refresh one pull snapshot, then schedule future matching separately."""
+    result = weeklypull.pullit("yes", weeknumber, year)
+    if result and result.get("status") == "success":
+        job_manager.run_background(
+            "pull:future-check",
+            "pull_future_check",
+            _future_check_job,
+            lease_seconds=3600,
+        )
+    return result or {"status": "failure"}
+
+
+def _queue_pull_refresh(weeknumber, year):
+    job_key = "pull:refresh:%s:%s" % (year, weeknumber)
+    queued = job_manager.run_background(
+        job_key,
+        "pull_refresh",
+        _pull_refresh_job,
+        args=(weeknumber, year),
+        payload={"weeknumber": str(weeknumber), "year": str(year)},
+        lease_seconds=3600,
+    )
+    return job_key, queued
+
+
+def _search_result_values(result, query_id, mode, search_type, created_at, expires_at):
+    return {
+        'comicname': result.get('name'),
+        'publisher': result.get('publisher'),
+        'publisherimprint': result.get('imprint'),
+        'comicyear': result.get('comicyear'),
+        'issues': result.get('issues'),
+        'volume': result.get('volume'),
+        'deck': result.get('deck'),
+        'url': result.get('url'),
+        'type': result.get('type'),
+        'description': result.get('description'),
+        'haveit': 'Yes' if result.get('haveit') != 'No' else 'No',
+        'mode': mode,
+        'searchtype': search_type,
+        'comicimage': result.get('comicimage'),
+        'thumbimage': result.get('comicthumb'),
+        'created_at': created_at,
+        'expires_at': expires_at,
+    }
+
+
+def _search_result_count(value):
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _weekly_sort_key(entry):
@@ -1106,6 +1171,90 @@ class WebInterface(object):
             logger.fdebug('search_query: %s' % query)
 
         myDB = db.DBConnection()
+        search_request = search_cache.get_request(query, database=myDB)
+        if search_request is not None:
+            start = max(0, int(iDisplayStart))
+            length = max(1, min(100, int(iDisplayLength)))
+            page = (start // length) + 1
+            cached = search_cache.get_page(query, page, length, database=myDB)
+            cache_hit = cached is not None
+            if cached is None:
+                try:
+                    fetched = mb.findComic(
+                        search_request['query'],
+                        search_request['mode'],
+                        issue=None,
+                        search_type=(
+                            None
+                            if search_request['search_type'] == 'comic'
+                            else search_request['search_type']
+                        ),
+                        page=page,
+                        pageSize=length,
+                        return_metadata=True,
+                    )
+                except Exception as error:
+                    logger.exception(
+                        '[SEARCH-UI] ComicVine search failed for %s: %s',
+                        search_request['query'],
+                        error,
+                    )
+                    return json.dumps({
+                        'iTotalDisplayRecords': 0,
+                        'iTotalRecords': 0,
+                        'aaData': [],
+                        'error': str(error),
+                    })
+                if not fetched:
+                    fetched = {'results': [], 'total': 0}
+                cached = fetched
+                search_cache.store_page(
+                    query,
+                    search_request['query'],
+                    search_request['search_type'],
+                    search_request['mode'],
+                    page,
+                    length,
+                    fetched['results'],
+                    fetched['total'],
+                    database=myDB,
+                )
+                for result in fetched['results']:
+                    myDB.upsert(
+                        'tmp_searches',
+                        _search_result_values(
+                            result,
+                            query,
+                            search_request['mode'],
+                            search_request['search_type'],
+                            search_request['created_at'],
+                            search_request['expires_at'],
+                        ),
+                        {'query_id': query, 'comicid': int(result['comicid'])},
+                    )
+
+            rows = []
+            for result in cached['results']:
+                rows.append([
+                    result.get('comicid'),
+                    result.get('name'),
+                    result.get('publisher') or '',
+                    result.get('comicyear') or '',
+                    _search_result_count(result.get('issues')),
+                    result.get('deck') or '',
+                    result.get('url') or '',
+                    result.get('type'),
+                    result.get('description') or '',
+                    'Yes' if result.get('haveit') != 'No' else 'No',
+                    query,
+                ])
+            return json.dumps({
+                'iTotalDisplayRecords': cached['total'],
+                'iTotalRecords': cached['total'],
+                'aaData': rows,
+                'cached': cache_hit,
+            })
+
         queryline = "SELECT * FROM tmp_searches WHERE query_id=?" # ORDER BY %s" % sortcolumn
         db_results = myDB.select(queryline, [query])
         if not db_results:
@@ -1223,6 +1372,17 @@ class WebInterface(object):
         if smode is None: smode = 'series'
         if len(name) == 0:
             raise cherrypy.HTTPRedirect("home")
+        if search_type == 'comic' and smode == 'series' and not name.startswith('4050-'):
+            myDB = db.DBConnection()
+            search_cache.purge(database=myDB)
+            query_id = search_cache.register(name, search_type, smode, database=myDB)
+            return serve_template(
+                templatename="searchresults.html",
+                title='Search Results for: "' + name + '"',
+                query_id=query_id,
+                query=name,
+                search_type=search_type,
+            )
         if search_type == 'comic' and smode == 'pullseries':
             if issue == 0:
                 #if it's an issue 0, CV doesn't have any data populated yet - so bump it up one to at least get the current results.
@@ -2869,7 +3029,7 @@ class WebInterface(object):
             logger.info('%s Now Queueing %s (%s) #%s for search' % (moduletype, ComicName, SeriesYear, ComicIssue))
 
         #s = mylar.SEARCH_QUEUE.put({'issueid': IssueID, 'comicname': ComicName, 'seriesyear': SeriesYear, 'comicid': ComicID, 'issuenumber': ComicIssue, 'booktype': BookType})
-        s = mylar.SEARCH_QUEUE.put(passinfo)
+        s = enqueue_search(passinfo)
         #if manualsearch:
         #    # if it's a manual search, return to null here so the thread will die and not cause http redirect errors.
         #    return
@@ -3017,33 +3177,57 @@ class WebInterface(object):
                                      "DisplayComicName": aw['DisplayComicName']})
         weeklyresults = []
         wantedcount = 0
+        chklist = []
+        pull_refresh = None
         weekinfo = helpers.weekly_info(week, year, current)
         popit = myDB.select("SELECT * FROM sqlite_master WHERE name='weekly' and type='table'")
         if popit:
             w_results = myDB.select("SELECT * from weekly WHERE weeknumber=? AND year=?", [int(weekinfo['weeknumber']),weekinfo['year']])
             if len(w_results) == 0:
-                logger.info('trying to repopulate to week: ' + str(weekinfo['weeknumber']) + '-' + str(weekinfo['year']))
-                repoll = self.pullrecreate(weeknumber=weekinfo['weeknumber'],year=weekinfo['year'])
-                if repoll['status'] == 'success':
-                    w_results = myDB.select("SELECT * from weekly WHERE weeknumber=? AND year=?", [int(weekinfo['weeknumber']),weekinfo['year']])
-                else:
-                    logger.warn('Problem repopulating the pullist for week ' + str(weekinfo['weeknumber']) + ', ' + str(weekinfo['year']))
-                    if mylar.CONFIG.ALT_PULL == 2:
-                        logger.warn('Attempting to repoll against legacy pullist in order to have some kind of updated listing for the week.')
-                        repoll = self.manualpull()
-                        if repoll['status'] == 'success':
-                            w_results = myDB.select("SELECT * from weekly WHERE weeknumber=? AND year=?", [int(weekinfo['weeknumber']),weekinfo['year']])
-                        else:
-                            logger.warn('Unable to populate the pull-list. Not continuing at this time (will try again in abit)')
+                job_key, queued = _queue_pull_refresh(
+                    weekinfo['weeknumber'], weekinfo['year']
+                )
+                pull_refresh = {
+                    'job_key': job_key,
+                    'state': 'queued' if queued else 'running',
+                }
+                if week is None:
+                    cached_week = myDB.selectone(
+                        "SELECT year, weeknumber FROM weekly "
+                        "ORDER BY CAST(year AS INTEGER) DESC, "
+                        "CAST(weeknumber AS INTEGER) DESC LIMIT 1"
+                    ).fetchone()
+                    if cached_week is not None:
+                        requested_week = {
+                            'weeknumber': weekinfo['weeknumber'],
+                            'year': weekinfo['year'],
+                        }
+                        weekinfo = helpers.weekly_info(
+                            cached_week['weeknumber'], cached_week['year']
+                        )
+                        w_results = myDB.select(
+                            "SELECT * FROM weekly WHERE weeknumber=? AND year=?",
+                            [int(weekinfo['weeknumber']), weekinfo['year']],
+                        )
+                        pull_refresh['requested'] = requested_week
+                        pull_refresh['displayed'] = {
+                            'weeknumber': weekinfo['weeknumber'],
+                            'year': weekinfo['year'],
+                        }
+                logger.info(
+                    '[PULL-LIST] Snapshot for week %s-%s is missing; %s '
+                    'a background refresh and returning immediately.',
+                    weekinfo['weeknumber'],
+                    weekinfo['year'],
+                    'queued' if queued else 'reused',
+                )
 
             if all([w_results is None, generateonly is False]):
-                return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pullfilter=True, weekfold=weekinfo['week_folder'], wantedcount=0, weekinfo=weekinfo)
+                return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pullfilter=True, weekfold=weekinfo['week_folder'], wantedcount=0, weekinfo=weekinfo, auto_mass_add=helpers.checked(mylar.CONFIG.AUTO_MASS_ADD), pull_refresh=pull_refresh)
 
             watchlibrary = helpers.listLibrary()
             issueLibrary = helpers.listIssues(weekinfo['weeknumber'], weekinfo['year'])
             oneofflist = helpers.listoneoffs(weekinfo['weeknumber'], weekinfo['year'])
-            chklist = []
-
             for weekly in w_results:
                 xfound = False
                 tmp_status = weekly['Status']
@@ -3146,7 +3330,13 @@ class WebInterface(object):
 
             weeklyresults = sorted(weeklyresults, key=_weekly_sort_key, reverse=False)
         else:
-            self.manualpull()
+            job_key, queued = _queue_pull_refresh(
+                weekinfo['weeknumber'], weekinfo['year']
+            )
+            pull_refresh = {
+                'job_key': job_key,
+                'state': 'queued' if queued else 'running',
+            }
 
         if generateonly is True:
             return weeklyresults, weekinfo
@@ -3174,9 +3364,9 @@ class WebInterface(object):
                         weeklyresults = endresults
 
             if week:
-                return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pullfilter=True, weekfold=weekinfo['week_folder'], wantedcount=wantedcount, weekinfo=weekinfo, auto_mass_add=helpers.checked(mylar.CONFIG.AUTO_MASS_ADD))
+                return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pullfilter=True, weekfold=weekinfo['week_folder'], wantedcount=wantedcount, weekinfo=weekinfo, auto_mass_add=helpers.checked(mylar.CONFIG.AUTO_MASS_ADD), pull_refresh=pull_refresh)
             else:
-                return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pullfilter=True, weekfold=weekinfo['week_folder'], wantedcount=wantedcount, weekinfo=weekinfo, auto_mass_add=helpers.checked(mylar.CONFIG.AUTO_MASS_ADD))
+                return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pullfilter=True, weekfold=weekinfo['week_folder'], wantedcount=wantedcount, weekinfo=weekinfo, auto_mass_add=helpers.checked(mylar.CONFIG.AUTO_MASS_ADD), pull_refresh=pull_refresh)
     pullist.exposed = True
 
     def removeautowant(self, comicname, release):
@@ -3210,8 +3400,15 @@ class WebInterface(object):
     add2futurewatchlist.exposed = True
 
     def future_check(self):
-        weeklypull.future_check()
-        raise cherrypy.HTTPRedirect("upcoming")
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Future availability refresh requires POST')
+        queued = job_manager.run_background(
+            'pull:future-check',
+            'pull_future_check',
+            _future_check_job,
+            lease_seconds=3600,
+        )
+        return json.dumps({'status': 'queued' if queued else 'running'})
     future_check.exposed = True
 
     def filterpull(self):
@@ -3220,7 +3417,7 @@ class WebInterface(object):
         pulldate = myDB.selectone("SELECT * from weekly").fetchone()
         if pulldate is None:
             raise cherrypy.HTTPRedirect("home")
-        return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pulldate=pulldate['SHIPDATE'], pullfilter=True)
+        return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pulldate=pulldate['SHIPDATE'], pullfilter=True, pull_refresh=None)
     filterpull.exposed = True
 
     def manualpull(self,weeknumber=None,year=None):
@@ -3232,31 +3429,54 @@ class WebInterface(object):
     manualpull.exposed = True
 
     def pullrecreate(self, weeknumber=None, year=None):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Pull-list refresh requires POST')
         if mylar.BACKENDSTATUS_WS != 'up':
             logger.warn('[PULL-LIST] Cannot re-create pull-list as the provider backend is currently offline. Retaining existing pull-data until it\'s back online')
-            return {'status': 'failure'}
-
-        myDB = db.DBConnection()
-        forcecheck = 'yes'
-        #if weeknumber is None:
-        #    myDB.action("DROP TABLE weekly")
-        #    mylar.dbcheck()
-        #    logger.info("Deleted existing pull-list data. Recreating Pull-list...")
-        #else:
-        #    myDB.action('DELETE FROM weekly WHERE weeknumber=? and year=?', [int(weeknumber), int(year)])
-        #    logger.info("Deleted existing pull-list data for week %s, %s. Now Recreating the Pull-list..." % (weeknumber, year))
-        logger.info("[PULL-LIST] Now Recreating the Pull-list for week %s, %s..." % (weeknumber, year))
-        statchk = weeklypull.pullit(forcecheck, weeknumber, year)
-        if statchk:
-            if statchk['status'] == 'success':
-                weekinfo = helpers.weekly_info(weeknumber, year)
-                tmpcurrent = '%s%s' % (weekinfo['year'],weekinfo['current_weeknumber'])
-                tmppull = '%s%s' % (year, weeknumber)
-                if int(tmppull) <= int(tmpcurrent):
-                    weeklypull.future_check()
-                return {'status': 'success'}
-        return {'status': 'failure'}
+            return json.dumps({'status': 'failure'})
+        job_key, queued = _queue_pull_refresh(weeknumber, year)
+        return json.dumps({
+            'status': 'queued' if queued else 'running',
+            'job_key': job_key,
+        })
     pullrecreate.exposed = True
+
+    def jobstatus(self, job_key=None):
+        if not job_key:
+            raise cherrypy.HTTPError(400, 'job_key is required')
+        current = job_manager.get(job_key)
+        if current is None:
+            raise cherrypy.HTTPError(404, 'Unknown job')
+        return json.dumps(current)
+    jobstatus.exposed = True
+
+    def issueAcquisitionStatus(self, IssueID=None):
+        if not IssueID:
+            raise cherrypy.HTTPError(400, 'IssueID is required')
+        myDB = db.DBConnection()
+        issue = myDB.selectone(
+            'SELECT IssueID, ComicID, ComicName, Issue_Number, Status '
+            'FROM issues WHERE IssueID=?',
+            [IssueID],
+        ).fetchone()
+        if issue is None:
+            issue = myDB.selectone(
+                'SELECT IssueID, ComicID, ComicName, Issue_Number, Status '
+                'FROM annuals WHERE IssueID=? AND NOT Deleted',
+                [IssueID],
+            ).fetchone()
+        job = job_manager.get('acquire:%s' % IssueID)
+        validation = myDB.selectone(
+            'SELECT * FROM acquisition_validation WHERE IssueID=?', [IssueID]
+        ).fetchone()
+        return json.dumps({
+            'issue': dict(issue) if issue else None,
+            'job': job,
+            'providers': provider_outcomes.issue_summary(IssueID, database=myDB),
+            'validation': dict(validation) if validation else None,
+            'decisions': acquisition_trace.issue_summary(IssueID, database=myDB),
+        })
+    issueAcquisitionStatus.exposed = True
 
     def fly_me_to_the_moon(self):
         todaydate = datetime.datetime.today()
@@ -4420,10 +4640,21 @@ class WebInterface(object):
         status = kwargs['status']
         myDB = db.DBConnection()
         if mylar.CONFIG.ANNUALS_ON:
-            issues = myDB.select("SELECT * from issues WHERE Status=? AND ComicName NOT LIKE '%Annual%'", [status])
-            issues += myDB.select("SELECT * from annuals WHERE Status=? AND NOT Deleted", [status])
+            issue_rows = myDB.select("SELECT * from issues WHERE Status=? AND ComicName NOT LIKE '%Annual%'", [status])
+            issue_rows += myDB.select("SELECT * from annuals WHERE Status=? AND NOT Deleted", [status])
         else:
-            issues = myDB.select("SELECT * from issues WHERE Status=?", [status])
+            issue_rows = myDB.select("SELECT * from issues WHERE Status=?", [status])
+        issues = []
+        for row in issue_rows:
+            issue = dict(row)
+            latest = myDB.selectone(
+                'SELECT provider, outcome, reason, attempted_at, next_eligible_at '
+                'FROM provider_outcomes WHERE IssueID=? '
+                'ORDER BY attempted_at DESC LIMIT 1',
+                [issue['IssueID']],
+            ).fetchone()
+            issue['AcquisitionOutcome'] = dict(latest) if latest else None
+            issues.append(issue)
         return serve_template(templatename="manageissues.html", title="Manage " + str(status) + " Issues", issues=issues, status=status)
     manageIssues.exposed = True
 
@@ -4632,7 +4863,7 @@ class WebInterface(object):
                             'booktype': issue_data['Type'],
                             'manual': False}
                 logger.fdebug(f"Adding issue {issue_data['ComicName']} #{issue_data['Issue_Number']} [{issueId}] to search queue")
-                s = mylar.SEARCH_QUEUE.put(passInfo)
+                s = enqueue_search(passInfo)
 
         return json.dumps({'status': 'success'})
     forceSearch.exposed = True
@@ -5908,7 +6139,7 @@ class WebInterface(object):
                 if st['IssueID']:
                     ctrlVal = {'IssueID': st['IssueID']}
                     myDB.upsert("issues", newVal, ctrlVal)
-        mylar.SEARCH_QUEUE.put((passinfo))
+        enqueue_search(passinfo)
 
     ReadGetWanted.exposed = True
 

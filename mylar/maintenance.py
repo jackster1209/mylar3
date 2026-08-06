@@ -25,6 +25,31 @@ import glob
 import mylar
 from mylar import logger, importer, filechecker, helpers
 
+
+def _backup_database(source_file, destination_file):
+    """Create an atomic, transactionally consistent SQLite snapshot."""
+    temporary = destination_file + '.tmp'
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+    source = sqlite3.connect(
+        'file:%s?mode=ro' % source_file,
+        uri=True,
+        timeout=20,
+    )
+    destination = sqlite3.connect(temporary)
+    try:
+        source.backup(destination)
+        check = destination.execute('PRAGMA quick_check').fetchone()[0]
+        if check != 'ok':
+            raise sqlite3.DatabaseError('backup quick_check failed: %s' % check)
+        destination.commit()
+    finally:
+        destination.close()
+        source.close()
+    os.replace(temporary, destination_file)
+    shutil.copystat(source_file, destination_file)
+    return destination_file
+
 class Maintenance(object):
 
     def __init__(self, mode, file=None, output=None):
@@ -412,11 +437,17 @@ class Maintenance(object):
                     shutil.copy2(cback_path, cback_path + '.000')
 
                     #logger.fdebug('[Rolling_Versioning %s-%s] copying %s to %s' % ('original', '.backup', source_file, cback_path))
-                    shutil.copy2(source_file, cback_path)
+                    if dbs:
+                        _backup_database(source_file, cback_path)
+                    else:
+                        shutil.copy2(source_file, cback_path)
                     db_backed = cback_path
                 else:
                     #logger.fdebug('Backing up existing %s as %s' % (cf, cback_path))
-                    shutil.copy2(source_file, cback_path)
+                    if dbs:
+                        _backup_database(source_file, cback_path)
+                    else:
+                        shutil.copy2(source_file, cback_path)
                     db_backed = cback_path
             except Exception as e:
                 logger.warn('[%s] Unable to make proper backup of %s in %s' % (e, cf, source_file))

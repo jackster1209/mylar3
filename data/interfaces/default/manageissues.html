@@ -60,12 +60,13 @@
                                 <th id="pubdate">Pub Date</th>
                                 <th id="releasedate">Store Date</th>
 				<th id="status">Status</th>
+				<th id="acquisition">Acquisition</th>
 				<th id="options">Options</th>
 			</tr>
 		</thead>
 		<tbody>
 		%for issue in issues:
-			<tr>
+			<tr data-comicid="${issue['ComicID'] or ''}" data-issueid="${issue['IssueID'] or ''}">
 				<td id="select"><input type="checkbox" name="${issue['IssueID']}" class="checkbox" /></td>
                                 <% 
                                      try:
@@ -86,6 +87,16 @@
 				<td id="pubdate">${issue['IssueDate']}</td>
 				<td id="releasedate">${issue['ReleaseDate']}</td>
 				<td id="status">${issue['Status']}</td>	
+                                <td id="acquisition">
+                                  %if issue['AcquisitionOutcome']:
+                                    <a href="issueAcquisitionStatus?IssueID=${issue['IssueID']}" target="_blank" title="Next eligible: ${issue['AcquisitionOutcome']['next_eligible_at'] or 'now'}">
+                                      ${issue['AcquisitionOutcome']['provider']}: ${issue['AcquisitionOutcome']['outcome']}<br/>
+                                      <small>${issue['AcquisitionOutcome']['reason'] or ''}</small>
+                                    </a>
+                                  %else:
+                                    No recorded attempt
+                                  %endif
+                                </td>
                                 <td id="options">
                                 <%
                                      try:

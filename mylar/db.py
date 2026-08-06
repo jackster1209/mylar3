@@ -76,6 +76,8 @@ class DBConnection:
         self.filename = filename
         self.connection = sqlite3.connect(dbFilename(filename), timeout=20)
         self.connection.row_factory = sqlite3.Row
+        self.connection.execute('PRAGMA busy_timeout=20000')
+        self.connection.execute('PRAGMA synchronous=NORMAL')
         self.queue = mylarQueue
 
         # Support REGEXP in SQLITE queries
@@ -194,5 +196,4 @@ class DBConnection:
         #    self.queue.put( (tableName, valueDict, keyDict) )
         #    #assuming this is coming in from a seperate thread, so loop it until it's free to write.
         #    #self.queuesend()
-
 

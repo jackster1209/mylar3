@@ -10,7 +10,7 @@ It describes behavior and operational tooling rather than attempting to list
 every changed file or commit. Agents must update it whenever they add, remove,
 or materially change a fork-specific behavior.
 
-Last reviewed against upstream `nightly`: **2026-07-27**
+Last reviewed against upstream `nightly`: **2026-08-05**
 
 ## Difference index
 
@@ -18,6 +18,7 @@ Last reviewed against upstream `nightly`: **2026-07-27**
 - [Notifications and operator signals](#notifications-and-operator-signals)
 - [Post-processing and metadata](#post-processing-and-metadata)
 - [UI, API, and pull-list behavior](#ui-api-and-pull-list-behavior)
+- [Acquisition coordination and database performance](#acquisition-coordination-and-database-performance)
 - [Build and deployment](#build-and-deployment)
 - [Maintenance and repair tooling](#maintenance-and-repair-tooling)
 - [Verification](#verification)
@@ -199,6 +200,43 @@ Last reviewed against upstream `nightly`: **2026-07-27**
   searches.
 - Web maintenance endpoints support the fork's bounded metadata and archive
   repair workflows.
+- Search renders its page before contacting ComicVine, fetches only the visible
+  DataTables page, caches identical pages for one hour, and uses one shared
+  rate limiter with bounded timeouts and transient retries. Expired result rows
+  are pruned instead of accumulating indefinitely.
+- Pull List reads cached weekly snapshots without running provider work or
+  auto-adding series during a GET. Missing and manually recreated weeks use a
+  deduplicated background job, display the latest cached snapshot when useful,
+  and expose progress without freezing the page.
+- UI event refreshes target rows by explicit comic and issue attributes rather
+  than rescanning the entire document body. Bursty table updates are debounced.
+- Wanted issue management shows the last provider outcome, reason, retry
+  boundary, active acquisition job, final archive validation, and bounded
+  decision history.
+
+## Acquisition coordination and database performance
+
+- Search, pull, and acquisition work use durable leased job rows. Duplicate
+  producers cannot fan out the same issue or pull refresh, terminal states are
+  explicit, and jobs interrupted by a service restart become retryable failures.
+- Provider misses and transient failures persist per canonical release identity,
+  provider, and search mode. Automatic searches respect retry boundaries while
+  manual searches can override them.
+- Series, year, issue, volume, annual, and edition identity share one canonical
+  normalization path across provider matching, queue ownership, and final
+  ComicInfo validation. Punctuation, Unicode, decimal, and fraction variants no
+  longer create separate identities.
+- A download cannot become `Downloaded` until archive integrity, page presence,
+  issue number, series, and ComicVine IssueID checks pass when metadata is
+  enabled. A failed gate closes both the issue and snatch state as `Failed` and
+  records the exact reason.
+- SQLite uses WAL, a 20-second busy timeout, targeted query indexes, bounded
+  ephemeral retention, and consistent online-backup snapshots. Maintenance can
+  checkpoint and compact reclaimable pages during an operator-chosen quiet
+  window.
+- End-to-end acquisition fixtures and route performance budgets cover numbered
+  annuals, stable job ownership, provider outcomes, final validation, cached
+  Pull List rendering, and asynchronous Search behavior.
 
 ## Build and deployment
 
@@ -219,8 +257,10 @@ docker build -f Dockerfile.local -t mylar3-custom:local .
 ```
 
 The fork also carries a pinned local Dockerfile and a custom image workflow that
-publishes `ghcr.io/feedthejim/mylar3:custom`. Live deployment is validated
-separately from committing and pushing source changes.
+publishes `ghcr.io/feedthejim/mylar3:custom`. The image overlays the complete
+`mylar/` package and default interface directory so backend and frontend changes
+ship together. Live deployment is validated separately from committing and
+pushing source changes.
 
 ## Maintenance and repair tooling
 

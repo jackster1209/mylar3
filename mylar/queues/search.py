@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 import mylar
-from .. import db, logger, helpers, notifiers
+from .. import db, job_manager, logger, helpers, notifiers
 
 
 _DEFERRED_RETRIES = set()
@@ -14,6 +14,61 @@ _BACKFILL_FAILURES = {}
 _BACKFILL_LOCK = threading.Lock()
 _ACTIVE_SERIES = set()
 _ACTION_ALERTS = set()
+
+
+def _search_job_key(item):
+    issueid = item.get('issueid')
+    if issueid not in (None, '', 'None'):
+        return 'acquire:%s' % issueid
+    return 'acquire:oneoff:%s:%s' % (
+        item.get('comicid') or item.get('comicname') or 'unknown',
+        item.get('issuenumber') or 'unknown',
+    )
+
+
+def enqueue_search(item, work_queue=None):
+    """Reserve and enqueue one acquisition search, rejecting active duplicates."""
+    work_queue = work_queue or mylar.SEARCH_QUEUE
+    queued = dict(item)
+    job_key = _search_job_key(queued)
+    try:
+        reservation = job_manager.reserve(
+            job_key,
+            'acquisition_search',
+            payload={
+                'issueid': queued.get('issueid'),
+                'comicid': queued.get('comicid'),
+                'comicname': queued.get('comicname'),
+                'issuenumber': queued.get('issuenumber'),
+            },
+            lease_seconds=3600,
+        )
+    except Exception as error:
+        # Startup migrations guarantee the table in production. Keeping this
+        # fallback lets maintenance/test harnesses with minimal schemas work.
+        logger.warn('[SEARCH-QUEUE] Durable reservation unavailable: %s', error)
+        reservation = {'job_key': job_key, 'owner': None}
+    if reservation is None:
+        logger.info('[SEARCH-QUEUE] Active duplicate rejected for %s.', job_key)
+        return False
+    queued['_job_key'] = reservation['job_key']
+    queued['_job_owner'] = reservation['owner']
+    work_queue.put(queued)
+    return True
+
+
+def _start_search_job(item):
+    if not item.get('_job_owner'):
+        return True
+    return job_manager.start(item['_job_key'], item['_job_owner'])
+
+
+def _finish_search_job(item, result=None, error=None):
+    if not item.get('_job_owner'):
+        return True
+    return job_manager.finish(
+        item['_job_key'], item['_job_owner'], result=result, error=error
+    )
 
 
 def _notify_action_needed(item, detail):
@@ -163,7 +218,7 @@ def queue_next_wanted(
     except (KeyError, IndexError, TypeError):
         pass
     issue_number = mylar.search._issue_search_number(issue)
-    mylar.SEARCH_QUEUE.put(
+    enqueue_search(
         {
             'comicname': comic['ComicName'],
             'seriesyear': comic['ComicYear'],
@@ -209,6 +264,12 @@ def _defer_transient_retry(queue, item, retry_after):
         item.get('issueid'),
         delay,
     )
+    if item.get('_job_owner'):
+        job_manager.defer(
+            item['_job_key'],
+            item['_job_owner'],
+            {'retry_after': delay, 'reason': 'transient provider failure'},
+        )
     return True
 
 
@@ -236,6 +297,14 @@ def search_queue(queue):
             if item == 'exit':
                 logger.info('[SEARCH-QUEUE] Cleaning up workers for shutdown')
                 break
+
+            if not _start_search_job(item):
+                logger.info(
+                    '[SEARCH-QUEUE] Discarding work without a valid lease: %s',
+                    item.get('_job_key'),
+                )
+                _release_backfill_series(item)
+                continue
 
             _activate_backfill_series(item)
 
@@ -277,6 +346,10 @@ def search_queue(queue):
                             'download_info': None,
                         })
                         _release_backfill_series(item)
+                        _finish_search_job(
+                            item,
+                            {'status': 'local-file-postprocess-queued'},
+                        )
                     else:
                         try:
                             manual = item['manual']
@@ -309,6 +382,7 @@ def search_queue(queue):
                                     exclude_issueids=[item['issueid']],
                                     reason='search error',
                                 )
+                            _finish_search_job(item, error='provider search crashed')
                         else:
                             _release_backfill_series(item)
                             if (
@@ -324,9 +398,18 @@ def search_queue(queue):
                                     exclude_issueids=[item['issueid']],
                                     reason='provider miss',
                                 )
+                            _finish_search_job(
+                                item,
+                                {
+                                    'status': 'found'
+                                    if result and result.get('status')
+                                    else 'provider-exhausted'
+                                },
+                            )
                     time.sleep(5)
             else:
                 _release_backfill_series(item)
+                _finish_search_job(item, {'status': 'superseded-by-pack'})
 
             if mylar.SEARCHLOCK is True:
                 logger.fdebug('[SEARCH-QUEUE] Another item is currently being searched....')

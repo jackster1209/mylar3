@@ -34,6 +34,7 @@ from remotezip import RemoteZip
 from operator import itemgetter
 from mylar import db, logger, helpers, search_filer, filechecker
 from mylar.downloaders.jdownloader2 import JDownloader2
+from mylar.release_identity import normalize_issue, normalize_series
 
 
 _GETCOMICS_DASHES = str.maketrans({
@@ -645,8 +646,7 @@ def _pack_series_key(label):
     parsed = _parse_issue_pack_title(label)
     if parsed is not None:
         label = parsed['series']
-    normalized = _normalize_getcomics_text(label).lower().replace('&', ' and ')
-    return re.sub(r'[^a-z0-9]+', '', normalized)
+    return normalize_series(_normalize_getcomics_text(label)).replace(' ', '')
 
 
 def _issue_base_number(value):
@@ -1532,11 +1532,7 @@ def _weekly_pack_exact_label(label, series_name, issue):
     if match is None:
         return None
     def issue_key(value):
-        value = str(value).strip().casefold().lstrip('#')
-        number = re.match(r'^(\d+)(.*)$', value)
-        if number is None:
-            return value
-        return '%s%s' % (int(number.group(1)), number.group(2))
+        return normalize_issue(value)
 
     if issue_key(issue) != issue_key(match.group(2)):
         return None

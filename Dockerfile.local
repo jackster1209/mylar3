@@ -8,10 +8,11 @@ RUN pip install --no-cache-dir remotezip==0.12.3
 # stays in sync. Maintaining a hand-written changed-file list caused working
 # fixes to disappear from GHCR whenever their caller or helper was omitted.
 COPY mylar/ /app/mylar3/mylar/
-COPY data/interfaces/default/config.html /app/mylar3/data/interfaces/default/config.html
+COPY data/interfaces/default/ /app/mylar3/data/interfaces/default/
 
 # The local checkout may use a restrictive umask. Ensure copied source remains
 # readable by the unprivileged LinuxServer runtime user.
 RUN find /app/mylar3/mylar -type d -exec chmod 0755 {} + \
     && find /app/mylar3/mylar -type f -name '*.py' -exec chmod 0644 {} + \
-    && chmod 0644 /app/mylar3/data/interfaces/default/config.html
+    && find /app/mylar3/data/interfaces/default -type d -exec chmod 0755 {} + \
+    && find /app/mylar3/data/interfaces/default -type f -exec chmod 0644 {} +

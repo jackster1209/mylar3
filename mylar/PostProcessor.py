@@ -29,7 +29,7 @@ from decimal import Decimal, InvalidOperation
 from xml.dom.minidom import parseString
 import mylar
 
-from mylar import logger, db, helpers, updater, notifiers, filechecker, weeklypull, getimage
+from mylar import download_validation, logger, db, helpers, updater, notifiers, filechecker, weeklypull, getimage
 
 
 def _explicit_issueid_for_file(parsed_issueid, supplied_issueid, comiccount):
@@ -3764,6 +3764,48 @@ class PostProcessor(object):
                 self.fileop = shutil.copy
             else:
                 self.fileop = shutil.move
+
+            #delete entry from nzblog table
+            validation = download_validation.validate_and_record(
+                dst,
+                issueid,
+                comicid=comicid,
+                expected_series=series,
+                expected_issue=issuenumOG,
+                annual=annchk != 'no',
+                require_metadata=bool(mylar.CONFIG.ENABLE_META),
+                database=myDB,
+            )
+            if not validation['status']:
+                download_validation.mark_failed_state(
+                    myDB,
+                    issueid,
+                    annual=annchk != 'no',
+                )
+                logger.error(
+                    '%s[ACQUISITION-VALIDATION] Refusing Downloaded status for '
+                    'IssueID %s: %s',
+                    module,
+                    issueid,
+                    validation['reason'],
+                )
+                notifiers.notify_operational(
+                    'action',
+                    series,
+                    year=issueyear,
+                    issue=issuenumOG,
+                    issueid=issueid,
+                    detail='post-process identity validation failed: %s'
+                    % validation['reason'],
+                )
+                self.failed_files += 1
+                self.valreturn.append({
+                    'self.log': self.log,
+                    'mode': 'stop',
+                    'issueid': issueid,
+                    'comicid': comicid,
+                })
+                return self.queue.put(self.valreturn)
 
             #delete entry from nzblog table
             myDB.action('DELETE from nzblog WHERE issueid=?', [issueid])

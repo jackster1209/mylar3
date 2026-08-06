@@ -18,6 +18,7 @@ from subprocess import CalledProcessError, check_output
 import mylar
 
 from mylar import logger, notifiers
+from mylar.release_identity import normalize_series
 
 
 COMICVINE_BACKOFF_SECONDS = 15 * 60
@@ -196,7 +197,7 @@ def validate_tagged_archive(
         return False, 'ComicInfo.xml is missing Series or Number'
     if (
         expected_series is not None
-        and actual_series.casefold() != str(expected_series).strip().casefold()
+        and normalize_series(actual_series) != normalize_series(expected_series)
     ):
         return False, 'ComicInfo series mismatch: %s' % actual_series
     if (

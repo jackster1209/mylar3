@@ -30,10 +30,13 @@ from mylar import (
     nzbget,
     search_filer,
     getcomics,
+    provider_outcomes,
     downloaders,
 )
+from mylar.release_identity import ReleaseIdentity
 from mylar.downloaders import external_server as exs
 from mylar.downloaders import airdcpp
+from mylar.queues.search import enqueue_search
 
 import feedparser
 import requests
@@ -65,6 +68,59 @@ class TransientSearchError(Exception):
             self.retry_after = 120
         self.reason = reason
         super().__init__('%s; retry in %s seconds' % (reason, self.retry_after))
+
+
+def _release_key(
+    comicname,
+    issue_number,
+    comic_year,
+    comic_version=None,
+    publisher=None,
+    booktype=None,
+    smode=None,
+):
+    return ReleaseIdentity(
+        series=comicname,
+        issue=issue_number,
+        year=comic_year,
+        volume=comic_version or '',
+        publisher=publisher or '',
+        book_type=booktype or '',
+        annual=smode == 'want_ann' or 'annual' in str(comicname).casefold(),
+    ).key
+
+
+def _provider_is_eligible(issueid, release_key, provider, searchmode, manual=False):
+    if manual:
+        return True
+    return provider_outcomes.eligible(
+        issueid,
+        release_key,
+        provider,
+        source_key=searchmode,
+    )
+
+
+def _record_provider_search(
+    issueid,
+    release_key,
+    provider,
+    searchmode,
+    outcome,
+    reason=None,
+    retry_after=0,
+):
+    if not issueid or not provider:
+        return None
+    return provider_outcomes.record(
+        issueid,
+        release_key,
+        provider,
+        outcome,
+        reason=reason,
+        source_key=searchmode,
+        retry_after=retry_after,
+    )
 
 
 def _issue_search_number(issue, default_key='Issue_Number'):
@@ -201,6 +257,15 @@ def search_init(
         logger.fdebug("IssueArcID: %s" % IssueArcID)
 
     provider_list = provider_order(initial_run=True)
+    release_key = _release_key(
+        ComicName,
+        IssueNumber,
+        ComicYear,
+        ComicVersion,
+        Publisher,
+        booktype,
+        smode,
+    )
     findit = {}
     findit['status'] = False
 
@@ -311,6 +376,8 @@ def search_init(
         prov_count = 0
 
         while tmp_prov_count > prov_count:
+            provider_attempted = False
+            outcome_provider = None
             logger.info('tmp_prov_count: %s / prov_count: %s' % (tmp_prov_count,prov_count))
             tmp_cmloopit = cmloopit
             while tmp_cmloopit >= 1:
@@ -438,6 +505,23 @@ def search_init(
                 # mark the currently active provider here.
                 current_prov = get_current_prov(searchprov)
                 logger.info('current_prov: %s' % (current_prov))
+                outcome_provider = ''.join(current_prov.keys())
+
+                if not _provider_is_eligible(
+                    IssueID,
+                    release_key,
+                    outcome_provider,
+                    searchmode,
+                    manual=manual,
+                ):
+                    logger.info(
+                        '[PROVIDER-OUTCOME] Skipping %s for IssueID %s until its '
+                        'recorded retry boundary.',
+                        outcome_provider,
+                        IssueID,
+                    )
+                    findit.setdefault('lastrun', 0)
+                    break
 
                 if all(
                          [
@@ -489,8 +573,20 @@ def search_init(
                         if all([findit['status'] is False, not provider_blocked]):
                             scarios['ComicName'] = xx['ComicName']
                             scarios['unaltered_ComicName'] = xx['unaltered_ComicName']
-                            findit = search_the_matrix(scarios)
+                            provider_attempted = True
+                            try:
+                                findit = search_the_matrix(scarios)
+                            except TransientSearchError as error:
+                                _record_provider_search(
+                                    IssueID, release_key, outcome_provider, searchmode,
+                                    'transient', error.reason, error.retry_after,
+                                )
+                                raise
                             if findit['status'] is True:
+                                _record_provider_search(
+                                    IssueID, release_key, outcome_provider, searchmode,
+                                    'found', 'accepted and queued', 0,
+                                )
                                 logger.fdebug("findit = found!")
                                 break
 
@@ -502,9 +598,21 @@ def search_init(
                         if all([findit['status'] is False, not provider_blocked]):
                             scarios['ComicName'] = xx['ComicName']
                             scarios['unaltered_ComicName'] = xx['unaltered_ComicName']
-                            findit = search_the_matrix(scarios)
+                            provider_attempted = True
+                            try:
+                                findit = search_the_matrix(scarios)
+                            except TransientSearchError as error:
+                                _record_provider_search(
+                                    IssueID, release_key, outcome_provider, searchmode,
+                                    'transient', error.reason, error.retry_after,
+                                )
+                                raise
                             logger.info('findit: %s' % (findit,))
                             if findit['status'] is True:
+                                _record_provider_search(
+                                    IssueID, release_key, outcome_provider, searchmode,
+                                    'found', 'accepted and queued', 0,
+                                )
                                 logger.fdebug("findit = found!")
                                 break
 
@@ -579,6 +687,16 @@ def search_init(
 
                 tmp_cmloopit -= 1
 
+            if provider_attempted and findit['status'] is False:
+                _record_provider_search(
+                    IssueID,
+                    release_key,
+                    outcome_provider,
+                    searchmode,
+                    'miss',
+                    'provider exhausted matching candidates',
+                    21600,
+                )
 
             prov_count += 1
             logger.info('attempting to set %s to not being the active provider.'% (list(current_prov.keys())[0]))
@@ -2095,7 +2213,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                             '[TIER1] Adding: %s #%s [ComicID:%s / IssueiD: %s][ %s >= %s]'
                             % (comicname, result['Issue_Number'], result['ComicID'], result['IssueID'], DateAdded, mylar.SEARCH_TIER_DATE)
                         )
-                        mylar.SEARCH_QUEUE.put(
+                        enqueue_search(
                             {
                                 'comicname': comicname,
                                 'seriesyear': SeriesYear,
@@ -2801,7 +2919,7 @@ def searchIssueIDList(issuelist):
                 ):
                     booktype = comic['Corrected_Type']
 
-            mylar.SEARCH_QUEUE.put(
+            enqueue_search(
                 {
                     'comicname': comicname,
                     'seriesyear': seriesyear,

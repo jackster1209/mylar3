@@ -879,6 +879,12 @@ def queue_schedule(queuetype, mode):
 
 def sql_db():
     conn = sqlite3.connect(DB_FILE, detect_types=sqlite3.PARSE_DECLTYPES)
+    conn.execute('PRAGMA busy_timeout=20000')
+    try:
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('PRAGMA synchronous=NORMAL')
+    except sqlite3.OperationalError as error:
+        logger.warn('[DATABASE] Unable to enable WAL mode: %s', error)
     return conn
 
 
@@ -978,15 +984,40 @@ def dbcheck():
     c.execute('CREATE TABLE IF NOT EXISTS storyarcs(StoryArcID TEXT, ComicName TEXT, IssueNumber TEXT, SeriesYear TEXT, IssueYEAR TEXT, StoryArc TEXT, TotalIssues TEXT, Status TEXT, inCacheDir TEXT, Location TEXT, IssueArcID TEXT, ReadingOrder INT, IssueID TEXT, ComicID TEXT, ReleaseDate TEXT, IssueDate TEXT, Publisher TEXT, IssuePublisher TEXT, IssueName TEXT, CV_ArcID TEXT, Int_IssueNumber INT, DynamicComicName TEXT, Volume TEXT, Manual TEXT, DateAdded TEXT, DigitalDate TEXT, Type TEXT, Aliases TEXT, ArcImage TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS ddl_info (ID TEXT UNIQUE, series TEXT, year TEXT, filename TEXT, size TEXT, issueid TEXT, comicid TEXT, link TEXT, status TEXT, remote_filesize TEXT, updated_date TEXT, mainlink TEXT, issues TEXT, site TEXT, submit_date TEXT, pack INTEGER, link_type TEXT, tmp_filename TEXT, jd2_job_id TEXT, contained_item TEXT, remote_zip_member TEXT, remote_zip_crc TEXT, remote_zip_member_size INTEGER, host_retry_count INTEGER DEFAULT 0)')
     c.execute('CREATE TABLE IF NOT EXISTS exceptions_log(date TEXT UNIQUE, comicname TEXT, issuenumber TEXT, seriesyear TEXT, issueid TEXT, comicid TEXT, booktype TEXT, searchmode TEXT, error TEXT, error_text TEXT, filename TEXT, line_num TEXT, func_name TEXT, traceback TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS tmp_searches (query_id INTEGER, comicid INTEGER, comicname TEXT, publisher TEXT, publisherimprint TEXT, comicyear TEXT, issues TEXT, volume TEXT, deck TEXT, url TEXT, type TEXT, cvarcid TEXT, arclist TEXT, description TEXT, haveit TEXT, mode TEXT, searchtype TEXT, comicimage TEXT, thumbimage TEXT, PRIMARY KEY (query_id, comicid))')
+    c.execute('CREATE TABLE IF NOT EXISTS tmp_searches (query_id INTEGER, comicid INTEGER, comicname TEXT, publisher TEXT, publisherimprint TEXT, comicyear TEXT, issues TEXT, volume TEXT, deck TEXT, url TEXT, type TEXT, cvarcid TEXT, arclist TEXT, description TEXT, haveit TEXT, mode TEXT, searchtype TEXT, comicimage TEXT, thumbimage TEXT, created_at TEXT, expires_at TEXT, PRIMARY KEY (query_id, comicid))')
     c.execute('CREATE TABLE IF NOT EXISTS notifs(session_id INT, date TEXT, event TEXT, comicid TEXT, comicname TEXT, issuenumber TEXT, seriesyear TEXT, status TEXT, message TEXT, PRIMARY KEY (session_id, date))')
     c.execute('CREATE TABLE IF NOT EXISTS provider_searches(id INTEGER UNIQUE, provider TEXT UNIQUE, type TEXT, lastrun INTEGER, active TEXT, hits INTEGER DEFAULT 0)')
+    c.execute('CREATE TABLE IF NOT EXISTS background_jobs(job_key TEXT PRIMARY KEY, job_type TEXT NOT NULL, state TEXT NOT NULL, requested_at TEXT NOT NULL, started_at TEXT, heartbeat_at TEXT, finished_at TEXT, owner TEXT, payload TEXT, progress INTEGER DEFAULT 0, result TEXT, error TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS provider_outcomes(IssueID TEXT NOT NULL, release_key TEXT NOT NULL, provider TEXT NOT NULL, source_key TEXT NOT NULL DEFAULT "", outcome TEXT NOT NULL, reason TEXT, attempted_at TEXT NOT NULL, next_eligible_at TEXT, PRIMARY KEY (IssueID, release_key, provider, source_key))')
+    c.execute('CREATE TABLE IF NOT EXISTS search_cache(cache_key TEXT PRIMARY KEY, query TEXT NOT NULL, search_type TEXT NOT NULL, mode TEXT NOT NULL, page INTEGER NOT NULL, page_size INTEGER NOT NULL, total INTEGER, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, result_json TEXT NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS search_requests(query_id TEXT PRIMARY KEY, query TEXT NOT NULL, normalized_query TEXT NOT NULL, search_type TEXT NOT NULL, mode TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS acquisition_validation(IssueID TEXT PRIMARY KEY, ComicID TEXT, path TEXT, archive_ok INTEGER NOT NULL, metadata_ok INTEGER, page_count INTEGER, status TEXT NOT NULL, reason TEXT, validated_at TEXT NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS acquisition_decisions(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, release_key TEXT, provider TEXT, stage TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT, candidate TEXT, created_at TEXT NOT NULL)')
+    c.execute(
+        "UPDATE background_jobs SET state='failed', progress=0, "
+        "heartbeat_at=strftime('%Y-%m-%dT%H:%M:%f+00:00','now'), "
+        "finished_at=strftime('%Y-%m-%dT%H:%M:%f+00:00','now'), "
+        "error='service restarted before job completion' "
+        "WHERE state IN ('queued','running')"
+    )
     c.execute('CREATE TABLE IF NOT EXISTS mylar_info(DatabaseVersion INTEGER PRIMARY KEY)')
     conn.commit()
 
     #create some indexes
     c.execute('CREATE INDEX IF NOT EXISTS issues_id on issues(IssueID)')
     c.execute('CREATE INDEX IF NOT EXISTS comics_id on comics(ComicID)')
+    c.execute('CREATE INDEX IF NOT EXISTS annuals_issueid on annuals(IssueID)')
+    c.execute('CREATE INDEX IF NOT EXISTS annuals_comic_status on annuals(ComicID, Status)')
+    c.execute('CREATE INDEX IF NOT EXISTS weekly_year_week on weekly(year, weeknumber)')
+    c.execute('CREATE INDEX IF NOT EXISTS futureupcoming_status_issue on futureupcoming(Status, IssueNumber)')
+    c.execute('CREATE INDEX IF NOT EXISTS snatched_issue_status on snatched(IssueID, Status)')
+    c.execute('CREATE INDEX IF NOT EXISTS ddl_info_issue_status on ddl_info(issueid, status)')
+    c.execute('CREATE INDEX IF NOT EXISTS provider_outcomes_retry on provider_outcomes(provider, next_eligible_at)')
+    c.execute('CREATE INDEX IF NOT EXISTS background_jobs_state_heartbeat on background_jobs(state, heartbeat_at)')
+    c.execute('CREATE INDEX IF NOT EXISTS search_cache_expiry on search_cache(expires_at)')
+    c.execute('CREATE INDEX IF NOT EXISTS search_requests_expiry on search_requests(expires_at)')
+    c.execute('CREATE INDEX IF NOT EXISTS acquisition_validation_status on acquisition_validation(status, validated_at)')
+    c.execute('CREATE INDEX IF NOT EXISTS acquisition_decisions_issue_date on acquisition_decisions(IssueID, created_at DESC)')
 
     #might enable these at a later date.
     #c.execute('''PRAGMA synchronous = EXTRA''')
@@ -1007,6 +1038,22 @@ def dbcheck():
             c.execute("INSERT INTO mylar_info(DatabaseVersion) VALUES(0)")
 
     # -- Comics Table --
+
+    try:
+        c.execute('SELECT created_at from tmp_searches')
+    except sqlite3.OperationalError:
+        c.execute('ALTER TABLE tmp_searches ADD COLUMN created_at TEXT')
+
+    try:
+        c.execute('SELECT expires_at from tmp_searches')
+    except sqlite3.OperationalError:
+        c.execute('ALTER TABLE tmp_searches ADD COLUMN expires_at TEXT')
+    c.execute(
+        "DELETE FROM tmp_searches WHERE created_at IS NULL "
+        "OR (expires_at IS NOT NULL AND expires_at < datetime('now'))"
+    )
+    c.execute("DELETE FROM search_cache WHERE expires_at < datetime('now')")
+    c.execute("DELETE FROM search_requests WHERE expires_at < datetime('now')")
 
     try:
         c.execute('SELECT LastUpdated from comics')
@@ -1812,6 +1859,8 @@ def dbcheck():
             reconciled,
             removed_shadows,
         )
+
+    c.execute('PRAGMA optimize')
 
     conn.commit()
     c.close()

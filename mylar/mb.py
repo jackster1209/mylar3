@@ -38,6 +38,60 @@ from mylar.helpers import (
 import http.client
 
 mb_lock = threading.Lock()
+_CV_RATE_LOCK = threading.Lock()
+_CV_LAST_REQUEST = 0.0
+_CV_RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+def _comicvine_get(url, params=None, stream=False):
+    """Issue one shared, rate-limited ComicVine request with bounded retries."""
+    global _CV_LAST_REQUEST
+    try:
+        interval = max(1.0, float(mylar.CONFIG.CVAPI_RATE or 2))
+    except (TypeError, ValueError):
+        interval = 2.0
+    last_error = None
+    for attempt in range(3):
+        with _CV_RATE_LOCK:
+            remaining = interval - (time.monotonic() - _CV_LAST_REQUEST)
+            if remaining > 0:
+                time.sleep(remaining)
+            _CV_LAST_REQUEST = time.monotonic()
+        try:
+            response = requests.get(
+                url,
+                params=params,
+                stream=stream,
+                verify=mylar.CONFIG.CV_VERIFY,
+                headers=mylar.CV_HEADERS,
+                timeout=(5, 30),
+            )
+        except requests.RequestException as error:
+            last_error = error
+            if attempt == 2:
+                raise
+            retry_after = min(30, 2 ** attempt)
+        else:
+            status = getattr(response, 'status_code', 200)
+            if status not in _CV_RETRY_STATUS:
+                return response
+            if attempt == 2:
+                response.raise_for_status()
+            try:
+                retry_after = int(response.headers.get('Retry-After', 2 ** attempt))
+            except (AttributeError, TypeError, ValueError):
+                retry_after = 2 ** attempt
+            retry_after = max(1, min(30, retry_after))
+            last_error = 'HTTP %s' % status
+        logger.warn(
+            '[COMICVINE] Request attempt %s failed (%s); retrying in %ss.',
+            attempt + 1,
+            last_error,
+            retry_after,
+        )
+        time.sleep(retry_after)
+
+    raise requests.RequestException(str(last_error))
 
 def patch_http_response_read(func):
     def inner(*args):
@@ -68,17 +122,11 @@ def pullsearch(comicapi, comicquery, offset, search_type):
     #all these imports are standard on most modern python implementations
     #logger.info('MB.PULLURL:' + PULLURL)
 
-    #new CV API restriction - one api request / second.
-    if mylar.CONFIG.CVAPI_RATE is None or mylar.CONFIG.CVAPI_RATE < 2:
-        time.sleep(2)
-    else:
-        time.sleep(mylar.CONFIG.CVAPI_RATE)
-
     #download the file:
     payload = None
 
     try:
-        r = requests.get(PULLURL, params=payload, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS)
+        r = _comicvine_get(PULLURL, params=payload)
     except Exception as e:
         logger.warn('Error fetching data from ComicVine: %s' % e)
         return
@@ -98,7 +146,7 @@ def pullsearch(comicapi, comicquery, offset, search_type):
     else:
         return dom
 
-def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=False, page=None, pageSize=None):
+def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=False, page=None, pageSize=None, return_metadata=False):
 
     #with mb_lock:
     comicResults = None
@@ -523,7 +571,10 @@ def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=
         countResults = countResults + 100
 
     if pageSize is not None:
-        return comiclist[:pageSize]
+        comiclist = comiclist[:pageSize]
+
+    if return_metadata:
+        return {'results': comiclist, 'total': int(totalResults)}
 
     return comiclist
 
@@ -543,17 +594,11 @@ def storyarcinfo(xmlid):
     ARCPULL_URL = mylar.CVURL + 'story_arc/4045-' + str(xmlid) + '/?api_key=' + str(comicapi) + '&field_list=issues,publisher,name,first_appeared_in_issue,deck,image&format=xml&offset=0'
     #logger.fdebug('arcpull_url:' + str(ARCPULL_URL))
 
-    #new CV API restriction - one api request / second.
-    if mylar.CONFIG.CVAPI_RATE is None or mylar.CONFIG.CVAPI_RATE < 2:
-        time.sleep(2)
-    else:
-        time.sleep(mylar.CONFIG.CVAPI_RATE)
-
     #download the file:
     payload = None
 
     try:
-        r = requests.get(ARCPULL_URL, params=payload, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS)
+        r = _comicvine_get(ARCPULL_URL, params=payload)
     except Exception as e:
         logger.warn('While parsing data from ComicVine, got exception: %s' % e)
         return
