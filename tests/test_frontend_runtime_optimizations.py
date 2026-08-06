@@ -73,6 +73,11 @@ def test_pull_toolbar_has_distinct_refresh_actions_and_valid_row_markup():
     assert '$("#menu_link_reload").button' in template
     assert '$("#menu_link_pull_refresh").button' in template
     assert '$("#menu_link_pull_search").button' in template
+    assert 'id="pull-list-health"' in template
+    assert 'Provider snapshot:' in template
+    assert 'Scheduler:' in template
+    assert 'Last attempt:' in template
+    assert 'Resume it in Manage.' in template
     assert '<a name="${weekly[' not in template
     assert 'content-visibility:auto' not in template
 

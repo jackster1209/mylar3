@@ -104,14 +104,15 @@ def _future_check_job():
 def _pull_refresh_job(weeknumber, year):
     """Refresh one pull snapshot, then schedule future matching separately."""
     result = weeklypull.pullit("yes", weeknumber, year)
-    if result and result.get("status") == "success":
-        job_manager.run_background(
-            "pull:future-check",
-            "pull_future_check",
-            _future_check_job,
-            lease_seconds=3600,
-        )
-    return result or {"status": "failure"}
+    if not result or result.get("status") != "success":
+        raise RuntimeError("provider did not return a usable Pull List snapshot")
+    job_manager.run_background(
+        "pull:future-check",
+        "pull_future_check",
+        _future_check_job,
+        lease_seconds=3600,
+    )
+    return result
 
 
 def _queue_pull_refresh(weeknumber, year):
@@ -125,6 +126,115 @@ def _queue_pull_refresh(weeknumber, year):
         lease_seconds=3600,
     )
     return job_key, queued
+
+
+def _pull_datetime(value):
+    """Parse timestamps written by the weekly and background-job tables."""
+    if not value:
+        return None
+    text = str(value).strip()
+    try:
+        parsed = datetime.datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except (TypeError, ValueError):
+        try:
+            parsed = datetime.datetime.strptime(text[:19], '%Y-%m-%d %H:%M:%S')
+        except (TypeError, ValueError):
+            return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
+def _pull_list_health(database, weekinfo, weekly_rows, now=None):
+    """Return user-facing freshness, scheduler, and latest refresh state."""
+    now = now or datetime.datetime.now()
+    snapshot_values = [
+        row['CV_Last_Update'] for row in (weekly_rows or [])
+        if row['CV_Last_Update']
+    ]
+    snapshot_value = max(snapshot_values) if snapshot_values else None
+    snapshot_at = _pull_datetime(snapshot_value)
+
+    current_week = str(
+        mylar.CURRENT_WEEKNUMBER or weekinfo.get('current_weeknumber')
+    )
+    current_year = str(mylar.CURRENT_YEAR or now.year)
+    is_current = (
+        str(weekinfo.get('weeknumber')) == current_week
+        and str(weekinfo.get('year')) == current_year
+    )
+    interval_hours = 4 if mylar.CONFIG.ALT_PULL == 2 else 24
+    stale_after_hours = interval_hours * 2
+    age_hours = None
+    if snapshot_at is not None:
+        age_hours = max(0, (now - snapshot_at).total_seconds() / 3600.0)
+    stale = is_current and (
+        snapshot_at is None or age_hours > stale_after_hours
+    )
+
+    scheduler = database.selectone(
+        "SELECT status, next_run_datetime FROM jobhistory "
+        "WHERE JobName='Weekly Pullist' ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()
+    scheduler_status = (
+        scheduler['status'] if scheduler and scheduler['status']
+        else mylar.WEEKLY_STATUS or 'Unknown'
+    )
+    next_run = None
+    if scheduler and scheduler['next_run_datetime']:
+        next_run_utc = _pull_datetime(scheduler['next_run_datetime'])
+        if next_run_utc is not None:
+            # jobhistory stores scheduler timestamps as UTC without an offset.
+            next_run = helpers.utc_date_to_local(next_run_utc)
+
+    job_key = 'pull:refresh:%s:%s' % (
+        weekinfo.get('year'), weekinfo.get('weeknumber')
+    )
+    if is_current:
+        latest_job = database.selectone(
+            "SELECT state, requested_at, finished_at, error FROM background_jobs "
+            "WHERE job_key IN (?, 'pull:scheduled') "
+            "ORDER BY requested_at DESC LIMIT 1",
+            [job_key],
+        ).fetchone()
+    else:
+        latest_job = database.selectone(
+            "SELECT state, requested_at, finished_at, error FROM background_jobs "
+            "WHERE job_key=? ORDER BY requested_at DESC LIMIT 1",
+            [job_key],
+        ).fetchone()
+
+    refresh_state = latest_job['state'] if latest_job else None
+    refresh_error = (
+        latest_job['error']
+        if latest_job and latest_job['state'] == 'failed'
+        else None
+    )
+    warnings = []
+    if str(scheduler_status).lower() == 'paused':
+        warnings.append('Automatic Pull List updates are paused.')
+    if stale:
+        if snapshot_at is None:
+            warnings.append('No successful provider snapshot is available for this week.')
+        else:
+            warnings.append(
+                'The provider snapshot is stale (%d hours old; expected every %d hours).'
+                % (int(age_hours), interval_hours)
+            )
+    if mylar.BACKENDSTATUS_WS != 'up':
+        warnings.append('The Pull List provider is currently unavailable.')
+    if refresh_error:
+        warnings.append('The last Pull List refresh failed: %s' % refresh_error)
+
+    return {
+        'last_update': snapshot_value,
+        'scheduler_status': scheduler_status,
+        'next_run': next_run.strftime('%Y-%m-%d %H:%M:%S') if next_run else None,
+        'refresh_state': refresh_state,
+        'refresh_error': refresh_error,
+        'stale': stale,
+        'warnings': warnings,
+    }
 
 
 def _queue_series_rescan(comicid):
@@ -3183,6 +3293,7 @@ class WebInterface(object):
         wantedcount = 0
         chklist = []
         pull_refresh = None
+        pull_health = None
         weekinfo = helpers.weekly_info(week, year, current)
         popit = myDB.select("SELECT * FROM sqlite_master WHERE name='weekly' and type='table'")
         if popit:
@@ -3233,8 +3344,10 @@ class WebInterface(object):
             if snapshot_updates:
                 weekinfo['last_update'] = max(snapshot_updates)
 
+            pull_health = _pull_list_health(myDB, weekinfo, w_results)
+
             if all([w_results is None, generateonly is False]):
-                return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pullfilter=True, weekfold=weekinfo['week_folder'], wantedcount=0, weekinfo=weekinfo, auto_mass_add=helpers.checked(mylar.CONFIG.AUTO_MASS_ADD), pull_refresh=pull_refresh)
+                return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pullfilter=True, weekfold=weekinfo['week_folder'], wantedcount=0, weekinfo=weekinfo, auto_mass_add=helpers.checked(mylar.CONFIG.AUTO_MASS_ADD), pull_refresh=pull_refresh, pull_health=pull_health)
 
             watchlibrary = helpers.listLibrary()
             issueLibrary = helpers.listIssues(weekinfo['weeknumber'], weekinfo['year'])
@@ -3350,6 +3463,7 @@ class WebInterface(object):
                 'job_key': job_key,
                 'state': 'queued' if queued else 'running',
             }
+            pull_health = _pull_list_health(myDB, weekinfo, [])
 
         if generateonly is True:
             return weeklyresults, weekinfo
@@ -3377,9 +3491,9 @@ class WebInterface(object):
                         weeklyresults = endresults
 
             if week:
-                return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pullfilter=True, weekfold=weekinfo['week_folder'], wantedcount=wantedcount, weekinfo=weekinfo, auto_mass_add=helpers.checked(mylar.CONFIG.AUTO_MASS_ADD), pull_refresh=pull_refresh)
+                return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pullfilter=True, weekfold=weekinfo['week_folder'], wantedcount=wantedcount, weekinfo=weekinfo, auto_mass_add=helpers.checked(mylar.CONFIG.AUTO_MASS_ADD), pull_refresh=pull_refresh, pull_health=pull_health)
             else:
-                return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pullfilter=True, weekfold=weekinfo['week_folder'], wantedcount=wantedcount, weekinfo=weekinfo, auto_mass_add=helpers.checked(mylar.CONFIG.AUTO_MASS_ADD), pull_refresh=pull_refresh)
+                return serve_template(templatename="weeklypull.html", title="Weekly Pull", weeklyresults=weeklyresults, pullfilter=True, weekfold=weekinfo['week_folder'], wantedcount=wantedcount, weekinfo=weekinfo, auto_mass_add=helpers.checked(mylar.CONFIG.AUTO_MASS_ADD), pull_refresh=pull_refresh, pull_health=pull_health)
     pullist.exposed = True
 
     def removeautowant(self, comicname, release):

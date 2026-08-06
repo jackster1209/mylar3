@@ -23,8 +23,10 @@ from mylar import db_maintenance, logger, helpers, job_manager, weeklypull
 def _scheduled_pull():
     try:
         result = weeklypull.pullit()
+        if result and result.get('status') == 'failure':
+            raise RuntimeError('provider did not return a usable Pull List snapshot')
         weeklypull.future_check()
-        return result
+        return result or {'status': 'success'}
     finally:
         db_maintenance.prune_ephemeral()
 

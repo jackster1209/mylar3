@@ -52,6 +52,29 @@
 
 <%def name="body()">
         <input type="hidden" id="page_name" value="weekly" />
+        <div id="pull-list-health" class="pull-health${' pull-health-warning' if pull_health['warnings'] else ''}" role="${'alert' if pull_health['warnings'] else 'status'}">
+          <div class="pull-health-summary">
+            <strong>Pull List:</strong>
+            <span>Provider snapshot: ${pull_health['last_update'] or 'Never refreshed'}</span>
+            <span>Scheduler: ${pull_health['scheduler_status']}</span>
+            %if pull_health['next_run'] and str(pull_health['scheduler_status']).lower() != 'paused':
+              <span>Next run: ${pull_health['next_run']}</span>
+            %endif
+            <span>Last attempt: ${pull_health['refresh_state'].capitalize() if pull_health['refresh_state'] else 'No recorded attempt'}</span>
+          </div>
+          %if pull_health['warnings']:
+            <div class="pull-health-details">
+              %for warning in pull_health['warnings']:
+                <span>${warning | h}</span>
+              %endfor
+              %if str(pull_health['scheduler_status']).lower() == 'paused':
+                <a href="manage">Resume it in Manage.</a>
+              %elif pull_health['refresh_error'] or pull_health['stale']:
+                <a href="#" onclick="refreshPullList($('#menu_link_pull_refresh')[0], '${weekinfo['weeknumber']}', '${weekinfo['year']}'); return false;">Retry now.</a>
+              %endif
+            </div>
+          %endif
+        </div>
         %if pull_refresh:
           <div id="pull-refresh-status" data-job-key="${pull_refresh['job_key']}" style="margin: 12px 0; padding: 10px; border: 1px solid #777;">
             %if pull_refresh.get('displayed'):
@@ -363,6 +386,35 @@
             gap: 4px;
             justify-content: flex-end;
             margin-top: 5px;
+          }
+          .pull-health {
+            background: #edf5ed;
+            border: 1px solid #8aa98a;
+            border-radius: 4px;
+            color: #244524;
+            margin: 12px 0;
+            padding: 10px 12px;
+          }
+          .pull-health-warning {
+            background: #fff3cd;
+            border-color: #c99b22;
+            color: #5f4700;
+          }
+          .pull-health-summary {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px 16px;
+          }
+          .pull-health-details {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            margin-top: 8px;
+          }
+          .pull-health-details a {
+            color: inherit;
+            font-weight: bold;
+            width: fit-content;
           }
         </style>
 </%def>

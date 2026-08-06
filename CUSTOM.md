@@ -215,6 +215,11 @@ Last reviewed against upstream `nightly`: **2026-08-06**
   refresh. Provider refreshes poll their background job and reload on
   completion, each refreshed snapshot records its own timestamp, and the
   toolbar wraps instead of clipping actions.
+- Pull List always shows the provider snapshot time, scheduler state, next run,
+  and latest refresh result. It warns when the scheduler is paused, the current
+  snapshot exceeds two expected refresh intervals, the provider is offline, or
+  the latest refresh failed, with direct recovery links. Explicit provider
+  failures now fail the durable background job instead of looking successful.
 - Pull List status reconciliation prefers the provider IssueID and safely falls
   back to exact ComicID plus parsed issue number when early provider rows omit
   or lag the IssueID. This keeps already downloaded regular issues and annuals
