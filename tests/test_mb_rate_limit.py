@@ -3,6 +3,19 @@ from types import SimpleNamespace
 from mylar import mb
 
 
+def test_search_window_preserves_provider_total_for_pagination():
+    assert mb._search_window('247', page=3, page_size=25) == {
+        'reported_total': 247,
+        'start': 50,
+        'stop': 75,
+        'page_size': 25,
+    }
+
+
+def test_search_window_caps_legacy_unpaged_fetch():
+    assert mb._search_window('1200')['stop'] == 1000
+
+
 def test_comicvine_request_uses_shared_rate_limit_and_timeouts(monkeypatch):
     clock = [10.0]
     sleeps = []

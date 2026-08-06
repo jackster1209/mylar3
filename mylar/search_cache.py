@@ -9,6 +9,7 @@ from mylar import db
 
 
 DEFAULT_TTL_SECONDS = 3600
+CACHE_VERSION = "v2"
 
 
 def _now():
@@ -57,7 +58,12 @@ def get_request(query_id, database=None):
 
 
 def page_key(query_id, page, page_size):
-    return "%s:%s:%s" % (query_id, int(page), int(page_size))
+    return "%s:%s:%s:%s" % (
+        CACHE_VERSION,
+        query_id,
+        int(page),
+        int(page_size),
+    )
 
 
 def get_page(query_id, page, page_size, database=None, now=None):

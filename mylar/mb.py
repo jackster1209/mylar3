@@ -43,6 +43,27 @@ _CV_LAST_REQUEST = 0.0
 _CV_RETRY_STATUS = {429, 500, 502, 503, 504}
 
 
+def _search_window(total_results, page=None, page_size=None):
+    """Separate provider total from the bounded slice fetched for this request."""
+    reported_total = max(0, int(total_results or 0))
+    if page is not None and page > 0:
+        normalized_size = max(1, min(100, page_size or 100))
+        start = (page - 1) * normalized_size
+        stop = min(start + normalized_size, reported_total)
+    else:
+        normalized_size = (
+            max(1, min(1000, page_size)) if page_size is not None else None
+        )
+        start = 0
+        stop = min(1000, reported_total)
+    return {
+        'reported_total': reported_total,
+        'start': start,
+        'stop': stop,
+        'page_size': normalized_size,
+    }
+
+
 def _comicvine_get(url, params=None, stream=False):
     """Issue one shared, rate-limited ComicVine request with bounded retries."""
     global _CV_LAST_REQUEST
@@ -203,19 +224,12 @@ def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=
     logger.fdebug("there are " + str(totalResults) + " search results...")
     if not totalResults:
         return False
-    if int(totalResults) > 1000 and page is None:
+    window = _search_window(totalResults, page=page, page_size=pageSize)
+    if window['reported_total'] > 1000 and page is None:
         logger.warn('Search returned more than 1000 hits [' + str(totalResults) + ']. Only displaying first 1000 results - use more specifics or the exact ComicID if required.')
-        totalResults = 1000
-    countResults = 0
-    if pageSize is not None:
-        # Allow pageSize to be up to 1000 if page is not supplied
-        pageSize = max(1, min(1000, pageSize))
-    if page is not None and page > 0:
-        # Limit results to a specific page
-        # Search results are limited to 100 per page by default
-        pageSize = max(1, min(100, pageSize or 100))
-        countResults = (page - 1) * pageSize
-        totalResults = min(countResults + pageSize, int(totalResults))
+    countResults = window['start']
+    totalResults = window['stop']
+    pageSize = window['page_size']
     while (countResults < int(totalResults)):
         #logger.fdebug("querying " + str(countResults))
         if countResults > 0:
@@ -574,7 +588,10 @@ def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=
         comiclist = comiclist[:pageSize]
 
     if return_metadata:
-        return {'results': comiclist, 'total': int(totalResults)}
+        metadata_total = (
+            window['reported_total'] if page is not None else int(totalResults)
+        )
+        return {'results': comiclist, 'total': metadata_total}
 
     return comiclist
 
