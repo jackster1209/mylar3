@@ -16,6 +16,7 @@
 #  along with Mylar.  If not, see <http://www.gnu.org/licenses/>.
 
 import os
+import mimetypes
 import sys
 
 import cherrypy
@@ -26,6 +27,8 @@ from mylar import logger
 from mylar.webserve import WebInterface
 from mylar.helpers import create_https_certificates
 from mylar.api import REST
+
+mimetypes.add_type('image/webp', '.webp')
 
 def initialize(options):
 

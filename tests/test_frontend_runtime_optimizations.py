@@ -1,10 +1,11 @@
+import mimetypes
 from types import SimpleNamespace
 from unittest import mock
 
 from PIL import Image
 
 import mylar
-from mylar import thumbnail_cache, updater, webserve
+from mylar import thumbnail_cache, updater, webserve, webstart
 
 
 def test_linked_annual_scan_discovers_exact_sibling_folder(tmp_path):
@@ -41,6 +42,11 @@ def test_thumbnail_cache_persists_versioned_webp(tmp_path):
         assert image.width <= 263
         assert image.height <= 400
     assert thumbnail_cache.ensure(str(source), str(cache)) == relative
+
+
+def test_webp_static_assets_have_an_image_content_type():
+    assert webstart
+    assert mimetypes.guess_type('cover.webp')[0] == 'image/webp'
 
 
 def test_home_does_not_run_config_check_inline():
