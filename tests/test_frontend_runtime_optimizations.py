@@ -132,3 +132,13 @@ def test_health_route_and_acquisition_compatibility_render_same_page():
     assert webserve.WebInterface.health.exposed is True
     assert webserve.WebInterface.healthData.exposed is True
     assert webserve.WebInterface.healthStatus.exposed is True
+
+
+def test_optional_datatables_helpers_are_safe_on_plain_health_page():
+    plugins = Path('data/js/plugins.js').read_text()
+
+    assert "typeof window.jQuery !== 'undefined'" in plugins
+    assert 'window.jQuery.fn &&' in plugins
+    assert 'window.jQuery.fn.dataTableExt &&' in plugins
+    assert 'var dataTableSorts = window.jQuery.fn.dataTableExt.oSort;' in plugins
+    assert "dataTableSorts['title-string-asc']" in plugins
