@@ -3622,12 +3622,24 @@ class WebInterface(object):
     issueStatusBatch.exposed = True
 
     def acquisition(self):
-        return serve_template(templatename='acquisition.html', title='Acquisition Operations')
+        return serve_template(templatename='acquisition.html', title='Mylar Health')
     acquisition.exposed = True
+
+    def health(self):
+        return serve_template(templatename='acquisition.html', title='Mylar Health')
+    health.exposed = True
 
     def acquisitionData(self):
         return json.dumps(operations.snapshot())
     acquisitionData.exposed = True
+
+    def healthData(self):
+        return json.dumps(operations.snapshot())
+    healthData.exposed = True
+
+    def healthStatus(self):
+        return json.dumps(operations.status())
+    healthStatus.exposed = True
 
     def acquisitionRecover(self):
         if cherrypy.request.method != 'POST':

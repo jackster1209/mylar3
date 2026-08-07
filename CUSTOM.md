@@ -252,10 +252,18 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   versions are pruned by daily maintenance.
 - The writable destination/configuration probe runs as a leased startup
   background job instead of delaying the first Home request.
-- An Acquisition operations page summarizes current DDL and job states,
-  validation failures, conservative recovery candidates, provider efficiency,
-  and measured route hotspots. Route and SQL aggregates persist p50, p95, and
-  p99 latency, and the page compares the current 24 hours with the prior 24.
+- A unified Health page gives Mylar one green/yellow/red verdict backed by
+  current DDL and durable-job state, stranded-work recovery candidates,
+  current issue and annual failures, final archive validation, Pull List
+  freshness, provider-catalog coverage, daily maintenance and SQLite results,
+  comics-storage availability/free space, watchdog scheduling, and measured
+  frontend performance. Active incidents are separated from retained failure
+  history; jobs and issues open readable transition/provider/validation
+  drill-downs instead of raw JSON. The prior `/acquisition` route remains a
+  compatibility entry point, and a navbar status dot links to `/health`.
+- Route and SQL aggregates persist p50, p95, and p99 latency, route error
+  counts, and current-versus-prior 24-hour comparisons. The Health view keeps
+  high-percentile outliers visible even when average response time looks fast.
 - Wanted issue management shows the last provider outcome, reason, retry
   boundary, active acquisition job, final archive validation, and bounded
   decision history.

@@ -92,3 +92,43 @@ def test_desktop_header_has_room_for_search_and_every_nav_link():
     assert 'padding: 7px 10px;' in stylesheet
     assert "os.path.getmtime" in base_template
     assert 'style.css?v=${style_version}' in base_template
+
+
+def test_health_ui_surfaces_current_evidence_and_drilldowns():
+    template = Path('data/interfaces/default/acquisition.html').read_text()
+    base_template = Path('data/interfaces/default/base.html').read_text()
+    stylesheet = Path('data/interfaces/default/css/style.css').read_text()
+
+    assert 'MYLAR HEALTH' in template
+    assert 'Needs attention' in template
+    assert 'Active work' in template
+    assert 'Historical failures' in template
+    assert 'Maintenance &amp; storage' in template
+    assert 'Frontend performance' in template
+    assert "$.getJSON('healthData'" in template
+    assert "$.getJSON('jobstatus'" in template
+    assert "$.getJSON('issueAcquisitionStatus'" in template
+    assert 'data-job=' in template
+    assert 'data-issue=' in template
+    assert '<a href="health">' in base_template
+    assert "$.getJSON('healthStatus'" in base_template
+    assert '.health-card-grid' in stylesheet
+    assert '.health-detail' in stylesheet
+    assert 'header { height: 104px; }' in stylesheet
+    assert 'justify-content: center;' in stylesheet
+    assert 'flex-wrap: wrap;' in stylesheet
+    assert '#main { padding-top: 120px; width: calc(100% - 24px); }' in stylesheet
+
+
+def test_health_route_and_acquisition_compatibility_render_same_page():
+    with mock.patch.object(webserve, 'serve_template', return_value='ok') as render:
+        interface = webserve.WebInterface()
+        assert interface.health() == 'ok'
+        assert interface.acquisition() == 'ok'
+    assert render.call_args_list == [
+        mock.call(templatename='acquisition.html', title='Mylar Health'),
+        mock.call(templatename='acquisition.html', title='Mylar Health'),
+    ]
+    assert webserve.WebInterface.health.exposed is True
+    assert webserve.WebInterface.healthData.exposed is True
+    assert webserve.WebInterface.healthStatus.exposed is True

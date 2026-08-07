@@ -124,9 +124,10 @@ def summary():
 
 def _persisted_window(database, table, identity, sample, start, end):
     sample_column = (', MAX(%s) AS sample' % sample) if sample else ''
+    error_column = ', SUM(COALESCE(errors, 0)) AS errors' if table == 'route_performance' else ''
     rows = database.select(
         """
-        SELECT {identity} AS identity{sample_column}, SUM(count) AS count,
+        SELECT {identity} AS identity{sample_column}{error_column}, SUM(count) AS count,
                ROUND(SUM(avg_ms * count) / SUM(count), 2) AS avg_ms,
                MAX(max_ms) AS max_ms,
                ROUND(SUM(COALESCE(p50_ms, avg_ms) * count) / SUM(count), 2) AS p50_ms,
@@ -136,7 +137,12 @@ def _persisted_window(database, table, identity, sample, start, end):
          WHERE recorded_at >= ? AND recorded_at < ?
          GROUP BY {identity}
          ORDER BY p95_ms DESC
-        """.format(identity=identity, sample_column=sample_column, table=table),
+        """.format(
+            identity=identity,
+            sample_column=sample_column,
+            error_column=error_column,
+            table=table,
+        ),
         [start.isoformat(), end.isoformat()],
     )
     results = []

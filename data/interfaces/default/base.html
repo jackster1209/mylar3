@@ -64,7 +64,7 @@
 				<li><a href="manage">Manage</a></li>
 				<li><a href="storyarc_main">StoryArcs</a></li>
 				<li><a href="history">History</a></li>
-				<li><a href="acquisition">Acquisition</a></li>
+				<li><a href="health"><span id="mylar-health-dot" class="health-nav-dot health-unknown" aria-hidden="true"></span>Health</a></li>
 				<li><a href="config" class="config"><img src="${icons['icon_gear']}" alt="settings"/></a></li>
 			</ul>
 			<div id="searchbar">
@@ -849,6 +849,15 @@
             // Dynamic issue details and search previews receive browser-native
             // decoding hints without delaying logos or above-the-fold covers.
             $('table img, .table_wrapper img').attr('loading','lazy').attr('decoding','async');
+
+            // Keep the global indicator cheap and unobtrusive. The Health page
+            // contains the full evidence and recovery controls.
+            $.getJSON('healthStatus', function(data) {
+                var dot = $('#mylar-health-dot');
+                dot.removeClass('health-unknown health-green health-yellow health-red')
+                   .addClass('health-' + (data.level || 'unknown'));
+                dot.parent().attr('title', (data.label || 'Health unavailable') + ': ' + (data.summary || ''));
+            });
         });
         </script>
 	<!-- This template is made by Elmar Kouwenhoven -->

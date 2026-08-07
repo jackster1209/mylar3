@@ -4,61 +4,295 @@
     <div id="subhead_container"><div id="subhead_menu">
         <a href="#" id="recover_acquisition">Recover stale jobs</a>
         <a href="#" id="run_maintenance">Run maintenance</a>
-        <a href="#" id="refresh_acquisition">Refresh</a>
+        <a href="#" id="refresh_health">Refresh</a>
     </div></div>
 </%def>
 
 <%def name="body()">
-    <div id="paddingheader"><h1>ACQUISITION OPERATIONS</h1></div>
-    <div id="acquisition_summary" class="configtable">Loading current state…</div>
-    <h2>Recent jobs</h2>
-    <div class="table_wrapper"><table class="display" id="acquisition_jobs">
-        <thead><tr><th>Job</th><th>Type</th><th>State</th><th>Progress</th><th>Updated</th><th>Error</th></tr></thead>
-        <tbody></tbody>
-    </table></div>
-    <h2>Provider efficiency</h2>
-    <div class="table_wrapper"><table class="display" id="provider_efficiency">
-        <thead><tr><th>Provider</th><th>Attempts</th><th>Found</th><th>Success</th><th>Last attempt</th></tr></thead>
-        <tbody></tbody>
-    </table></div>
-    <h2>Needs attention</h2>
-    <div id="acquisition_attention"></div>
-    <h2>Measured hotspots</h2>
-    <div id="performance_hotspots"></div>
+    <div class="health-page">
+        <div id="paddingheader"><h1>MYLAR HEALTH</h1></div>
+
+        <div id="health_loading" class="health-loading">Collecting current health evidence…</div>
+        <div id="health_content" class="health-hidden">
+            <section id="health_hero" class="health-hero health-unknown" aria-live="polite">
+                <span class="health-hero-dot" aria-hidden="true"></span>
+                <div>
+                    <h2 id="health_label">Checking</h2>
+                    <p id="health_summary"></p>
+                    <small id="health_generated"></small>
+                </div>
+            </section>
+
+            <div class="health-card-grid">
+                <section class="health-card"><h3>Active work</h3><strong id="card_active">0</strong><p id="card_active_detail"></p></section>
+                <section class="health-card"><h3>Library queue</h3><strong id="card_queue">0</strong><p id="card_queue_detail"></p></section>
+                <section class="health-card"><h3>Pull List</h3><strong id="card_pull">Unknown</strong><p id="card_pull_detail"></p></section>
+                <section class="health-card"><h3>Provider</h3><strong id="card_provider">Unknown</strong><p id="card_provider_detail"></p></section>
+                <section class="health-card"><h3>Integrity</h3><strong id="card_integrity">Unknown</strong><p id="card_integrity_detail"></p></section>
+                <section class="health-card"><h3>Storage</h3><strong id="card_storage">Unknown</strong><p id="card_storage_detail"></p></section>
+            </div>
+
+            <section class="health-section">
+                <div class="health-section-heading"><div><h2>Needs attention</h2><p>Current problems and recent failures that still deserve review.</p></div><span id="signal_count" class="health-count"></span></div>
+                <div id="health_signals"></div>
+            </section>
+
+            <section class="health-section">
+                <div class="health-section-heading"><div><h2>Active work</h2><p>Only work that is queued, dispatched, running, downloading, or processing.</p></div></div>
+                <div id="active_work"></div>
+            </section>
+
+            <section class="health-section">
+                <div class="health-section-heading"><div><h2>Recent durable jobs</h2><p>Click a job to see every persisted transition and retry.</p></div></div>
+                <div class="health-table-scroll"><table class="health-table">
+                    <thead><tr><th>Job</th><th>Type</th><th>State</th><th>Progress</th><th>Attempts</th><th>Updated</th><th>Error</th></tr></thead>
+                    <tbody id="health_jobs"></tbody>
+                </table></div>
+            </section>
+
+            <div class="health-two-column">
+                <section class="health-section">
+                    <div class="health-section-heading"><div><h2>Pull List</h2><p>Snapshot freshness and scheduler state.</p></div><a href="pullist">Open Pull List</a></div>
+                    <div id="pull_details" class="health-definition"></div>
+                </section>
+                <section class="health-section">
+                    <div class="health-section-heading"><div><h2>Maintenance &amp; storage</h2><p>Database, backup, archive sample, and library mount.</p></div></div>
+                    <div id="maintenance_details" class="health-definition"></div>
+                </section>
+            </div>
+
+            <section class="health-section">
+                <div class="health-section-heading"><div><h2>Provider health</h2><p>Catalog coverage and measured accepted-result efficiency.</p></div></div>
+                <div id="provider_health"></div>
+            </section>
+
+            <section class="health-section">
+                <div class="health-section-heading"><div><h2>Frontend performance</h2><p>Current 24-hour latency. High p95 values expose intermittent freezes that averages hide.</p></div></div>
+                <div id="route_performance"></div>
+                <details class="health-details"><summary>Show slow SQL</summary><div id="sql_performance"></div></details>
+            </section>
+
+            <section class="health-section health-history">
+                <div class="health-section-heading"><div><h2>Historical failures</h2><p>Retained evidence, not automatically a current outage.</p></div></div>
+                <div id="health_history"></div>
+            </section>
+        </div>
+
+        <aside id="health_detail" class="health-detail health-hidden" aria-live="polite">
+            <button type="button" id="close_health_detail" class="health-detail-close" aria-label="Close details">×</button>
+            <div id="health_detail_content"></div>
+        </aside>
+    </div>
 </%def>
 
 <%def name="javascriptIncludes()">
 <script>
-function safe(value) { return $('<div/>').text(value == null ? '' : value).html(); }
-function loadAcquisition() {
-    $.getJSON('acquisitionData', function(data) {
-        var c = data.counts;
-        $('#acquisition_summary').html(
-            '<b>Jobs:</b> '+safe(JSON.stringify(c.background_jobs))+' &nbsp; '+
-            '<b>DDL:</b> '+safe(JSON.stringify(c.ddl_info))+' &nbsp; '+
-            '<b>Validation:</b> '+safe(JSON.stringify(c.acquisition_validation))
-        );
-        var jobs = '';
-        $.each(data.jobs, function(_, j) { jobs += '<tr><td>'+safe(j.job_key)+'</td><td>'+safe(j.job_type)+'</td><td>'+safe(j.state)+'</td><td>'+safe(j.progress)+'%</td><td>'+safe(j.heartbeat_at || j.finished_at)+'</td><td>'+safe(j.error)+'</td></tr>'; });
-        $('#acquisition_jobs tbody').html(jobs || '<tr><td colspan="6">No jobs recorded.</td></tr>');
-        var providers = '';
-        $.each(data.providers, function(_, p) { providers += '<tr><td>'+safe(p.provider)+'</td><td>'+p.attempts+'</td><td>'+p.successes+'</td><td>'+Math.round(p.success_rate*100)+'%</td><td>'+safe(p.last_attempt)+'</td></tr>'; });
-        $('#provider_efficiency tbody').html(providers || '<tr><td colspan="5">Provider evidence will appear after searches.</td></tr>');
-        var attention = data.recovery.stranded_snatched.length+' stranded Snatched issue(s), '+data.recovery.stale_jobs.length+' stale background job(s), '+data.validation_failures.length+' validation failure(s).';
-        if (data.maintenance) attention += ' Last maintenance: '+data.maintenance.status+' at '+(data.maintenance.finished_at || data.maintenance.started_at)+'.';
-        $('#acquisition_attention').text(attention);
-        var persisted = (data.performance.current_24h || {}).routes || [];
-        var live = (data.performance.live || {}).routes || [];
-        var routes = (persisted.length ? persisted : live).slice(0, 8).map(function(r){
-            var comparison = r.avg_change_pct == null ? '' : ' / '+(r.avg_change_pct >= 0 ? '+' : '')+r.avg_change_pct+'% vs prior 24h';
-            return safe(r.route)+': '+r.avg_ms+' ms avg / p50 '+r.p50_ms+' / p95 '+r.p95_ms+' / p99 '+r.p99_ms+' ms'+comparison;
+(function() {
+    function safe(value) { return $('<div/>').text(value == null ? '' : value).html(); }
+    function number(value) { return parseInt(value || 0, 10); }
+    function fmtDate(value) {
+        if (!value) return 'Not recorded';
+        var date = new Date(value);
+        return isNaN(date.getTime()) ? safe(value) : date.toLocaleString();
+    }
+    function fmtBytes(value) {
+        value = Number(value || 0);
+        if (!value) return 'Unknown';
+        var units = ['B','KB','MB','GB','TB']; var index = 0;
+        while (value >= 1024 && index < units.length - 1) { value /= 1024; index++; }
+        return value.toFixed(index > 2 ? 1 : 0) + ' ' + units[index];
+    }
+    function badge(state) {
+        var normalized = String(state || 'unknown').toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+        return '<span class="health-badge health-badge-' + safe(normalized) + '">' + safe(state || 'Unknown') + '</span>';
+    }
+    function empty(message) { return '<div class="health-empty">' + safe(message) + '</div>'; }
+    function table(headers, rows) {
+        if (!rows.length) return empty('Nothing to show.');
+        return '<div class="health-table-scroll"><table class="health-table"><thead><tr><th>' + headers.join('</th><th>') + '</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
+    }
+    function definition(rows) {
+        return rows.map(function(row) { return '<div><span>' + safe(row[0]) + '</span><strong>' + row[1] + '</strong></div>'; }).join('');
+    }
+
+    function showJob(jobKey) {
+        $('#health_detail').removeClass('health-hidden');
+        $('#health_detail_content').html('<h2>' + safe(jobKey) + '</h2><p>Loading transition history…</p>');
+        $.getJSON('jobstatus', {job_key: jobKey}, function(job) {
+            var html = '<h2>' + safe(job.job_key) + '</h2>';
+            html += '<div class="health-definition">' + definition([
+                ['Type', safe(job.job_type)], ['State', badge(job.state)],
+                ['Progress', safe(job.progress || 0) + '%'], ['Attempts', safe(job.attempts || 0) + ' / ' + safe(job.max_attempts || 1)],
+                ['Requested', fmtDate(job.requested_at)], ['Started', fmtDate(job.started_at)],
+                ['Last heartbeat', fmtDate(job.heartbeat_at)], ['Finished', fmtDate(job.finished_at)],
+                ['Error', safe(job.error || 'None')]
+            ]) + '</div><h3>Transitions</h3>';
+            var events = (job.events || []).map(function(event) {
+                return '<li><strong>' + safe(event.to_state) + '</strong><span>' + fmtDate(event.occurred_at) + '</span>' +
+                    (event.detail ? '<small>' + safe(event.detail) + '</small>' : '') + '</li>';
+            });
+            html += events.length ? '<ol class="health-timeline">' + events.join('') + '</ol>' : empty('No transition history was recorded.');
+            $('#health_detail_content').html(html);
+        }).fail(function(xhr) { $('#health_detail_content').html('<h2>Unable to load job</h2><p>' + safe(xhr.statusText) + '</p>'); });
+    }
+
+    function showIssue(issueid) {
+        $('#health_detail').removeClass('health-hidden');
+        $('#health_detail_content').html('<h2>IssueID ' + safe(issueid) + '</h2><p>Loading acquisition evidence…</p>');
+        $.getJSON('issueAcquisitionStatus', {IssueID: issueid}, function(data) {
+            var issue = data.issue || {}; var validation = data.validation || {}; var job = data.job || {};
+            var title = issue.ComicName ? issue.ComicName + ' #' + issue.Issue_Number : 'IssueID ' + issueid;
+            var html = '<h2>' + safe(title) + '</h2><div class="health-definition">' + definition([
+                ['IssueID', safe(issueid)], ['Current status', badge(issue.Status || 'Unknown')],
+                ['Durable job', job.job_key ? '<button class="health-text-button" data-job="' + safe(job.job_key) + '">' + safe(job.state) + '</button>' : 'None'],
+                ['Validation', validation.status ? badge(validation.status) : 'Not recorded'],
+                ['Archive', safe(validation.path || 'Not recorded')], ['Validation reason', safe(validation.reason || 'Not recorded')]
+            ]) + '</div><h3>Provider attempts</h3>';
+            var providerRows = (data.providers || []).map(function(row) { return '<tr><td>' + safe(row.provider) + '</td><td>' + badge(row.outcome) + '</td><td>' + safe(row.reason || '') + '</td><td>' + fmtDate(row.attempted_at) + '</td><td>' + fmtDate(row.next_eligible_at) + '</td></tr>'; });
+            html += table(['Provider','Outcome','Reason','Attempted','Retry eligible'], providerRows);
+            html += '<h3>Candidate decisions</h3>';
+            var decisionRows = (data.decisions || []).map(function(row) { return '<tr><td>' + safe(row.stage || '') + '</td><td>' + safe(row.decision || row.outcome || '') + '</td><td>' + safe(row.reason || '') + '</td><td>' + fmtDate(row.created_at || row.decided_at) + '</td></tr>'; });
+            html += table(['Stage','Decision','Reason','Time'], decisionRows);
+            $('#health_detail_content').html(html);
+        }).fail(function(xhr) { $('#health_detail_content').html('<h2>Unable to load issue</h2><p>' + safe(xhr.statusText) + '</p>'); });
+    }
+
+    function renderCards(data) {
+        var issue = data.current_issues.issues; var annual = data.current_issues.annuals;
+        var active = data.active_jobs.length + data.active_ddl.length;
+        $('#card_active').text(active);
+        $('#card_active_detail').text(data.active_jobs.length + ' jobs · ' + data.active_ddl.length + ' DDL items');
+        $('#card_queue').text(number(issue.Wanted) + number(annual.Wanted));
+        $('#card_queue_detail').text(number(issue.Snatched) + number(annual.Snatched) + ' snatched · ' + (number(issue.Failed) + number(annual.Failed)) + ' failed');
+        $('#card_pull').text(data.pull.stale ? 'Stale' : 'Fresh');
+        $('#card_pull_detail').text(data.pull.row_count + ' rows · ' + (data.pull.age_hours == null ? 'no snapshot' : data.pull.age_hours + 'h old'));
+        var catalog = (data.catalogs || [])[0]; var provider = (data.providers || [])[0];
+        $('#card_provider').text(catalog ? (catalog.status || 'Unknown') : 'Not configured');
+        $('#card_provider_detail').text((catalog ? catalog.entry_count + ' indexed · ' : '') + (provider ? Math.round(provider.success_rate * 100) + '% accepted' : 'no outcome history'));
+        var verified = number((data.counts.acquisition_validation || {}).verified);
+        var quick = data.maintenance && data.maintenance.details ? data.maintenance.details.quick_check : null;
+        $('#card_integrity').text(data.validation_failures.length ? 'Failed' : (quick === 'ok' ? 'Verified' : 'Unknown'));
+        $('#card_integrity_detail').text(verified + ' archives verified · DB ' + (quick || 'not checked'));
+        $('#card_storage').text(data.storage.writable ? 'Writable' : (data.storage.exists ? 'Read only' : 'Unavailable'));
+        $('#card_storage_detail').text(fmtBytes(data.storage.free_bytes) + ' free · ' + (data.storage.path || 'not configured'));
+    }
+
+    function renderSignals(data) {
+        var signals = data.verdict.signals || [];
+        $('#signal_count').text(signals.length);
+        if (!signals.length) { $('#health_signals').html(empty('No current health problems detected.')); return; }
+        var html = signals.map(function(signal) {
+            var action = '';
+            if (signal.job_key) action = '<button class="health-text-button" data-job="' + safe(signal.job_key) + '">View job</button>';
+            if (signal.issueid) action = '<button class="health-text-button" data-issue="' + safe(signal.issueid) + '">View issue</button>';
+            return '<article class="health-signal health-signal-' + safe(signal.level) + '"><span class="health-signal-level">' + safe(signal.level) + '</span><div><small>' + safe(signal.component) + '</small><h3>' + safe(signal.title) + '</h3><p>' + safe(signal.detail) + '</p></div>' + action + '</article>';
+        }).join('');
+        $('#health_signals').html(html);
+    }
+
+    function renderActive(data) {
+        var rows = [];
+        $.each(data.active_jobs || [], function(_, job) {
+            rows.push('<tr><td><button class="health-text-button" data-job="' + safe(job.job_key) + '">' + safe(job.job_key) + '</button></td><td>Job</td><td>' + badge(job.state) + '</td><td>' + safe(job.progress || 0) + '%</td><td>' + fmtDate(job.heartbeat_at || job.requested_at) + '</td></tr>');
         });
-        $('#performance_hotspots').html(routes.length ? '<ul><li>'+routes.join('</li><li>')+'</li></ul>' : 'Telemetry is collecting; refresh after using Mylar.');
+        $.each(data.active_ddl || [], function(_, item) {
+            rows.push('<tr><td><button class="health-text-button" data-issue="' + safe(item.issueid) + '">' + safe(item.series || item.filename || item.issueid) + '</button></td><td>DDL</td><td>' + badge(item.status) + '</td><td>' + safe(item.site || item.link_type || '') + '</td><td>' + fmtDate(item.updated_date) + '</td></tr>');
+        });
+        $('#active_work').html(rows.length ? table(['Work','Kind','State','Progress / provider','Updated'], rows) : empty('No active jobs or downloads.'));
+    }
+
+    function renderJobs(data) {
+        var rows = (data.jobs || []).map(function(job) {
+            return '<tr><td><button class="health-text-button" data-job="' + safe(job.job_key) + '">' + safe(job.job_key) + '</button></td><td>' + safe(job.job_type) + '</td><td>' + badge(job.state) + '</td><td>' + safe(job.progress || 0) + '%</td><td>' + safe(job.attempts || 0) + ' / ' + safe(job.max_attempts || 1) + '</td><td>' + fmtDate(job.heartbeat_at || job.finished_at || job.requested_at) + '</td><td class="health-error-cell">' + safe(job.error || '') + '</td></tr>';
+        });
+        $('#health_jobs').html(rows.length ? rows.join('') : '<tr><td colspan="7">No durable jobs recorded.</td></tr>');
+    }
+
+    function renderPull(data) {
+        var pull = data.pull; var latest = pull.latest_job || {};
+        $('#pull_details').html(definition([
+            ['Week', safe(pull.week + ' / ' + pull.year)], ['Snapshot', fmtDate(pull.last_update)],
+            ['Age', pull.age_hours == null ? 'Unknown' : safe(pull.age_hours + ' hours')], ['Rows', safe(pull.row_count)],
+            ['Scheduler', badge(pull.scheduler_status)], ['Next run', fmtDate(pull.next_run)],
+            ['Provider backend', badge(pull.backend_status)], ['Latest refresh', latest.state ? badge(latest.state) + ' ' + fmtDate(latest.finished_at || latest.requested_at) : 'Not recorded'],
+            ['Latest error', safe(latest.error || 'None')]
+        ]));
+    }
+
+    function renderMaintenance(data) {
+        var maintenance = data.maintenance || {}; var details = maintenance.details || {};
+        var backup = details.backup || []; var sample = details.archive_sample || []; var samplePassed = 0;
+        $.each(sample, function(_, row) { if (row.status) samplePassed++; });
+        $('#maintenance_details').html(definition([
+            ['Latest run', maintenance.status ? badge(maintenance.status) : 'Not recorded'],
+            ['Finished', fmtDate(maintenance.finished_at)], ['Database quick check', badge(details.quick_check || 'not checked')],
+            ['Backup', backup.length ? badge(backup[0].status) : 'Not recorded'],
+            ['Archive sample', sample.length ? samplePassed + ' / ' + sample.length + ' passed' : 'Not recorded'],
+            ['Library path', safe(data.storage.path || 'Not configured')], ['Writable', badge(data.storage.writable ? 'yes' : 'no')],
+            ['Free space', fmtBytes(data.storage.free_bytes)], ['Watchdog', badge(data.watchdog.status)],
+            ['Watchdog next run', fmtDate(data.watchdog.next_run)], ['Maintenance error', safe(maintenance.error || 'None')]
+        ]));
+    }
+
+    function renderProviders(data) {
+        var outcomes = {}; $.each(data.providers || [], function(_, row) { outcomes[row.provider] = row; });
+        var rows = (data.catalogs || []).map(function(catalog) {
+            var measured = outcomes[catalog.provider] || {};
+            return '<tr><td>' + safe(catalog.provider) + '</td><td>' + badge(catalog.status) + '</td><td>' + safe(catalog.entry_count || 0) + '</td><td>' + safe(catalog.completed_sources || 0) + ' / ' + safe(catalog.source_count || 0) + '</td><td>' + fmtDate(catalog.last_success) + '</td><td>' + safe(measured.attempts || 0) + '</td><td>' + (measured.attempts ? Math.round(measured.success_rate * 100) + '%' : 'No data') + '</td><td>' + safe(catalog.error || '') + '</td></tr>';
+        });
+        $('#provider_health').html(table(['Provider','Catalog','Entries','Sources','Last refresh','Attempts','Accepted','Error'], rows));
+    }
+
+    function renderPerformance(data) {
+        var current = data.performance.current_24h || {}; var routes = current.routes || [];
+        if (!routes.length) routes = (data.performance.live || {}).routes || [];
+        var routeRows = routes.map(function(row) {
+            var change = row.avg_change_pct == null ? 'No baseline' : (row.avg_change_pct > 0 ? '+' : '') + row.avg_change_pct + '%';
+            var level = number(row.errors) ? 'red' : (Number(row.p95_ms || 0) >= 2000 ? 'yellow' : 'green');
+            return '<tr><td><span class="health-mini-dot health-' + level + '"></span>' + safe(row.route) + '</td><td>' + safe(row.count) + '</td><td>' + safe(row.avg_ms) + ' ms</td><td>' + safe(row.p50_ms) + ' ms</td><td>' + safe(row.p95_ms) + ' ms</td><td>' + safe(row.p99_ms) + ' ms</td><td>' + safe(change) + '</td><td>' + safe(row.errors || 0) + '</td></tr>';
+        });
+        $('#route_performance').html(table(['Route','Requests','Average','p50','p95','p99','vs prior','Errors'], routeRows));
+        var sql = current.sql || []; if (!sql.length) sql = (data.performance.live || {}).sql || [];
+        var sqlRows = sql.map(function(row) { return '<tr><td class="health-query" title="' + safe(row.query_sample) + '">' + safe(row.query_sample) + '</td><td>' + safe(row.count) + '</td><td>' + safe(row.avg_ms) + ' ms</td><td>' + safe(row.p95_ms) + ' ms</td><td>' + safe(row.max_ms) + ' ms</td></tr>'; });
+        $('#sql_performance').html(table(['Query','Calls','Average','p95','Maximum'], sqlRows));
+    }
+
+    function renderHistory(data) {
+        var failedJobs = (data.failed_jobs || []).map(function(row) { return '<tr><td><button class="health-text-button" data-job="' + safe(row.job_key) + '">' + safe(row.job_key) + '</button></td><td>' + safe(row.job_type) + '</td><td>' + fmtDate(row.finished_at) + '</td><td>' + safe(row.error || '') + '</td></tr>'; });
+        var failedDdl = (data.failed_ddl || []).map(function(row) { return '<tr><td><button class="health-text-button" data-issue="' + safe(row.issueid) + '">' + safe(row.series || row.filename || row.issueid) + '</button></td><td>' + safe(row.site || '') + '</td><td>' + fmtDate(row.updated_date) + '</td></tr>'; });
+        var html = '<h3>Failed jobs</h3>' + (failedJobs.length ? table(['Job','Type','Finished','Error'], failedJobs) : empty('No failed jobs retained.'));
+        html += '<details class="health-details"><summary>Failed DDL history (' + failedDdl.length + ' retained)</summary>' + (failedDdl.length ? table(['Release','Provider','Updated'], failedDdl) : empty('No failed DDL rows retained.')) + '</details>';
+        $('#health_history').html(html);
+    }
+
+    function render(data) {
+        var verdict = data.verdict;
+        $('#health_hero').removeClass('health-unknown health-green health-yellow health-red').addClass('health-' + verdict.level);
+        $('#health_label').text(verdict.label); $('#health_summary').text(verdict.summary);
+        $('#health_generated').text('Checked ' + fmtDate(data.generated_at));
+        renderCards(data); renderSignals(data); renderActive(data); renderJobs(data);
+        renderPull(data); renderMaintenance(data); renderProviders(data); renderPerformance(data); renderHistory(data);
+        $('#health_loading').hide(); $('#health_content').removeClass('health-hidden');
+        $('#mylar-health-dot').removeClass('health-unknown health-green health-yellow health-red').addClass('health-' + verdict.level);
+    }
+
+    function loadHealth() {
+        $('#refresh_health').addClass('health-refreshing');
+        $.getJSON('healthData', render).fail(function(xhr) {
+            $('#health_loading').text('Unable to load Mylar health: ' + (xhr.statusText || 'unknown error')).addClass('health-load-error').show();
+        }).always(function() { $('#refresh_health').removeClass('health-refreshing'); });
+    }
+
+    $(document).on('click', '[data-job]', function(event) { event.preventDefault(); showJob($(this).attr('data-job')); });
+    $(document).on('click', '[data-issue]', function(event) { event.preventDefault(); showIssue($(this).attr('data-issue')); });
+    $('#close_health_detail').click(function() { $('#health_detail').addClass('health-hidden'); });
+    $('#refresh_health').click(function(event) { event.preventDefault(); loadHealth(); });
+    $('#recover_acquisition').click(function(event) { event.preventDefault(); $.post('acquisitionRecover', loadHealth); });
+    $('#run_maintenance').click(function(event) { event.preventDefault(); $.post('maintenanceRun', loadHealth); });
+    $(document).ready(function() {
+        $('#recover_acquisition, #run_maintenance, #refresh_health').button();
+        loadHealth();
     });
-}
-$('#refresh_acquisition').click(function(e){ e.preventDefault(); loadAcquisition(); });
-$('#recover_acquisition').click(function(e){ e.preventDefault(); $.post('acquisitionRecover', loadAcquisition); });
-$('#run_maintenance').click(function(e){ e.preventDefault(); $.post('maintenanceRun', loadAcquisition); });
-$(document).ready(loadAcquisition);
+}());
 </script>
 </%def>
