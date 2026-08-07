@@ -12,7 +12,7 @@ from mylar import db
 
 DEFAULT_TTL_SECONDS = 3600
 STALE_GRACE_SECONDS = 86400
-CACHE_VERSION = "v3"
+CACHE_VERSION = "v4"
 
 _LOCAL_EDITION_MARKERS = (
     "spanish publication",

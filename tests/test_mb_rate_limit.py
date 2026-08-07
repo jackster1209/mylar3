@@ -86,8 +86,8 @@ def test_relevance_search_uses_one_bounded_volume_request(monkeypatch):
                 'deck,description,first_issue,last_issue'
             ),
             'format': 'xml',
-            'offset': 25,
             'limit': 25,
+            'page': 2,
             'query': 'spiderman',
             'resources': 'volume',
         },

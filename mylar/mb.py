@@ -152,6 +152,8 @@ def pullsearch(comicapi, comicquery, offset, search_type, limit=None, relevance=
         payload['limit'] = max(1, min(100, int(limit)))
     if relevance and search_type == 'volume':
         PULLURL = mylar.CVURL + 'search/'
+        payload.pop('offset', None)
+        payload['page'] = (int(offset or 0) // int(payload.get('limit') or 100)) + 1
         payload['query'] = ' '.join(comicquery)
         payload['resources'] = search_type
     else:
