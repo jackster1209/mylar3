@@ -10,7 +10,7 @@ It describes behavior and operational tooling rather than attempting to list
 every changed file or commit. Agents must update it whenever they add, remove,
 or materially change a fork-specific behavior.
 
-Last reviewed against upstream `nightly`: **2026-08-06**
+Last reviewed against upstream `nightly`: **2026-08-07**
 
 ## Difference index
 
@@ -279,9 +279,19 @@ Last reviewed against upstream `nightly`: **2026-08-06**
   passed to JDownloader when JD2 is configured. They are skipped when JD2 is
   unavailable instead of creating DDL jobs with no downloader path; existing
   Main, Mirror, Mega, MediaFire, PixelDrain, and remote-ZIP routes are unchanged.
-- Search, pull, and acquisition work use durable leased job rows. Duplicate
-  producers cannot fan out the same issue or pull refresh, terminal states are
-  explicit, and jobs interrupted by a service restart become retryable failures.
+- Search, pull, maintenance, series-rescan, and acquisition batch work use a
+  persistent SQLite worker queue with registered handlers, owner-scoped leases,
+  periodic heartbeats, bounded retry delays, priorities, attempt limits, and an
+  append-only transition history. Duplicate producers cannot fan out the same
+  issue or pull refresh. Registered jobs interrupted by a service restart are
+  requeued and resumed instead of being converted into failures, while unknown
+  legacy daemon jobs still fail closed because their Python callables cannot be
+  reconstructed safely.
+- Acquisition search reservations persist their complete queue payload before
+  the in-memory handoff. Queued, dispatched, running, and delayed provider
+  retries are rehydrated after restart; batch producers such as Pull List,
+  mark-Wanted, missing-series, skipped-to-Wanted, and post-import searches also
+  enter the durable queue before they fan out per-issue work.
 - Provider misses and transient failures persist per canonical release identity,
   provider, and search mode. Automatic searches respect retry boundaries while
   manual searches can override them.

@@ -31,7 +31,7 @@ import requests
 import threading
 
 import mylar
-from mylar import logger, filers, helpers, db, mb, cv, parseit, filechecker, search, updater, moveit, comicbookdb, series_metadata
+from mylar import logger, filers, helpers, db, mb, cv, parseit, filechecker, search, updater, moveit, comicbookdb, series_metadata, workflow_jobs
 
 
 def is_exists(comicid):
@@ -697,7 +697,9 @@ def addComictoDB(comicid, mismatch=None, pullupd=None, imported=None, ogcname=No
                             logger.fdebug('Status of : ' + str(result['Status']))
                             search_list.append(result['IssueID'])
                         if len(search_list) > 0:
-                            threading.Thread(target=search.searchIssueIDList, args=[search_list]).start()
+                            workflow_jobs.enqueue_issue_search_batch(
+                                search_list, 'series-import'
+                            )
                     else: logger.info('No issues marked as wanted for ' + comic['ComicName'])
 
                     logger.info('Finished grabbing what I could.')

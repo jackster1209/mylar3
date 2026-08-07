@@ -84,6 +84,7 @@ from mylar import (
     thumbnail_cache,
     updater,
     weeklypull,
+    workflow_jobs,
 )
 from mylar.queues import queue_info
 from mylar.queues.search import enqueue_search
@@ -2714,7 +2715,7 @@ class WebInterface(object):
             updater.forceRescan(mi['ComicID'])
         elif len(issuesToAdd) > 0:
             logger.fdebug("Marking issues: %s as Wanted" % (issuesToAdd))
-            threading.Thread(target=search.searchIssueIDList, args=[issuesToAdd]).start()
+            workflow_jobs.enqueue_issue_search_batch(issuesToAdd, 'markissues')
         else:
             updater.forceRescan(mi['ComicID'])
         mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicname': comicname, 'seriesyear': seriesyear, 'comicid': comicid, 'tables': 'both', 'message': 'Successfully changed status of %s issues to %s' % (len(issuelist), action)}
@@ -3256,7 +3257,7 @@ class WebInterface(object):
 
         if len(issuesToSearch) > 0:
             logger.info('Now force searching for ' + str(len(issuesToSearch)) + ' issues from the pullist for week ' + str(week))
-            threading.Thread(target=search.searchIssueIDList, args=[issuesToSearch]).start()
+            workflow_jobs.enqueue_issue_search_batch(issuesToSearch, 'pull-list')
         else:
             logger.info('Issues are marked as Wanted, but no issue information is available yet so I cannot search for anything. Try Recreating the pullist if you think this is error.')
             return
@@ -3574,6 +3575,7 @@ class WebInterface(object):
         current = job_manager.get(job_key)
         if current is None:
             raise cherrypy.HTTPError(404, 'Unknown job')
+        current['events'] = job_manager.events(job_key, limit=50)
         return json.dumps(current)
     jobstatus.exposed = True
 
@@ -3679,8 +3681,8 @@ class WebInterface(object):
                     myDB.action("DROP TABLE weekly")
                     mylar.dbcheck()
                     logger.info("Deleted existed pull-list data. Recreating Pull-list...")
-                    forcecheck = 'yes'
-                    return threading.Thread(target=weeklypull.pullit, args=[forcecheck]).start()
+                    _queue_pull_refresh(weeknumber, weekyear)
+                    return None
 
                 if int(upc['weeknumber']) == int(weeknumber) and int(upc['year']) == int(weekyear):
                     if all([upc['Status'] == 'Wanted', upc['IssueID'] is None]) or all([upc['Status'] == 'Incomplete', upc['IssueID'] is not None]):
@@ -4097,7 +4099,7 @@ class WebInterface(object):
                 comicyear = mis['ComicYear']
             missinglist.append(mis['IssueID'])
         if missinglist:
-            threading.Thread(target=search.searchIssueIDList, args=[missinglist]).start()
+            workflow_jobs.enqueue_issue_search_batch(missinglist, 'missing-series')
             logger.info('[SEARCH-FOR-MISSING] Queued up %s issues to search for' % (len(missinglist)))
             mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicname': comicname, 'seriesyear': comicyear, 'comicid': ComicID, 'tables': 'None', 'message': 'Successfully queued up %s issues of %s (%s)to search for' % (len(missinglist), comicname, comicyear)}
         else:
@@ -4132,7 +4134,9 @@ class WebInterface(object):
                 num_line += ' and %s annuals' % annsnumwant
             if fromupdate is None:
                 logger.info("Marking %s as Wanted" % num_line)
-                threading.Thread(target=search.searchIssueIDList, args=[issuestowanted]).start()
+                workflow_jobs.enqueue_issue_search_batch(
+                    issuestowanted, 'skipped-to-wanted'
+                )
                 line_message = 'Successfully changed %s from Skipped 2 Wanted' % num_line
                 line_status = 'success'
             else:

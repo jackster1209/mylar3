@@ -1,5 +1,7 @@
 """Search queue worker."""
 
+import datetime
+import json
 import threading
 import time
 from pathlib import Path
@@ -28,6 +30,7 @@ def _search_job_key(item):
 
 def enqueue_search(item, work_queue=None):
     """Reserve and enqueue one acquisition search, rejecting active duplicates."""
+    supplied_queue = work_queue is not None
     work_queue = work_queue or mylar.SEARCH_QUEUE
     queued = dict(item)
     job_key = _search_job_key(queued)
@@ -35,12 +38,7 @@ def enqueue_search(item, work_queue=None):
         reservation = job_manager.reserve(
             job_key,
             'acquisition_search',
-            payload={
-                'issueid': queued.get('issueid'),
-                'comicid': queued.get('comicid'),
-                'comicname': queued.get('comicname'),
-                'issuenumber': queued.get('issuenumber'),
-            },
+            payload=queued,
             lease_seconds=3600,
         )
     except Exception as error:
@@ -51,10 +49,81 @@ def enqueue_search(item, work_queue=None):
     if reservation is None:
         logger.info('[SEARCH-QUEUE] Active duplicate rejected for %s.', job_key)
         return False
+    if reservation.get('owner') and not supplied_queue:
+        dispatched = job_manager.dispatch(
+            reservation['job_key'], reservation['owner']
+        )
+        if dispatched is None:
+            logger.warn(
+                '[SEARCH-QUEUE] Durable dispatch unavailable for %s; using '
+                'the compatible in-memory handoff.',
+                job_key,
+            )
+        else:
+            reservation = dispatched
     queued['_job_key'] = reservation['job_key']
     queued['_job_owner'] = reservation['owner']
     work_queue.put(queued)
     return True
+
+
+def _dispatch_persisted(job_key, work_queue=None, database=None):
+    """Restore one due persisted acquisition job into the legacy worker."""
+    work_queue = work_queue or mylar.SEARCH_QUEUE
+    row = job_manager.get(job_key, database=database)
+    if not row or row.get('state') != 'queued':
+        return False
+    try:
+        payload = json.loads(row.get('payload') or '{}')
+    except (TypeError, ValueError):
+        payload = {}
+    dispatched = job_manager.dispatch(job_key, database=database)
+    if not dispatched:
+        return False
+    payload['_job_key'] = job_key
+    payload['_job_owner'] = dispatched['owner']
+    work_queue.put(payload)
+    return True
+
+
+def resume_search_jobs(work_queue=None, database=None, now=None):
+    """Rehydrate queued acquisition searches, including delayed retries."""
+    work_queue = work_queue or mylar.SEARCH_QUEUE
+    database = database or db.DBConnection()
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    rows = database.select(
+        "SELECT job_key, available_at FROM background_jobs "
+        "WHERE job_type='acquisition_search' AND state='queued' "
+        "ORDER BY requested_at ASC"
+    )
+    resumed = 0
+    for row in rows:
+        delay = 0
+        if row['available_at']:
+            try:
+                available = datetime.datetime.fromisoformat(
+                    str(row['available_at']).replace('Z', '+00:00')
+                )
+                if available.tzinfo is None:
+                    available = available.replace(tzinfo=datetime.timezone.utc)
+                delay = max(0, (available - current).total_seconds())
+            except (TypeError, ValueError):
+                delay = 0
+        if delay <= 0:
+            resumed += int(
+                _dispatch_persisted(row['job_key'], work_queue, database)
+            )
+            continue
+        timer = threading.Timer(
+            delay,
+            lambda key=row['job_key']: _dispatch_persisted(
+                key, work_queue, database
+            ),
+        )
+        timer.daemon = True
+        timer.start()
+        resumed += 1
+    return resumed
 
 
 def _start_search_job(item):
@@ -249,7 +318,10 @@ def _defer_transient_retry(queue, item, retry_after):
     def retry():
         with _DEFERRED_RETRIES_LOCK:
             _DEFERRED_RETRIES.discard(key)
-        queue.put(dict(item))
+        if item.get('_job_owner'):
+            _dispatch_persisted(item['_job_key'], queue)
+        else:
+            queue.put(dict(item))
 
     try:
         delay = max(1, int(retry_after))
@@ -257,6 +329,17 @@ def _defer_transient_retry(queue, item, retry_after):
         delay = 120
     timer = threading.Timer(delay, retry)
     timer.daemon = True
+    if item.get('_job_owner'):
+        deferred = job_manager.defer(
+            item['_job_key'],
+            item['_job_owner'],
+            {'retry_after': delay, 'reason': 'transient provider failure'},
+            delay_seconds=delay,
+        )
+        if not deferred:
+            with _DEFERRED_RETRIES_LOCK:
+                _DEFERRED_RETRIES.discard(key)
+            return False
     timer.start()
     logger.warn(
         '[SEARCH-QUEUE] Deferring IssueID %s for %s seconds after a transient '
@@ -264,12 +347,6 @@ def _defer_transient_retry(queue, item, retry_after):
         item.get('issueid'),
         delay,
     )
-    if item.get('_job_owner'):
-        job_manager.defer(
-            item['_job_key'],
-            item['_job_owner'],
-            {'retry_after': delay, 'reason': 'transient provider failure'},
-        )
     return True
 
 

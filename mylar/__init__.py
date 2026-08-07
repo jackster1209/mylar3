@@ -49,6 +49,7 @@ from mylar.queues import (
     jd2_queue_monitor,
     nzb_monitor,
     postprocess_main,
+    resume_search_jobs,
     search_queue,
     worker_main,
 )
@@ -685,6 +686,8 @@ def start():
 
             #thread queue control..
             queue_schedule('search_queue', 'start')
+            resume_search_jobs(SEARCH_QUEUE)
+            job_manager.start_workers(worker_count=2)
 
             if all([CONFIG.ENABLE_TORRENTS, CONFIG.AUTO_SNATCH, OS_DETECT != 'Windows']) and any([CONFIG.TORRENT_DOWNLOADER == 2, CONFIG.TORRENT_DOWNLOADER == 4]):
                 queue_schedule('snatched_queue', 'start')
@@ -1040,6 +1043,18 @@ def dbcheck():
     c.execute('CREATE TABLE IF NOT EXISTS notifs(session_id INT, date TEXT, event TEXT, comicid TEXT, comicname TEXT, issuenumber TEXT, seriesyear TEXT, status TEXT, message TEXT, PRIMARY KEY (session_id, date))')
     c.execute('CREATE TABLE IF NOT EXISTS provider_searches(id INTEGER UNIQUE, provider TEXT UNIQUE, type TEXT, lastrun INTEGER, active TEXT, hits INTEGER DEFAULT 0)')
     c.execute('CREATE TABLE IF NOT EXISTS background_jobs(job_key TEXT PRIMARY KEY, job_type TEXT NOT NULL, state TEXT NOT NULL, requested_at TEXT NOT NULL, started_at TEXT, heartbeat_at TEXT, finished_at TEXT, owner TEXT, payload TEXT, progress INTEGER DEFAULT 0, result TEXT, error TEXT)')
+    background_job_columns = {row[1] for row in c.execute('PRAGMA table_info(background_jobs)')}
+    background_job_upgrades = {
+        'available_at': 'TEXT',
+        'attempts': 'INTEGER DEFAULT 0',
+        'max_attempts': 'INTEGER DEFAULT 1',
+        'priority': 'INTEGER DEFAULT 0',
+        'lease_seconds': 'INTEGER DEFAULT 900',
+    }
+    for column, definition in background_job_upgrades.items():
+        if column not in background_job_columns:
+            c.execute('ALTER TABLE background_jobs ADD COLUMN %s %s' % (column, definition))
+    c.execute('CREATE TABLE IF NOT EXISTS job_events(id INTEGER PRIMARY KEY AUTOINCREMENT, job_key TEXT NOT NULL, job_type TEXT, from_state TEXT, to_state TEXT NOT NULL, occurred_at TEXT NOT NULL, owner TEXT, detail TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS provider_outcomes(IssueID TEXT NOT NULL, release_key TEXT NOT NULL, provider TEXT NOT NULL, source_key TEXT NOT NULL DEFAULT "", outcome TEXT NOT NULL, reason TEXT, attempted_at TEXT NOT NULL, next_eligible_at TEXT, PRIMARY KEY (IssueID, release_key, provider, source_key))')
     c.execute('CREATE TABLE IF NOT EXISTS provider_catalog(provider TEXT NOT NULL, source_url TEXT NOT NULL, title TEXT NOT NULL, normalized_title TEXT NOT NULL, published_date TEXT, category TEXT, refreshed_at TEXT NOT NULL, source_sitemap TEXT, title_source TEXT NOT NULL DEFAULT \'html\', PRIMARY KEY (provider, source_url))')
     c.execute('CREATE TABLE IF NOT EXISTS provider_catalog_state(provider TEXT PRIMARY KEY, last_attempt TEXT, last_success TEXT, last_full_success TEXT, entry_count INTEGER DEFAULT 0, source_count INTEGER DEFAULT 0, completed_sources INTEGER DEFAULT 0, status TEXT NOT NULL, error TEXT)')
@@ -1068,12 +1083,43 @@ def dbcheck():
         for percentile_column in ('p50_ms', 'p95_ms', 'p99_ms'):
             if percentile_column not in performance_columns:
                 c.execute('ALTER TABLE %s ADD COLUMN %s REAL' % (performance_table, percentile_column))
+    restartable_job_types = sorted(job_manager.DEFAULT_HANDLERS) + ['acquisition_search']
+    restartable_marks = ','.join('?' for _ in restartable_job_types)
+    c.execute(
+        "INSERT INTO job_events(job_key,job_type,from_state,to_state,occurred_at,owner,detail) "
+        "SELECT job_key,job_type,state,'queued',"
+        "strftime('%%Y-%%m-%%dT%%H:%%M:%%f+00:00','now'),owner,"
+        "'{\"reason\":\"service restart\"}' FROM background_jobs "
+        "WHERE state IN ('queued','dispatched','running') AND job_type IN (%s)"
+        % restartable_marks,
+        restartable_job_types,
+    )
+    c.execute(
+        "UPDATE background_jobs SET state='queued', owner=NULL, started_at=NULL, "
+        "heartbeat_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%f+00:00','now'), "
+        "available_at=COALESCE(available_at, strftime('%%Y-%%m-%%dT%%H:%%M:%%f+00:00','now')), "
+        "error='service restarted; durable job requeued' "
+        "WHERE state IN ('queued','dispatched','running') AND job_type IN (%s)"
+        % restartable_marks,
+        restartable_job_types,
+    )
+    c.execute(
+        "INSERT INTO job_events(job_key,job_type,from_state,to_state,occurred_at,owner,detail) "
+        "SELECT job_key,job_type,state,'failed',"
+        "strftime('%%Y-%%m-%%dT%%H:%%M:%%f+00:00','now'),owner,"
+        "'{\"reason\":\"legacy job cannot resume\"}' FROM background_jobs "
+        "WHERE state IN ('queued','dispatched','running') AND job_type NOT IN (%s)"
+        % restartable_marks,
+        restartable_job_types,
+    )
     c.execute(
         "UPDATE background_jobs SET state='failed', progress=0, "
-        "heartbeat_at=strftime('%Y-%m-%dT%H:%M:%f+00:00','now'), "
-        "finished_at=strftime('%Y-%m-%dT%H:%M:%f+00:00','now'), "
-        "error='service restarted before job completion' "
-        "WHERE state IN ('queued','running')"
+        "heartbeat_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%f+00:00','now'), "
+        "finished_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%f+00:00','now'), "
+        "error='service restarted before legacy job completion' "
+        "WHERE state IN ('queued','dispatched','running') AND job_type NOT IN (%s)"
+        % restartable_marks,
+        restartable_job_types,
     )
     c.execute('CREATE TABLE IF NOT EXISTS mylar_info(DatabaseVersion INTEGER PRIMARY KEY)')
     conn.commit()
@@ -1093,6 +1139,8 @@ def dbcheck():
     c.execute('CREATE INDEX IF NOT EXISTS provider_catalog_source on provider_catalog(provider, source_sitemap)')
     c.execute('CREATE INDEX IF NOT EXISTS provider_catalog_sources_status on provider_catalog_sources(provider, status, last_modified)')
     c.execute('CREATE INDEX IF NOT EXISTS background_jobs_state_heartbeat on background_jobs(state, heartbeat_at)')
+    c.execute('CREATE INDEX IF NOT EXISTS background_jobs_due on background_jobs(state, available_at, priority DESC, requested_at)')
+    c.execute('CREATE INDEX IF NOT EXISTS job_events_job_date on job_events(job_key, occurred_at DESC)')
     c.execute('CREATE INDEX IF NOT EXISTS search_cache_expiry on search_cache(expires_at)')
     c.execute('CREATE INDEX IF NOT EXISTS search_requests_expiry on search_requests(expires_at)')
     c.execute('CREATE INDEX IF NOT EXISTS acquisition_validation_status on acquisition_validation(status, validated_at)')
@@ -1968,6 +2016,7 @@ def halt():
             logger.info('Shutting down the background schedulers...')
             SCHED.shutdown(wait=False)
 
+            job_manager.stop_workers()
             queue_schedule('all', 'shutdown')
             #if NZBPOOL is not None:
             #    queue_schedule('nzb_queue', 'shutdown')
