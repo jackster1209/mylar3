@@ -262,11 +262,16 @@ Last reviewed against upstream `nightly`: **2026-08-06**
 
 ## Acquisition coordination and database performance
 
-- GetComics' three bounded All Comic List pages refresh into a persistent local
-  provider catalog every six hours. Exact searches consult that catalog before
-  predictable URLs or WordPress search, while stale catalog rows remain usable
-  if the refresh is rate-limited or unavailable. Release-page and archive
-  validation remain mandatory before queueing or importing anything.
+- GetComics' complete Yoast post-sitemap inventory refreshes into a persistent
+  local provider catalog. The first crawl is resumable and processes changed
+  shards in bounded hourly batches; after full coverage, a six-hour freshness
+  guard limits normal work to the sitemap index, changed/new shards, and three
+  recent All Comic List pages used to retain exact human-facing titles. Shard
+  progress, coverage, errors, and last complete refresh persist in SQLite, and
+  stale catalog rows remain usable during provider failures. Only DC, Marvel,
+  and Other Comics post categories are indexed. Exact searches consult the
+  catalog before predictable URLs or WordPress search, while release-page and
+  archive validation remain mandatory before queueing or importing anything.
 - Dated weekly pages follow a uniquely matched issue's own GetComics release
   page before considering a multi-title publisher pack. Pack range inspection
   remains the fail-closed fallback when no exact issue page is advertised.

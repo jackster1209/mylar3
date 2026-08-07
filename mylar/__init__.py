@@ -611,7 +611,9 @@ def start():
                     id='getcomics_catalog',
                     name='GetComics Provider Catalog',
                     next_run_time=datetime.datetime.utcnow() + timedelta(seconds=30),
-                    trigger=IntervalTrigger(hours=6, timezone='UTC'),
+                    # Incomplete first-time catalogs resume hourly. Completed
+                    # catalogs remain protected by the provider's six-hour TTL.
+                    trigger=IntervalTrigger(hours=1, timezone='UTC'),
                     replace_existing=True,
                     max_instances=1,
                     coalesce=True,
@@ -1039,8 +1041,21 @@ def dbcheck():
     c.execute('CREATE TABLE IF NOT EXISTS provider_searches(id INTEGER UNIQUE, provider TEXT UNIQUE, type TEXT, lastrun INTEGER, active TEXT, hits INTEGER DEFAULT 0)')
     c.execute('CREATE TABLE IF NOT EXISTS background_jobs(job_key TEXT PRIMARY KEY, job_type TEXT NOT NULL, state TEXT NOT NULL, requested_at TEXT NOT NULL, started_at TEXT, heartbeat_at TEXT, finished_at TEXT, owner TEXT, payload TEXT, progress INTEGER DEFAULT 0, result TEXT, error TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS provider_outcomes(IssueID TEXT NOT NULL, release_key TEXT NOT NULL, provider TEXT NOT NULL, source_key TEXT NOT NULL DEFAULT "", outcome TEXT NOT NULL, reason TEXT, attempted_at TEXT NOT NULL, next_eligible_at TEXT, PRIMARY KEY (IssueID, release_key, provider, source_key))')
-    c.execute('CREATE TABLE IF NOT EXISTS provider_catalog(provider TEXT NOT NULL, source_url TEXT NOT NULL, title TEXT NOT NULL, normalized_title TEXT NOT NULL, published_date TEXT, category TEXT, refreshed_at TEXT NOT NULL, PRIMARY KEY (provider, source_url))')
-    c.execute('CREATE TABLE IF NOT EXISTS provider_catalog_state(provider TEXT PRIMARY KEY, last_attempt TEXT, last_success TEXT, entry_count INTEGER DEFAULT 0, status TEXT NOT NULL, error TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS provider_catalog(provider TEXT NOT NULL, source_url TEXT NOT NULL, title TEXT NOT NULL, normalized_title TEXT NOT NULL, published_date TEXT, category TEXT, refreshed_at TEXT NOT NULL, source_sitemap TEXT, title_source TEXT NOT NULL DEFAULT \'html\', PRIMARY KEY (provider, source_url))')
+    c.execute('CREATE TABLE IF NOT EXISTS provider_catalog_state(provider TEXT PRIMARY KEY, last_attempt TEXT, last_success TEXT, last_full_success TEXT, entry_count INTEGER DEFAULT 0, source_count INTEGER DEFAULT 0, completed_sources INTEGER DEFAULT 0, status TEXT NOT NULL, error TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS provider_catalog_sources(provider TEXT NOT NULL, source_url TEXT NOT NULL, last_modified TEXT, refreshed_at TEXT, entry_count INTEGER DEFAULT 0, status TEXT NOT NULL, error TEXT, PRIMARY KEY (provider, source_url))')
+    provider_catalog_columns = {row[1] for row in c.execute('PRAGMA table_info(provider_catalog)')}
+    if 'source_sitemap' not in provider_catalog_columns:
+        c.execute('ALTER TABLE provider_catalog ADD COLUMN source_sitemap TEXT')
+    if 'title_source' not in provider_catalog_columns:
+        c.execute("ALTER TABLE provider_catalog ADD COLUMN title_source TEXT NOT NULL DEFAULT 'html'")
+    provider_catalog_state_columns = {row[1] for row in c.execute('PRAGMA table_info(provider_catalog_state)')}
+    if 'last_full_success' not in provider_catalog_state_columns:
+        c.execute('ALTER TABLE provider_catalog_state ADD COLUMN last_full_success TEXT')
+    if 'source_count' not in provider_catalog_state_columns:
+        c.execute('ALTER TABLE provider_catalog_state ADD COLUMN source_count INTEGER DEFAULT 0')
+    if 'completed_sources' not in provider_catalog_state_columns:
+        c.execute('ALTER TABLE provider_catalog_state ADD COLUMN completed_sources INTEGER DEFAULT 0')
     c.execute('CREATE TABLE IF NOT EXISTS search_cache(cache_key TEXT PRIMARY KEY, query TEXT NOT NULL, search_type TEXT NOT NULL, mode TEXT NOT NULL, page INTEGER NOT NULL, page_size INTEGER NOT NULL, total INTEGER, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, result_json TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS search_requests(query_id TEXT PRIMARY KEY, query TEXT NOT NULL, normalized_query TEXT NOT NULL, search_type TEXT NOT NULL, mode TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS acquisition_validation(IssueID TEXT PRIMARY KEY, ComicID TEXT, path TEXT, archive_ok INTEGER NOT NULL, metadata_ok INTEGER, page_count INTEGER, status TEXT NOT NULL, reason TEXT, validated_at TEXT NOT NULL)')
@@ -1075,6 +1090,8 @@ def dbcheck():
     c.execute('CREATE INDEX IF NOT EXISTS provider_outcomes_retry on provider_outcomes(provider, next_eligible_at)')
     c.execute('CREATE INDEX IF NOT EXISTS provider_catalog_title on provider_catalog(provider, normalized_title)')
     c.execute('CREATE INDEX IF NOT EXISTS provider_catalog_date on provider_catalog(provider, published_date DESC)')
+    c.execute('CREATE INDEX IF NOT EXISTS provider_catalog_source on provider_catalog(provider, source_sitemap)')
+    c.execute('CREATE INDEX IF NOT EXISTS provider_catalog_sources_status on provider_catalog_sources(provider, status, last_modified)')
     c.execute('CREATE INDEX IF NOT EXISTS background_jobs_state_heartbeat on background_jobs(state, heartbeat_at)')
     c.execute('CREATE INDEX IF NOT EXISTS search_cache_expiry on search_cache(expires_at)')
     c.execute('CREATE INDEX IF NOT EXISTS search_requests_expiry on search_requests(expires_at)')
