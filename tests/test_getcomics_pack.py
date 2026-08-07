@@ -7,6 +7,7 @@ from unittest import mock
 
 import mylar
 from mylar import getcomics
+from mylar import provider_catalog
 from mylar import search_filer
 
 
@@ -55,6 +56,11 @@ def test_getcomics_release_labels_use_canonical_queue_link_types():
             'Mega',
             'MediaFire',
             'PixelDrain',
+            'TeraBox',
+            'Rootz',
+            'VikingFile',
+            'DataNodes',
+            'FileQ',
         )
     } == {
         'Main Server': 'GC-Main',
@@ -63,9 +69,22 @@ def test_getcomics_release_labels_use_canonical_queue_link_types():
         'Mega': 'GC-Mega',
         'MediaFire': 'GC-Media',
         'PixelDrain': 'GC-Pixel',
+        'TeraBox': 'GC-Terabox',
+        'Rootz': 'GC-Rootz',
+        'VikingFile': 'GC-Viking',
+        'DataNodes': 'GC-Datanodes',
+        'FileQ': 'GC-FileQ',
     }
     assert getcomics.canonical_link_type('GC_Mirror') == 'GC-Mirror'
     assert getcomics.link_type_for_site('Unrecognized Host') is None
+
+
+@pytest.mark.unit
+def test_jdownloader_only_mirrors_are_not_sent_to_native_ddl():
+    assert getcomics.queueable_link_type('PixelDrain') is True
+    assert getcomics.queueable_link_type('TeraBox') is False
+    assert getcomics.queueable_link_type('TeraBox', jd2_available=True) is True
+    assert getcomics._jd2_priority_key('DataNodes') == 'datanodes'
 
 
 @pytest.mark.unit
@@ -116,6 +135,112 @@ def test_weekly_pack_archive_requires_exact_listed_issue_and_publisher_pack():
     assert getcomics._select_weekly_pack_archive(
         soup, 'Titans: Beast World: Waller Rising', '2'
     ) == []
+
+
+@pytest.mark.unit
+def test_weekly_pack_prefers_unique_exact_issue_page():
+    soup = BeautifulSoup(
+        '''
+        <h3>DC COMICS:</h3>
+        <ul>
+          <li>Absolute Batman #21 :
+            <a href="https://getcomics.org/dc/absolute-batman-21-2026/">Download</a>
+            | <a href="https://reader.example/absolute-batman">Read Online</a>
+          </li>
+          <li>Absolute Flash #16 :
+            <a href="https://getcomics.org/dc/absolute-flash-16-2026/">Download</a>
+          </li>
+        </ul>
+        ''',
+        'html.parser',
+    )
+
+    assert getcomics._select_weekly_item_page(
+        soup, 'Absolute Batman', '21'
+    ) == 'https://getcomics.org/dc/absolute-batman-21-2026/'
+    assert getcomics._select_weekly_item_page(
+        soup, 'Absolute Batman', '22'
+    ) is None
+
+
+@pytest.mark.unit
+def test_weekly_result_returns_issue_page_without_inspecting_pack():
+    weekly_url = (
+        'https://getcomics.org/other-comics/2026-06-17-weekly-pack/'
+    )
+    response = mock.Mock(
+        status_code=200,
+        text='''
+        <html><head>
+          <meta property="og:url" content="%s">
+          <meta property="og:title" content="2026.06.17 Weekly Pack - GetComics">
+          <meta property="article:published_time" content="2026-06-17T00:00:00Z">
+        </head><body class="postid-12345">
+          <h3>JPG</h3><ul><li>2026.06.17 DC Week (188 MB):
+            <a href="https://getcomics.org/dls/pack">PIXELDRAIN</a>
+          </li></ul>
+          <h3>DC COMICS:</h3><ul><li>Absolute Batman #21 :
+            <a href="https://getcomics.org/dc/absolute-batman-21-2026/">Download</a>
+          </li></ul>
+        </body></html>
+        ''' % weekly_url,
+    )
+    client = object.__new__(getcomics.GC)
+    client.query = {
+        'comicname': 'Absolute Batman',
+        'issue': '21',
+        'year': '2026',
+    }
+    client.url = 'https://getcomics.org'
+    client.headers = {}
+    client.session = mock.Mock()
+    client.session.get.return_value = response
+
+    results = list(client.weekly_pack_results({
+        'StoreDate': '2026-06-16',
+        'IssueDate': '2026-06-17',
+    }))
+
+    assert len(results) == 1
+    assert results[0]['weekly_item_page'] is True
+    assert results[0]['link'].endswith('/absolute-batman-21-2026/')
+    assert client.session.get.call_count == 1
+
+
+@pytest.mark.unit
+def test_catalog_result_handles_provider_year_inside_annual_title(monkeypatch):
+    monkeypatch.setattr(
+        provider_catalog,
+        'get_getcomics_candidates',
+        lambda year: [
+            {
+                'source_url': (
+                    'https://getcomics.org/dc/'
+                    'superman-2026-annual-year-one-thousand-1-2026/'
+                ),
+                'title': 'Superman 2026 Annual - Year One Thousand #1 (2026)',
+                'published_date': '2026-07-31',
+                'category': 'dc',
+            }
+        ],
+    )
+    client = object.__new__(getcomics.GC)
+    client.url = 'https://getcomics.org'
+    client.query = {
+        'comicname': 'Superman Annual: Year One Thousand',
+        'issue': '1',
+        'year': '2026',
+    }
+    client.oneoff = True
+    client.title_oneoff = True
+
+    results = list(client.catalog_results({'booktype': 'One-Shot'}))
+
+    assert len(results) == 1
+    assert results[0]['catalog'] is True
+    assert results[0]['link'].endswith(
+        '/superman-2026-annual-year-one-thousand-1-2026/'
+    )
 
 
 def _release_candidate(link, pack=False):
@@ -2038,9 +2163,19 @@ def test_legacy_split_pack_uses_supported_mirrors_when_main_is_absent():
         '37',
         'Outcast by Kirkman & Azaceta',
     )
+    jd2_mirrors = getcomics._matching_pack_downloads(
+        getcomics._parse_legacy_issue_pack_links(
+            soup, include_mirrors=True, include_jd2=True
+        ),
+        '37',
+        'Outcast by Kirkman & Azaceta',
+    )
 
     assert selected['issues'] == '#34 - 48'
     assert [link['site'] for link in mirrors] == ['mega', 'mediafire']
+    assert [link['site'] for link in jd2_mirrors] == [
+        'terabox', 'mega', 'mediafire'
+    ]
     assert all('tpb' not in link['links'] for link in mirrors)
     assert getcomics._without_failed_getcomics_links(
         mirrors, ['GC-Mega']

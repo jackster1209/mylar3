@@ -25,6 +25,7 @@ import re
 import time
 import datetime
 import unicodedata
+import hashlib
 from bs4 import BeautifulSoup
 import requests
 import zipfile
@@ -32,7 +33,7 @@ import json
 import mylar
 from remotezip import RemoteZip
 from operator import itemgetter
-from mylar import db, logger, helpers, search_filer, filechecker
+from mylar import db, logger, helpers, search_filer, filechecker, provider_catalog
 from mylar.downloaders.jdownloader2 import JDownloader2
 from mylar.release_identity import normalize_issue, normalize_series
 
@@ -55,7 +56,23 @@ GETCOMICS_LINK_TYPES = (
     'GC-Media',
     'GC-Pixel',
     'GC-RemoteZip',
+    'GC-Terabox',
+    'GC-Rootz',
+    'GC-Viking',
+    'GC-Datanodes',
+    'GC-FileQ',
 )
+
+GETCOMICS_NATIVE_LINK_TYPES = frozenset((
+    'GC-Main',
+    'GC-Mirror',
+    'GC-Mega',
+    'GC-Media',
+    'GC-Pixel',
+    'GC-RemoteZip',
+))
+
+GETCOMICS_JD2_LINK_TYPES = frozenset(GETCOMICS_LINK_TYPES)
 
 _GETCOMICS_SITE_LINK_TYPES = {
     'main server': 'GC-Main',
@@ -65,6 +82,11 @@ _GETCOMICS_SITE_LINK_TYPES = {
     'mediafire': 'GC-Media',
     'pixeldrain': 'GC-Pixel',
     'remote zip member': 'GC-RemoteZip',
+    'terabox': 'GC-Terabox',
+    'rootz': 'GC-Rootz',
+    'vikingfile': 'GC-Viking',
+    'datanodes': 'GC-Datanodes',
+    'fileq': 'GC-FileQ',
 }
 
 
@@ -78,6 +100,30 @@ def canonical_link_type(link_type):
 def link_type_for_site(site):
     """Return the canonical queue link type for a release-page label."""
     return _GETCOMICS_SITE_LINK_TYPES.get(str(site).strip().lower())
+
+
+def queueable_link_type(site, jd2_available=False):
+    """Return whether a recognized host has a downloader in this process."""
+    link_type = link_type_for_site(site)
+    if link_type in GETCOMICS_NATIVE_LINK_TYPES:
+        return True
+    return bool(jd2_available and link_type in GETCOMICS_JD2_LINK_TYPES)
+
+
+def _jd2_priority_key(site):
+    link_type = link_type_for_site(site)
+    if link_type in ('GC-Main', 'GC-Mirror'):
+        return 'main'
+    return {
+        'GC-Mega': 'mega',
+        'GC-Media': 'mediafire',
+        'GC-Pixel': 'pixeldrain',
+        'GC-Terabox': 'terabox',
+        'GC-Rootz': 'rootz',
+        'GC-Viking': 'vikingfile',
+        'GC-Datanodes': 'datanodes',
+        'GC-FileQ': 'fileq',
+    }.get(link_type)
 
 
 def _rate_limit_retry_after(response, default=120):
@@ -720,9 +766,13 @@ def _matching_pack_downloads(downloads, issue_number, series_name=None):
     return matches
 
 
-def _select_split_legacy_pack_download(soup, issue_number, series_name=None):
+def _select_split_legacy_pack_download(
+    soup, issue_number, series_name=None, include_jd2=False
+):
     """Select the requested sub-pack when a legacy page exposes split ranges."""
-    downloads = _parse_legacy_issue_pack_links(soup)
+    downloads = _parse_legacy_issue_pack_links(
+        soup, include_jd2=include_jd2
+    )
     advertised_ranges = {
         tuple(_issue_range_from_release(item.get('issues'), item.get('series')) or [])
         for item in downloads
@@ -734,7 +784,7 @@ def _select_split_legacy_pack_download(soup, issue_number, series_name=None):
 
 
 def _getcomics_anchor_site(anchor):
-    """Return the supported GetComics site represented by an anchor."""
+    """Return the recognized GetComics site represented by an anchor."""
     marker = '%s %s' % (
         anchor.get('title', ''), anchor.get_text(' ', strip=True)
     )
@@ -745,6 +795,16 @@ def _getcomics_anchor_site(anchor):
         return 'mediafire'
     if 'mega' in marker:
         return 'mega'
+    if 'terabox' in marker:
+        return 'terabox'
+    if 'rootz' in marker:
+        return 'rootz'
+    if 'vikingfile' in marker:
+        return 'vikingfile'
+    if 'datanodes' in marker:
+        return 'datanodes'
+    if 'fileq' in marker:
+        return 'fileq'
     if 'main server' in marker or 'download now' in marker or 'link 1' in marker:
         return 'download now'
     if 'mirror download' in marker:
@@ -764,7 +824,9 @@ def _without_failed_getcomics_links(downloads, link_type_failure):
     ]
 
 
-def _parse_legacy_issue_pack_links(soup, include_mirrors=False):
+def _parse_legacy_issue_pack_links(
+    soup, include_mirrors=False, include_jd2=False
+):
     """Parse bounded issue sub-packs from legacy collection-page lists."""
     heading = next(
         (
@@ -809,7 +871,11 @@ def _parse_legacy_issue_pack_links(soup, include_mirrors=False):
         download_links = [
             (anchor, site)
             for anchor, site in download_links
-            if site is not None and 'sh.st' not in anchor['href']
+            if (
+                site is not None
+                and 'sh.st' not in anchor['href']
+                and queueable_link_type(site, jd2_available=include_jd2)
+            )
         ]
         if not download_links:
             continue
@@ -1539,6 +1605,49 @@ def _weekly_pack_exact_label(label, series_name, issue):
     if _pack_series_key(match.group(1)) != _pack_series_key(series_name):
         return None
     return normalized
+
+
+def _select_weekly_item_page(
+    soup, series_name, issue, base_url='https://getcomics.org'
+):
+    """Return the unique canonical issue-page link advertised by a weekly list."""
+    expected_host = urllib.parse.urlparse(base_url).netloc.lower()
+    matches = []
+    for item in soup.find_all('li'):
+        if _weekly_pack_exact_label(
+            item.get_text(' ', strip=True), series_name, issue
+        ) is None:
+            continue
+        for anchor in item.find_all('a', href=True):
+            marker = '%s %s' % (
+                anchor.get('title', ''), anchor.get_text(' ', strip=True)
+            )
+            if 'download' not in marker.lower() or 'read online' in marker.lower():
+                continue
+            url = urllib.parse.urljoin(base_url.rstrip('/') + '/', anchor['href'])
+            parsed = urllib.parse.urlparse(url)
+            path_parts = [part for part in parsed.path.split('/') if part]
+            if (
+                parsed.scheme not in ('http', 'https')
+                or parsed.netloc.lower() != expected_host
+                or len(path_parts) < 2
+                or path_parts[0] == 'dls'
+            ):
+                continue
+            matches.append(
+                urllib.parse.urlunparse(
+                    (
+                        parsed.scheme,
+                        parsed.netloc,
+                        parsed.path.rstrip('/') + '/',
+                        '',
+                        '',
+                        '',
+                    )
+                )
+            )
+    matches = list(dict.fromkeys(matches))
+    return matches[0] if len(matches) == 1 else None
 
 
 def _select_weekly_pack_archive(soup, series_name, issue, source_date=None):
@@ -2389,6 +2498,28 @@ class GC(object):
             # degrades into 50 separate searches and downloads.  Pack title,
             # volume, year, watched bounds, and selected subrange are still
             # validated before anything is marked Snatched.
+            catalog_matches = search_filer.search_check().check_for_results(
+                self.catalog_results(is_info),
+                is_info,
+                prefer_pack=prefer_pack,
+                deprioritize_keys=failed_releases,
+            )
+            catalog_matches = _prioritize_release_candidates(
+                catalog_matches,
+                failed_releases,
+                prefer_pack=prefer_pack,
+            )
+            if catalog_matches and not _release_candidate_is_failed(
+                catalog_matches[0], failed_releases
+            ):
+                logger.info(
+                    '[DDL-PROVIDER-CATALOG] Found a cached canonical release '
+                    'for %s #%s.',
+                    self.query.get('comicname'),
+                    self.query.get('issue'),
+                )
+                return catalog_matches
+
             direct_matches = search_filer.search_check().check_for_results(
                 self.direct_issue_results(is_info),
                 is_info,
@@ -2464,6 +2595,12 @@ class GC(object):
                     'exhausted; searching for another matching release.'
                 )
                 deferred_matches.extend(direct_matches)
+            if catalog_matches:
+                logger.info(
+                    '[DDL-CANDIDATES] Cached catalog release was previously '
+                    'exhausted; searching for another matching release.'
+                )
+                deferred_matches.extend(catalog_matches)
 
             for sf, pack_fallback in search_steps:
                 verified_matches = []
@@ -2745,6 +2882,66 @@ class GC(object):
                     'six-hour exhausted-release cooldown.'
                 )
             return fresh
+
+    def catalog_results(self, is_info):
+        """Yield exact candidates from the persistent provider catalog."""
+        try:
+            candidates = provider_catalog.get_getcomics_candidates(
+                self.query.get('year')
+            )
+        except Exception as error:
+            logger.warn(
+                '[DDL-PROVIDER-CATALOG] Cached lookup failed; continuing with '
+                'normal provider discovery: %s',
+                error,
+            )
+            return
+
+        expected_host = urllib.parse.urlparse(self.url).netloc.lower()
+        for candidate in candidates:
+            title = _normalize_getcomics_text(candidate['title'])
+            url = str(candidate['source_url'] or '')
+            if urllib.parse.urlparse(url).netloc.lower() != expected_host:
+                continue
+            pack_info = _oneoff_alias_result(
+                title,
+                self.query,
+                getattr(self, 'title_oneoff', getattr(self, 'oneoff', False)),
+            )
+            if pack_info is None:
+                pack_info = _fcbd_exact_result(title, self.query)
+            if pack_info is None:
+                pack_info = self.check_for_pack(
+                    title, issue_in_pack=self.query.get('issue')
+                )
+            if pack_info is None:
+                continue
+
+            published = candidate['published_date']
+            try:
+                pubdate = datetime.datetime.strptime(
+                    str(published), '%Y-%m-%d'
+                ).strftime('%a, %d %b %Y %H:%M:%S')
+            except (TypeError, ValueError):
+                pubdate = 'Wed, 01 Jan %s 00:00:00' % self.query.get('year')
+            yield {
+                'title': pack_info['title'],
+                'pubdate': pubdate,
+                'filename': pack_info['filename'],
+                'size': '0M',
+                'pack': pack_info['pack'],
+                'series': pack_info['series'],
+                'volume': pack_info['volume'] if pack_info['pack'] else None,
+                'gc_booktype': pack_info['gc_booktype'],
+                'issues': pack_info['issues'],
+                'link': url,
+                'year': pack_info['year'],
+                'id': 'catalog-%s' % hashlib.sha256(
+                    url.encode('utf-8')
+                ).hexdigest()[:16],
+                'site': 'DDL(GetComics)',
+                'catalog': True,
+            }
 
     def direct_issue_results(self, is_info):
         """Probe predictable issue URLs before relying on WordPress search."""
@@ -3060,7 +3257,9 @@ class GC(object):
                 continue
 
             downloads = _parse_legacy_issue_pack_links(
-                soup, include_mirrors=True
+                soup,
+                include_mirrors=True,
+                include_jd2=getattr(self, 'jd2', None) is not None,
             )
             exact_series_key = _pack_series_key(comicname)
             downloads = [
@@ -3152,6 +3351,48 @@ class GC(object):
             canonical = soup.find('meta', property='og:url')
             body_classes = soup.body.get('class', []) if soup.body else []
             post_id = re.search(r'postid-(\d+)', str(body_classes))
+            if (
+                canonical is None
+                or canonical.get('content', '').rstrip('/') != url.rstrip('/')
+                or post_id is None
+            ):
+                continue
+            item_page = _select_weekly_item_page(
+                soup, comicname, issue, base_url=self.url
+            )
+            if item_page is not None:
+                logger.info(
+                    '[DDL-WEEKLY-ITEM] Following the exact issue page for '
+                    '%s #%s instead of downloading a publisher pack.',
+                    comicname,
+                    issue,
+                )
+                yield {
+                    'title': '%s #%s (%s)' % (
+                        comicname, issue, self.query.get('year')
+                    ),
+                    'pubdate': _getcomics_article_pubdate(
+                        soup, self.query.get('year')
+                    ),
+                    'filename': '%s #%s (%s)' % (
+                        comicname, issue, self.query.get('year')
+                    ),
+                    'size': '0M',
+                    'pack': False,
+                    'series': comicname,
+                    'volume': None,
+                    'gc_booktype': 'issue',
+                    'issues': None,
+                    'link': item_page,
+                    'year': self.query.get('year'),
+                    'id': 'weekly-item-%s' % hashlib.sha256(
+                        item_page.encode('utf-8')
+                    ).hexdigest()[:16],
+                    'site': 'DDL(GetComics)',
+                    'weekly_item_page': True,
+                }
+                return
+
             selected = _select_weekly_pack_archive(
                 soup,
                 comicname,
@@ -3160,12 +3401,7 @@ class GC(object):
                     '-weekly-pack', ''
                 ),
             )
-            if (
-                canonical is None
-                or canonical.get('content', '').rstrip('/') != url.rstrip('/')
-                or post_id is None
-                or not selected
-            ):
+            if not selected:
                 continue
             result = {
                 'title': '%s #%s (%s)' % (
@@ -4041,7 +4277,10 @@ class GC(object):
             except (IndexError, TypeError, AttributeError):
                 requested_series = None
             selected_legacy_link = _select_split_legacy_pack_download(
-                soup, requested_issue, requested_series
+                soup,
+                requested_issue,
+                requested_series,
+                include_jd2=getattr(self, 'jd2', None) is not None,
             )
             if selected_legacy_link is not None:
                 selected_range = _issue_range_from_release(
@@ -4054,7 +4293,9 @@ class GC(object):
                 matching_legacy_links = [
                     link
                     for link in _parse_legacy_issue_pack_links(
-                        soup, include_mirrors=True
+                        soup,
+                        include_mirrors=True,
+                        include_jd2=getattr(self, 'jd2', None) is not None,
                     )
                     if (
                         _issue_range_from_release(
@@ -4096,7 +4337,9 @@ class GC(object):
             elif not any(
                 section.get('links') for section in valid_links.values()
             ):
-                legacy_links = _parse_legacy_issue_pack_links(soup)
+                legacy_links = _parse_legacy_issue_pack_links(
+                    soup, include_jd2=getattr(self, 'jd2', None) is not None
+                )
                 if legacy_links:
                     valid_links.setdefault('normal', {'series': series})
                     valid_links['normal']['links'] = legacy_links
@@ -4109,56 +4352,33 @@ class GC(object):
 
         for k,y in valid_links.items():
            for a in y['links']:
-               if k != 'normal':
-                   # if it's HD-Upscaled / SD-Digital it needs to be handled differently than a straight DL link
-                   if any([a['site'].lower() == 'download now', a['site'].lower() == 'mirror download']):
-                       d_site = '%s:%s' % (k, a['site'].lower())
-                       tmp_a = a
-                       tmp_a['site_type'] = d_site
-                       tmp_links.append(tmp_a)
-                       tmp_sites.append(d_site)
-                       site_position[d_site] = cntr
-                       logger.fdebug('%s -- %s' % (d_site, a['series']))
-                       cntr +=1
-                   elif any(['mega' in a['site'].lower(), 'pixel' in a['site'].lower(), 'mediafire' in a['site'].lower()]):
-                       if 'mega' in a['site'].lower():
-                           d_site = '%s:%s' % (k, 'mega')
-                       elif 'pixel' in a['site'].lower():
-                           d_site = '%s:%s' % (k, 'pixeldrain')
-                       else:
-                           d_site = '%s:%s' % (k, 'mediafire')
-                       tmp_a = a
-                       tmp_a['site_type'] = d_site
-                       tmp_links.append(tmp_a)
-                       tmp_sites.append(d_site)
-                       site_position[d_site] = cntr
-                       logger.fdebug('%s -- %s' % (d_site, a['series']))
-                       cntr +=1
+               raw_site = a['site'].lower()
+               link_type = link_type_for_site(raw_site)
+               if link_type is None:
+                   continue
+               if not queueable_link_type(
+                   raw_site, jd2_available=getattr(self, 'jd2', None) is not None
+               ):
+                   logger.info(
+                       '[DDL-HOST-ROUTING] Skipping %s because it requires '
+                       'JDownloader and JD2 is not configured.',
+                       a['site'],
+                   )
+                   continue
+               if link_type == 'GC-Mirror':
+                   normalized_site = 'mirror download'
+               elif link_type == 'GC-Main':
+                   normalized_site = 'download now'
                else:
-                   if any(
-                             [
-                                 a['site'].lower() == 'download now',
-                                 a['site'].lower() == 'mirror download',
-                                 'mega' in a['site'].lower(),
-                                 'pixel' in a['site'].lower(),
-                                 'mediafire' in a['site'].lower()
-                             ]
-                       ):
-                       t_site = a['site'].lower()
-                       if 'mega' in a['site'].lower():
-                           t_site = 'mega'
-                       elif 'pixel' in a['site'].lower():
-                           t_site = 'pixeldrain'
-                       elif 'mediafire' in a['site'].lower():
-                           t_site = 'mediafire'
-                       d_site = '%s:%s' % (k, t_site)
-                       tmp_a = a
-                       tmp_a['site_type'] = d_site
-                       tmp_links.append(tmp_a)
-                       tmp_sites.append(d_site)
-                       site_position[d_site] = cntr
-                       logger.fdebug('%s -- %s' % (d_site, a['series']))
-                       cntr +=1
+                   normalized_site = _jd2_priority_key(raw_site)
+               d_site = '%s:%s' % (k, normalized_site)
+               tmp_a = dict(a)
+               tmp_a['site_type'] = d_site
+               tmp_links.append(tmp_a)
+               tmp_sites.append(d_site)
+               site_position[d_site] = cntr
+               logger.fdebug('%s -- %s' % (d_site, a['series']))
+               cntr +=1
 
         if pack is True:
             first = comicinfo[0]
@@ -4491,6 +4711,15 @@ class GC(object):
                                series = link['series']
                            link_matched = True
 
+            if not link_matched and tmp_links:
+                # Hosts handled by JDownloader are intentionally absent from
+                # the native four-host preference list. Keep one stable row
+                # as the queue owner while passing every recognized mirror to
+                # JD2 below.
+                link = tmp_links[0]
+                series = link['series']
+                link_matched = True
+
         else:
             logger.info('No valid items available that I am able to download from. Not downloading...')
             return {'success': False, 'links_exhausted': link_type_failure}
@@ -4803,11 +5032,12 @@ class GC(object):
                     for entry in tmp_links:
                         if isinstance(entry, dict):
                             url = entry.get('links')
-                            jd2_lt_site = entry.get('site').lower()
-                            if any([jd2_lt_site == 'main server', jd2_lt_site == 'download now', jd2_lt_site == 'mirror download']):
-                                jd2_priority_links[url] = jd2_priority_map['main']
-                            else:
-                                jd2_priority_links[url] = jd2_priority_map[jd2_lt_site]
+                            jd2_lt_site = entry.get('site', '').lower()
+                            priority_key = _jd2_priority_key(jd2_lt_site)
+                            if url and priority_key:
+                                jd2_priority_links[url] = jd2_priority_map.get(
+                                    priority_key, 'LOWEST'
+                                )
             
                 jd2_queue_payload = dict(queue_payload)
                 jd2_queue_payload.update({

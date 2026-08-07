@@ -262,6 +262,18 @@ Last reviewed against upstream `nightly`: **2026-08-06**
 
 ## Acquisition coordination and database performance
 
+- GetComics' three bounded All Comic List pages refresh into a persistent local
+  provider catalog every six hours. Exact searches consult that catalog before
+  predictable URLs or WordPress search, while stale catalog rows remain usable
+  if the refresh is rate-limited or unavailable. Release-page and archive
+  validation remain mandatory before queueing or importing anything.
+- Dated weekly pages follow a uniquely matched issue's own GetComics release
+  page before considering a multi-title publisher pack. Pack range inspection
+  remains the fail-closed fallback when no exact issue page is advertised.
+- TeraBox, Rootz, VikingFile, DataNodes, and FileQ mirrors are recognized and
+  passed to JDownloader when JD2 is configured. They are skipped when JD2 is
+  unavailable instead of creating DDL jobs with no downloader path; existing
+  Main, Mirror, Mega, MediaFire, PixelDrain, and remote-ZIP routes are unchanged.
 - Search, pull, and acquisition work use durable leased job rows. Duplicate
   producers cannot fan out the same issue or pull refresh, terminal states are
   explicit, and jobs interrupted by a service restart become retryable failures.
@@ -346,7 +358,7 @@ repository.
 Run the focused regression suite with:
 
 ```bash
-.venv/bin/python -m pytest -q tests/test_getcomics_pack.py tests/test_search_filer.py
+.venv/bin/python -m pytest -q tests/test_provider_catalog.py tests/test_getcomics_pack.py tests/test_search_filer.py
 ```
 
 The fork adds focused regression coverage for DDL hosts and queues, pack

@@ -552,6 +552,19 @@ def _run_startup_config_check():
     WebInterface().config_check()
     return {'status': 'completed'}
 
+
+def _refresh_getcomics_catalog():
+    # Import lazily so provider parsing does not participate in Mylar's package
+    # initialization cycle.
+    from mylar import getcomics, provider_catalog
+
+    client = getcomics.GC()
+    client.cookie_receipt()
+    return provider_catalog.refresh_getcomics(
+        client.session,
+        base_url=client.url,
+    )
+
 def start():
 
     global _INITIALIZED, started
@@ -592,6 +605,17 @@ def start():
                 trigger=IntervalTrigger(minutes=15, timezone='UTC'),
                 replace_existing=True,
             )
+            if CONFIG.ENABLE_DDL and CONFIG.ENABLE_GETCOMICS:
+                SCHED.add_job(
+                    func=_refresh_getcomics_catalog,
+                    id='getcomics_catalog',
+                    name='GetComics Provider Catalog',
+                    next_run_time=datetime.datetime.utcnow() + timedelta(seconds=30),
+                    trigger=IntervalTrigger(hours=6, timezone='UTC'),
+                    replace_existing=True,
+                    max_instances=1,
+                    coalesce=True,
+                )
             SCHED.add_job(
                 func=lambda: job_manager.run_background(
                     'maintenance:daily', 'daily_maintenance', db_maintenance.run_daily,
@@ -1015,6 +1039,8 @@ def dbcheck():
     c.execute('CREATE TABLE IF NOT EXISTS provider_searches(id INTEGER UNIQUE, provider TEXT UNIQUE, type TEXT, lastrun INTEGER, active TEXT, hits INTEGER DEFAULT 0)')
     c.execute('CREATE TABLE IF NOT EXISTS background_jobs(job_key TEXT PRIMARY KEY, job_type TEXT NOT NULL, state TEXT NOT NULL, requested_at TEXT NOT NULL, started_at TEXT, heartbeat_at TEXT, finished_at TEXT, owner TEXT, payload TEXT, progress INTEGER DEFAULT 0, result TEXT, error TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS provider_outcomes(IssueID TEXT NOT NULL, release_key TEXT NOT NULL, provider TEXT NOT NULL, source_key TEXT NOT NULL DEFAULT "", outcome TEXT NOT NULL, reason TEXT, attempted_at TEXT NOT NULL, next_eligible_at TEXT, PRIMARY KEY (IssueID, release_key, provider, source_key))')
+    c.execute('CREATE TABLE IF NOT EXISTS provider_catalog(provider TEXT NOT NULL, source_url TEXT NOT NULL, title TEXT NOT NULL, normalized_title TEXT NOT NULL, published_date TEXT, category TEXT, refreshed_at TEXT NOT NULL, PRIMARY KEY (provider, source_url))')
+    c.execute('CREATE TABLE IF NOT EXISTS provider_catalog_state(provider TEXT PRIMARY KEY, last_attempt TEXT, last_success TEXT, entry_count INTEGER DEFAULT 0, status TEXT NOT NULL, error TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS search_cache(cache_key TEXT PRIMARY KEY, query TEXT NOT NULL, search_type TEXT NOT NULL, mode TEXT NOT NULL, page INTEGER NOT NULL, page_size INTEGER NOT NULL, total INTEGER, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, result_json TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS search_requests(query_id TEXT PRIMARY KEY, query TEXT NOT NULL, normalized_query TEXT NOT NULL, search_type TEXT NOT NULL, mode TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS acquisition_validation(IssueID TEXT PRIMARY KEY, ComicID TEXT, path TEXT, archive_ok INTEGER NOT NULL, metadata_ok INTEGER, page_count INTEGER, status TEXT NOT NULL, reason TEXT, validated_at TEXT NOT NULL)')
@@ -1047,6 +1073,8 @@ def dbcheck():
     c.execute('CREATE INDEX IF NOT EXISTS snatched_issue_status on snatched(IssueID, Status)')
     c.execute('CREATE INDEX IF NOT EXISTS ddl_info_issue_status on ddl_info(issueid, status)')
     c.execute('CREATE INDEX IF NOT EXISTS provider_outcomes_retry on provider_outcomes(provider, next_eligible_at)')
+    c.execute('CREATE INDEX IF NOT EXISTS provider_catalog_title on provider_catalog(provider, normalized_title)')
+    c.execute('CREATE INDEX IF NOT EXISTS provider_catalog_date on provider_catalog(provider, published_date DESC)')
     c.execute('CREATE INDEX IF NOT EXISTS background_jobs_state_heartbeat on background_jobs(state, heartbeat_at)')
     c.execute('CREATE INDEX IF NOT EXISTS search_cache_expiry on search_cache(expires_at)')
     c.execute('CREATE INDEX IF NOT EXISTS search_requests_expiry on search_requests(expires_at)')
