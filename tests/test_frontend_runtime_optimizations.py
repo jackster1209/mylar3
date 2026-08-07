@@ -146,3 +146,14 @@ def test_optional_datatables_helpers_are_safe_on_plain_health_page():
     assert "dataTableSorts['title-string-asc']" in plugins
     assert 'plugins.js?v=${plugins_version}' in base
     assert 'plugins.js?v=${plugins_version}' in maintenance_base
+
+
+def test_search_ui_exposes_reversible_other_edition_filter():
+    template = Path('data/interfaces/default/searchresults.html').read_text()
+
+    assert 'id="toggle_other_editions"' in template
+    assert 'var showOtherEditions = false;' in template
+    assert '"show_other_editions"' in template
+    assert "showOtherEditions = !showOtherEditions;" in template
+    assert 'search-match-reasons' in template
+    assert '"aaSorting": []' in template

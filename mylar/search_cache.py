@@ -1,8 +1,10 @@
 """Stable, expiring cache for paginated interactive ComicVine searches."""
 
 import datetime
+import difflib
 import hashlib
 import json
+import math
 import re
 
 from mylar import db
@@ -10,7 +12,26 @@ from mylar import db
 
 DEFAULT_TTL_SECONDS = 3600
 STALE_GRACE_SECONDS = 86400
-CACHE_VERSION = "v2"
+CACHE_VERSION = "v3"
+
+_LOCAL_EDITION_MARKERS = (
+    "spanish publication",
+    "spanish translation",
+    "french publication",
+    "french translation",
+    "german publication",
+    "german translation",
+    "italian publication",
+    "italian translation",
+    "panini españa",
+    "panini france",
+    "panini verlag",
+    "planeta deagostini",
+    "éditions de l'occident",
+    "juniorpress",
+    "hjemmet",
+    "tm-semic",
+)
 
 
 def _now():
@@ -23,6 +44,146 @@ def _timestamp(value):
 
 def normalize_query(query):
     return " ".join(re.findall(r"\w+", str(query or "").casefold()))
+
+
+def _compact_identity(value):
+    return "".join(re.findall(r"\w+", str(value or "").casefold()))
+
+
+def _publisher_identity(value):
+    normalized = normalize_query(value)
+    return re.sub(r"\s+comics$", "", normalized).strip()
+
+
+def _library_publisher_counts(database):
+    counts = {}
+    try:
+        rows = database.select(
+            "SELECT ComicPublisher AS publisher, COUNT(*) AS series_count "
+            "FROM comics GROUP BY ComicPublisher"
+        )
+    except Exception:
+        return counts
+    for row in rows or []:
+        try:
+            publisher = row["publisher"]
+            count = int(row["series_count"] or 0)
+        except (KeyError, TypeError, ValueError):
+            continue
+        identity = _publisher_identity(publisher)
+        if identity:
+            counts[identity] = counts.get(identity, 0) + count
+    return counts
+
+
+def _issue_count(value):
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def rank_results(results, query, mode="series", database=None):
+    """Rank one bounded provider page using query intent and library affinity."""
+    database = database or db.DBConnection()
+    publisher_counts = _library_publisher_counts(database)
+    query_identity = _compact_identity(query)
+    query_tokens = set(normalize_query(query).split())
+    requested_years = set(re.findall(r"(?:19|20)\d{2}", str(query or "")))
+    ranked = []
+
+    for position, source in enumerate(results or []):
+        result = dict(source)
+        title = result.get("name") or ""
+        title_identity = _compact_identity(title)
+        title_tokens = set(normalize_query(title).split())
+        publisher = result.get("publisher") or "Unknown"
+        affinity = publisher_counts.get(_publisher_identity(publisher), 0)
+        exact = bool(query_identity and title_identity == query_identity)
+        score = 0
+        reasons = []
+
+        if exact:
+            score += 1000
+            reasons.append("Exact title")
+        elif title_identity.startswith(query_identity):
+            score += 550
+            reasons.append("Title starts with query")
+        elif query_tokens and query_tokens.issubset(title_tokens):
+            score += 350
+            reasons.append("All title terms match")
+
+        if query_identity and title_identity:
+            score += int(
+                difflib.SequenceMatcher(None, query_identity, title_identity).ratio()
+                * 200
+            )
+
+        if affinity:
+            score += min(300, int(50 * math.log1p(affinity)))
+            reasons.append("%s: %s library series" % (publisher, affinity))
+
+        result_year = str(result.get("comicyear") or "")
+        if requested_years:
+            if result_year in requested_years:
+                score += 350
+                reasons.append("Requested year")
+            else:
+                score -= 125
+
+        issues = _issue_count(result.get("issues"))
+        if mode == "series":
+            if issues > 1:
+                score += 25
+                reasons.append("Multi-issue series")
+            else:
+                score -= 20
+
+        edition_text = " ".join(
+            str(result.get(field) or "")
+            for field in ("publisher", "description", "deck")
+        ).casefold()
+        local_edition = any(marker in edition_text for marker in _LOCAL_EDITION_MARKERS)
+        if local_edition and not affinity:
+            score -= 100
+            reasons.append("Likely translated/local edition")
+
+        if not result.get("publisher"):
+            score -= 30
+        if not result_year or result_year == "0000":
+            score -= 20
+
+        result["_search_score"] = score
+        result["_search_reasons"] = reasons[:3]
+        result["_publisher_affinity"] = affinity
+        result["_title_exact"] = exact
+        result["_local_edition"] = local_edition
+        result["_provider_position"] = position
+        ranked.append(result)
+
+    ranked.sort(
+        key=lambda item: (
+            -int(item.get("_search_score") or 0),
+            int(item.get("_provider_position") or 0),
+        )
+    )
+    has_preferred_exact = any(
+        item.get("_title_exact") and item.get("_publisher_affinity")
+        for item in ranked
+    )
+    for item in ranked:
+        item["_other_edition"] = bool(
+            has_preferred_exact and not item.get("_publisher_affinity")
+        )
+    return ranked
+
+
+def visible_results(results, show_other_editions=False):
+    rows = list(results or [])
+    hidden = sum(1 for row in rows if row.get("_other_edition"))
+    if show_other_editions or not hidden:
+        return rows, hidden
+    return [row for row in rows if not row.get("_other_edition")], hidden
 
 
 def request_id(query, search_type="comic", mode="series"):

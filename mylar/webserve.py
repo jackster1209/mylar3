@@ -280,8 +280,14 @@ def _fetch_search_page(query_id, page, length):
     fetched = mb.findComic(
         request['query'], request['mode'], issue=None,
         search_type=None if request['search_type'] == 'comic' else request['search_type'],
-        page=int(page), pageSize=int(length), return_metadata=True,
+        page=int(page), pageSize=int(length), return_metadata=True, relevance=True,
     ) or {"results": [], "total": 0}
+    fetched['results'] = search_cache.rank_results(
+        fetched.get('results') or [],
+        request['query'],
+        mode=request['mode'],
+        database=myDB,
+    )
     search_cache.store_page(
         query_id, request['query'], request['search_type'], request['mode'],
         page, length, fetched['results'], fetched['total'], database=myDB,
@@ -1301,7 +1307,9 @@ class WebInterface(object):
     loadAnnualDetails.exposed = True
 
     @performance.timed_route('loadSearchResults')
-    def loadSearchResults(self, query=None, iDisplayStart=0, iDisplayLength=25, iSortCol_0='1', sSortDir_0="desc", sSearch="", **kwargs):
+    def loadSearchResults(self, query=None, iDisplayStart=0, iDisplayLength=25,
+                          iSortCol_0='1', sSortDir_0="desc", sSearch="",
+                          show_other_editions=False, **kwargs):
 
         logger.fdebug('query: %s' % query)
         if query is None:
@@ -1340,13 +1348,15 @@ class WebInterface(object):
             refresh_job = None
             if stale:
                 refresh_job, _ = _queue_search_page(query, page, length, 'refresh')
-            next_page = page + 1
-            if next_page <= max(1, (int(cached['total']) + length - 1) // length):
-                if search_cache.get_page(query, next_page, length, database=myDB) is None:
-                    _queue_search_page(query, next_page, length, 'prefetch')
+            show_other_editions = str(show_other_editions).strip().lower() in (
+                '1', 'true', 'yes', 'on'
+            )
+            visible_results, other_editions = search_cache.visible_results(
+                cached['results'], show_other_editions=show_other_editions
+            )
 
             rows = []
-            for result in cached['results']:
+            for result in visible_results:
                 rows.append([
                     result.get('comicid'),
                     result.get('name'),
@@ -1359,14 +1369,24 @@ class WebInterface(object):
                     result.get('description') or '',
                     'Yes' if result.get('haveit') != 'No' else 'No',
                     query,
+                    ' · '.join(result.get('_search_reasons') or []),
+                    int(result.get('_search_score') or 0),
                 ])
+            visible_total = (
+                int(cached['total'])
+                if show_other_editions or not other_editions
+                else len(visible_results)
+            )
             return json.dumps({
-                'iTotalDisplayRecords': cached['total'],
-                'iTotalRecords': cached['total'],
+                'iTotalDisplayRecords': visible_total,
+                'iTotalRecords': visible_total,
                 'aaData': rows,
                 'cached': cache_hit,
                 'stale': stale,
                 'refresh_job': refresh_job,
+                'other_editions': other_editions,
+                'showing_other_editions': show_other_editions,
+                'provider_total': int(cached['total']),
             })
 
         queryline = "SELECT * FROM tmp_searches WHERE query_id=?" # ORDER BY %s" % sortcolumn

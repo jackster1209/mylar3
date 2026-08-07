@@ -128,7 +128,7 @@ if platform.python_version() == '2.7.6':
     http.client.HTTPConnection._http_vsn = 10
     http.client.HTTPConnection._http_vsn_str = 'HTTP/1.0'
 
-def pullsearch(comicapi, comicquery, offset, search_type):
+def pullsearch(comicapi, comicquery, offset, search_type, limit=None, relevance=False):
 
     cnt = 1
     for x in comicquery:
@@ -138,14 +138,31 @@ def pullsearch(comicapi, comicquery, offset, search_type):
            filterline+= ',name:%s' % x
        cnt+=1
 
-    PULLURL = mylar.CVURL + str(search_type) + 's?api_key=' + str(comicapi) + '&filter=name:' + filterline + '&field_list=id,name,start_year,site_detail_url,count_of_issues,image,publisher,deck,description,first_issue,last_issue&format=xml&sort=date_last_updated:desc&offset=' + str(offset) # 2012/22/02 - CVAPI flipped back to offset instead of page
+    field_list = (
+        'id,name,start_year,site_detail_url,count_of_issues,image,publisher,'
+        'deck,description,first_issue,last_issue'
+    )
+    payload = {
+        'api_key': str(comicapi),
+        'field_list': field_list,
+        'format': 'xml',
+        'offset': int(offset or 0),
+    }
+    if limit is not None:
+        payload['limit'] = max(1, min(100, int(limit)))
+    if relevance and search_type == 'volume':
+        PULLURL = mylar.CVURL + 'search/'
+        payload['query'] = ' '.join(comicquery)
+        payload['resources'] = search_type
+    else:
+        PULLURL = mylar.CVURL + str(search_type) + 's/'
+        payload['filter'] = 'name:' + filterline
+        payload['sort'] = 'date_last_updated:desc'
 
     #all these imports are standard on most modern python implementations
     #logger.info('MB.PULLURL:' + PULLURL)
 
     #download the file:
-    payload = None
-
     try:
         r = _comicvine_get(PULLURL, params=payload)
     except Exception as e:
@@ -167,7 +184,8 @@ def pullsearch(comicapi, comicquery, offset, search_type):
     else:
         return dom
 
-def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=False, page=None, pageSize=None, return_metadata=False):
+def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=False,
+              page=None, pageSize=None, return_metadata=False, relevance=False):
 
     #with mb_lock:
     comicResults = None
@@ -216,8 +234,22 @@ def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=
     if search_type is None:
         search_type = 'volume'
 
-    #let's find out how many results we get from the query...
-    searched = pullsearch(comicapi, comicquery, 0, search_type)
+    requested_page = page is not None and int(page) > 0
+    requested_size = (
+        max(1, min(100, int(pageSize or 25))) if requested_page else None
+    )
+    requested_offset = (int(page) - 1) * requested_size if requested_page else 0
+
+    # A bounded provider page already includes the provider's total. Avoid the
+    # former offset-0 count request followed by a second request for page 2+.
+    searched = pullsearch(
+        comicapi,
+        comicquery,
+        requested_offset,
+        search_type,
+        limit=requested_size,
+        relevance=bool(relevance and requested_page),
+    )
     if searched is None:
         return False
     totalResults = searched.getElementsByTagName('number_of_total_results')[0].firstChild.wholeText
@@ -232,7 +264,7 @@ def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=
     pageSize = window['page_size']
     while (countResults < int(totalResults)):
         #logger.fdebug("querying " + str(countResults))
-        if countResults > 0:
+        if countResults > 0 and not requested_page:
             offsetcount = countResults
 
             searched = pullsearch(comicapi, comicquery, offsetcount, search_type)
@@ -583,6 +615,8 @@ def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=
                 n+=1
         #search results are limited to 100 and by pagination now...let's account for this.
         countResults = countResults + 100
+        if requested_page:
+            break
 
     if pageSize is not None:
         comiclist = comiclist[:pageSize]

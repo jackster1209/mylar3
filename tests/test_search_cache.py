@@ -15,6 +15,7 @@ class Database:
             CREATE TABLE search_cache(cache_key TEXT PRIMARY KEY, query TEXT, search_type TEXT, mode TEXT,
               page INTEGER, page_size INTEGER, total INTEGER, created_at TEXT, expires_at TEXT, result_json TEXT);
             CREATE TABLE tmp_searches(query_id TEXT, comicid TEXT);
+            CREATE TABLE comics(ComicPublisher TEXT);
             """
         )
 
@@ -89,3 +90,50 @@ def test_expired_page_can_be_served_during_stale_grace():
     )
     assert stale['stale'] is True
     assert stale['results'][0]['comicid'] == '1'
+
+
+def test_ranked_search_prefers_library_publishers_and_collapses_other_editions():
+    database = Database()
+    database.connection.executemany(
+        'INSERT INTO comics(ComicPublisher) VALUES(?)',
+        [('Marvel',)] * 12 + [('DC Comics',)] * 8,
+    )
+    database.connection.commit()
+    ranked = search_cache.rank_results(
+        [
+            {'comicid': '1', 'name': 'Spider-Man', 'publisher': 'Panini España',
+             'comicyear': '2022', 'issues': '1', 'description': 'Spanish publication.'},
+            {'comicid': '2', 'name': 'Spider-Man', 'publisher': 'Marvel',
+             'comicyear': '2022', 'issues': '12', 'description': ''},
+            {'comicid': '3', 'name': 'Spider-Man', 'publisher': 'Panini France',
+             'comicyear': '2021', 'issues': '4', 'description': 'French publication.'},
+        ],
+        'spiderman',
+        database=database,
+    )
+
+    assert ranked[0]['comicid'] == '2'
+    assert ranked[0]['_publisher_affinity'] == 12
+    assert ranked[0]['_search_reasons'][0] == 'Exact title'
+    visible, hidden = search_cache.visible_results(ranked)
+    assert [row['comicid'] for row in visible] == ['2']
+    assert hidden == 2
+    assert len(search_cache.visible_results(ranked, show_other_editions=True)[0]) == 3
+
+
+def test_ranked_search_keeps_unfamiliar_publishers_when_no_affinity_match_exists():
+    database = Database()
+    ranked = search_cache.rank_results(
+        [
+            {'comicid': '1', 'name': 'New Indie', 'publisher': 'New House',
+             'comicyear': '2026', 'issues': '4'},
+            {'comicid': '2', 'name': 'New Indie Deluxe', 'publisher': 'Another House',
+             'comicyear': '2026', 'issues': '1'},
+        ],
+        'New Indie',
+        database=database,
+    )
+
+    visible, hidden = search_cache.visible_results(ranked)
+    assert len(visible) == 2
+    assert hidden == 0

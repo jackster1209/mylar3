@@ -201,12 +201,17 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Web maintenance endpoints support the fork's bounded metadata and archive
   repair workflows.
 - Search renders its page before contacting ComicVine, fetches only the visible
-  DataTables page, caches identical pages for one hour, and uses one shared
-  rate limiter with bounded timeouts and transient retries. Expired result rows
-  are pruned instead of accumulating indefinitely.
+  DataTables page with one relevance-ranked `offset` plus `limit` request,
+  caches identical pages for one hour, and uses one shared rate limiter with
+  bounded timeouts and transient retries. Results are ranked by normalized
+  title, requested year, series shape, and publisher affinity learned from the
+  local library. Lower-affinity editions are collapsed only when an exact
+  preferred-publisher match exists, with a UI control that restores every
+  provider result. Expired result rows are pruned instead of accumulating.
 - Search uses stale-while-revalidate for recently expired pages, coalesces
-  duplicate refreshes, prefetches the next result page, and aborts superseded
-  browser requests. Cache state is visible without blocking new searches.
+  duplicate refreshes, loads later result pages only when requested, and aborts
+  superseded browser requests. Cache and ranking state are visible without
+  blocking new searches.
 - Pull List reads cached weekly snapshots without running provider work or
   auto-adding series during a GET. Missing and manually recreated weeks use a
   deduplicated background job, display the latest cached snapshot when useful,

@@ -22,6 +22,10 @@
 
 		<h1 class="clearfix"><img src="${icons['icon_search']}" alt="Search results"/>${searchtext}</h1>
                 <div id="search_cache_state" role="status" aria-live="polite"></div>
+                <div id="search_ranking_controls" class="search-ranking-controls">
+                    <span id="search_ranking_summary">Best matches use title and library publisher affinity.</span>
+                    <button type="button" id="toggle_other_editions" style="display:none;"></button>
+                </div>
 <!--
             <div>
               <form action="CreateFolders" method="GET" id="CreatetheFolders">
@@ -350,6 +354,7 @@
         }
 
         var lastChecked = null;
+        var showOtherEditions = false;
 
         function initThisPage(){
                 initActions();
@@ -397,6 +402,9 @@
                                    response = '<a href="' + full[6] + '" target="_blank"><span title="' + full[1] + '">' + full[1].substring(0,62) + '...   ' + booktype + '</span></a>';
                                } else {
                                    response = '<a href="' + full[6] + '" target="_blank">' + full[1] + '   ' + booktype + '</a>';
+                               }
+                               if (full[11]) {
+                                   response += '<div class="search-match-reasons">' + $('<div/>').text(full[11]).html() + '</div>';
                                }
                                return response;
                            }
@@ -452,7 +460,7 @@
                        },
                     ],
                     "paginationType": "simple_numbers",
-                    "aaSorting": [[3, 'desc']],
+                    "aaSorting": [],
                     "displayLength": 25,
                     "lengthMenu": [[10, 25, 50, 100], [10, 25, 50, 100]],
                     "language": {
@@ -495,6 +503,7 @@
                      "serverData": function ( sSource, aoData, fnCallback ) {
                                 /* Add some extra data to the sender */
                                 aoData.push({"name": "search_query", "value": retrieve_searchquery() });
+                                aoData.push({"name": "show_other_editions", "value": showOtherEditions ? "1" : "0" });
                                 if (window.mylarSearchRequest) {
                                     window.mylarSearchRequest.abort();
                                 }
@@ -505,6 +514,20 @@
                                             $('#search_cache_state').text('Results loaded from the local cache.');
                                         } else {
                                             $('#search_cache_state').text('Results refreshed.');
+                                        }
+                                        var otherEditions = parseInt(json.other_editions || 0, 10);
+                                        if (otherEditions > 0) {
+                                            $('#toggle_other_editions')
+                                                .text(showOtherEditions ? 'Prefer likely editions' : 'Show ' + otherEditions + ' other editions')
+                                                .show();
+                                            $('#search_ranking_summary').text(
+                                                showOtherEditions
+                                                    ? 'Showing every ComicVine edition in relevance order.'
+                                                    : 'Showing likely editions first; lower-affinity editions are still available.'
+                                            );
+                                        } else {
+                                            $('#toggle_other_editions').hide();
+                                            $('#search_ranking_summary').text('Best matches use title and library publisher affinity.');
                                         }
                                         fnCallback(json)
                                 });
@@ -542,6 +565,11 @@
         $(document).ready(function() {
             initThisPage();
             var tables = $('table.display').DataTable();
+
+            $('#toggle_other_editions').on('click', function() {
+                showOtherEditions = !showOtherEditions;
+                tables.ajax.reload();
+            });
 
             $(document).on("change", '#checkboxControls input[type="checkbox"]', function() {
             //$('#checkboxControls input[type="checkbox"]').onchange(function(){
