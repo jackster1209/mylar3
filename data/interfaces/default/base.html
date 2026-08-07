@@ -7,6 +7,12 @@
 		)))
 	except (AttributeError, OSError, TypeError):
 		style_version = mylar.CURRENT_VERSION
+	try:
+		plugins_version = int(os.path.getmtime(os.path.join(
+			mylar.PROG_DIR, 'data', 'js', 'plugins.js'
+		)))
+	except (AttributeError, OSError, TypeError):
+		plugins_version = mylar.CURRENT_VERSION
 %>
 <!doctype html>
 <!--[if lt IE 7 ]> <html lang="en" class="no-js ie6"> <![endif]-->
@@ -197,7 +203,7 @@
 	
 	${next.javascriptIncludes()}
 	
-	<script src="js/plugins.js"></script>
+	<script src="js/plugins.js?v=${plugins_version}"></script>
 	<script src="js/script.js"></script>
 	<!--[if lt IE 7 ]>
 	<script src="js/libs/dd_belatedpng.js"></script>

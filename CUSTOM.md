@@ -237,7 +237,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   this is especially material for the action-rich Pull List page.
 - Shared frontend helpers register optional DataTables sort extensions only on
   pages that have loaded DataTables, avoiding a console exception on ordinary
-  pages such as Acquisition.
+  pages such as Health. The shared helper URL follows its own modification
+  timestamp so existing browser sessions cannot retain a broken older copy.
 - Queue and History perform filter, sort, count, and pagination in SQLite.
   Queue tolerates historical DDL rows without a recorded size instead of
   failing the page. Comic detail views use cacheable cover URLs and enqueue

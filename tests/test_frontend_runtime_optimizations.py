@@ -136,9 +136,13 @@ def test_health_route_and_acquisition_compatibility_render_same_page():
 
 def test_optional_datatables_helpers_are_safe_on_plain_health_page():
     plugins = Path('data/js/plugins.js').read_text()
+    base = Path('data/interfaces/default/base.html').read_text()
+    maintenance_base = Path('data/interfaces/default/maintenance_base.html').read_text()
 
     assert "typeof window.jQuery !== 'undefined'" in plugins
     assert 'window.jQuery.fn &&' in plugins
     assert 'window.jQuery.fn.dataTableExt &&' in plugins
     assert 'var dataTableSorts = window.jQuery.fn.dataTableExt.oSort;' in plugins
     assert "dataTableSorts['title-string-asc']" in plugins
+    assert 'plugins.js?v=${plugins_version}' in base
+    assert 'plugins.js?v=${plugins_version}' in maintenance_base
