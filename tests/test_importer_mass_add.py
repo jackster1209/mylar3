@@ -19,6 +19,8 @@ def test_mass_add_skips_stale_exit_before_new_work(monkeypatch):
         'suppress_addall': True,
     })
 
+    monkeypatch.setattr(mylar, 'ADD_LIST', series_queue)
+    monkeypatch.setattr(mylar, 'ISSUE_WATCH_LIST', issue_queue)
     monkeypatch.setattr(importer.time, 'sleep', lambda _seconds: None)
     monkeypatch.setattr(
         importer,
