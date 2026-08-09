@@ -53,6 +53,12 @@ def addvialist(seriesQueue, issueWantQueue):
             time.sleep(3)
             item = seriesQueue.get(True)
             if item == 'exit':
+                # A CBL import can enqueue real work while an older worker is
+                # winding down.  Do not let that work get stranded behind the
+                # sentinel that the older worker queued for itself.
+                if seriesQueue.qsize() > 0 or issueWantQueue.qsize() > 0:
+                    logger.fdebug('[MASS-ADD] Ignoring stale exit marker because queued work remains')
+                    continue
                 break
             if item['comicname'] is not None:
                 if item['seriesyear'] is not None:
@@ -1835,6 +1841,13 @@ def importer_thread(serieslist):
 
     if type(serieslist) != list:
         serieslist  = [(serieslist)]
+
+    # processCBLFile calls this with an empty list as a nudge after it queues
+    # issue-only work.  If neither queue contains work, starting a worker would
+    # only enqueue an exit marker that a following CBL import could overtake.
+    if not serieslist and mylar.ADD_LIST.empty() and mylar.ISSUE_WATCH_LIST.empty():
+        logger.fdebug('[MASS-ADD] No queued work; worker nudge ignored')
+        return
 
     # A very basic preclean check to avoid duplication.  In an ideal world we'd be more disciplined about adding in the first place, and
     # also perform this check properly by ID, but this will solve some problems caused upstream
