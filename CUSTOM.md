@@ -45,6 +45,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   as `#0–37 + Annual`, `000-040+`, and `Vol. 1 #1–16`. Malformed results are
   skipped individually instead of aborting the entire search, and literal
   parenthesized provider labels cannot be interpreted as regular expressions.
+  Short unnumbered catalog titles and titles with incomplete dash suffixes are
+  bounds-checked so they cannot abort discovery of later exact issues.
 - GetComics API results with a missing or nonstandard size remain eligible for
   title, issue, volume, and year validation; they simply bypass optional size
   limits instead of being mistaken for feedparser objects and discarded. The

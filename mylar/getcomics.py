@@ -5448,7 +5448,11 @@ class GC(object):
             issfind_en = title.find('-')
             #logger.fdebug('issfind_en: %s' % issfind_en)
             #logger.fdebug('issfind_en-2: %s' % issfind_en -2)
-            if title[issfind_en -2].isdigit():
+            # An unnumbered short title can have no dash at all (for example,
+            # ``Ye (2019)`` becomes ``Ye`` after year removal).  ``find``
+            # returns -1 in that case, and indexing ``-3`` used to abort the
+            # entire catalog scan before a later exact issue could be seen.
+            if issfind_en >= 2 and title[issfind_en -2].isdigit():
                 issfind_st = issfind_en -2
                 #logger.fdebug('issfind_st: %s' % issfind_st)
             #logger.fdebug('rfind: %s' % title.lower().rfind('vol'))
@@ -5463,7 +5467,11 @@ class GC(object):
 
         #logger.fdebug('issfind_en: %s' % issfind_en)
         if issfind_en != -1:
-            if all([title[issfind_en + 1] == ' ', title[issfind_en + 2].isdigit()]):
+            if (
+                issfind_en + 2 < len(title)
+                and title[issfind_en + 1] == ' '
+                and title[issfind_en + 2].isdigit()
+            ):
                 iss_en = title.find(' ', issfind_en + 2)
                 #logger.info('iss_en: %s [%s]' % (iss_en, title[iss_en +2]))
                 if iss_en == -1:
@@ -5508,7 +5516,10 @@ class GC(object):
 
                     pack = True
                     logger.fdebug('issues: %s' % issues)
-            elif title[issfind_en + 1].isdigit():
+            elif (
+                issfind_en + 1 < len(title)
+                and title[issfind_en + 1].isdigit()
+            ):
                 iss_en = title.find(' ', issfind_en + 1)
                 if iss_en != -1:
                     issues = title[issfind_st + 1 : iss_en]
@@ -5518,7 +5529,11 @@ class GC(object):
         # to handle packs that are denoted without a # sign being present.
         # if there's a dash, check to see if both sides of the dash are numeric.
         logger.fdebug('pack: [%s] %s' % (type(pack),pack))
-        if not pack and title.find('-') != -1:
+        if (
+            not pack
+            and issfind_en >= 1
+            and issfind_en + 2 < len(title)
+        ):
             #logger.fdebug('title: %s' % title)
             #logger.fdebug('title[issfind_en+1]: %s' % title[issfind_en +1])
             #logger.fdebug('title[issfind_en+2]: %s' % title[issfind_en +2])

@@ -1817,6 +1817,20 @@ def test_check_for_pack_treats_parenthesized_provider_text_as_literal():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('title', ['Ye (2019)', 'A- (2019)', 'A - (2019)'])
+def test_check_for_pack_handles_short_unnumbered_catalog_title(title):
+    parser = getcomics.GC.__new__(getcomics.GC)
+    parser.pack_receipts = []
+    parser.query = {'issue': '1', 'year': '2019'}
+
+    result = parser.check_for_pack(title)
+
+    assert result['pack'] is False
+    assert result['title'] == title
+    assert result['series'] == title
+
+
+@pytest.mark.unit
 def test_search_page_skips_one_malformed_result_without_aborting():
     def article(post_id, title):
         return f'''
