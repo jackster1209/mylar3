@@ -152,6 +152,39 @@ def test_validate_tagged_archive_accepts_comictagger_volume_year_suffix(
     ) == (True, 'valid')
 
 
+def test_validate_tagged_archive_prefers_root_comicinfo_over_nested_source(
+    tmp_path,
+):
+    archive_path = tmp_path / 'Immortal She-Hulk 001.cbz'
+    with zipfile.ZipFile(archive_path, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+        archive.writestr(
+            'Immortal She-Hulk 001/ComicInfo.xml',
+            (
+                '<ComicInfo><Series>Immortal She-Hulk (2020)</Series>'
+                '<Number>1</Number>'
+                '<Web>https://www.comixology.com/issue/872537</Web>'
+                '</ComicInfo>'
+            ),
+        )
+        archive.writestr(
+            'ComicInfo.xml',
+            (
+                '<ComicInfo><Series>Immortal She-Hulk</Series>'
+                '<Number>1</Number>'
+                '<Web>https://comicvine.gamespot.com/issue/4000-803644/</Web>'
+                '</ComicInfo>'
+            ),
+        )
+
+    assert cmtagmylar.validate_tagged_archive(
+        archive_path,
+        expected_series='Immortal She-Hulk',
+        expected_issue='1',
+        expected_issue_id='803644',
+    ) == (True, 'valid')
+
+
 def test_validate_tagged_archive_does_not_strip_non_year_parenthetical(
     tmp_path,
 ):

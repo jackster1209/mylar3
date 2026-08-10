@@ -184,13 +184,18 @@ def validate_tagged_archive(
             corrupt_member = archive.testzip()
             if corrupt_member is not None:
                 return False, 'CRC failure in %s' % corrupt_member
+            comicinfo_names = [
+                name
+                for name in archive.namelist()
+                if name.rsplit('/', 1)[-1].casefold() == 'comicinfo.xml'
+            ]
             comicinfo_name = next(
                 (
                     name
-                    for name in archive.namelist()
-                    if name.rsplit('/', 1)[-1].casefold() == 'comicinfo.xml'
+                    for name in comicinfo_names
+                    if name.casefold() == 'comicinfo.xml'
                 ),
-                None,
+                comicinfo_names[0] if comicinfo_names else None,
             )
             if comicinfo_name is None:
                 return False, 'ComicInfo.xml is missing'
