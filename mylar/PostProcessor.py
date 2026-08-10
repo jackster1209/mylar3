@@ -436,9 +436,8 @@ class PostProcessor(object):
         self.extensions = tuple(x for x in self.extensions if x not in mylar.CONFIG.IGNORE_SEARCH_WORDS)
 
         self.failed_files = 0
-        # Metadata tagging is best-effort.  Keep its failures separate from
-        # post-processing failures so a successfully moved DDL pack can still
-        # be reported as successful and have its extracted cache removed.
+        # Track metadata failures separately for summaries, while requested
+        # transformations still fail closed before library publication.
         self.metadata_failed_files = 0
         self.defer_notifications = False
         self.deferred_notifications = []
@@ -466,8 +465,52 @@ class PostProcessor(object):
         self.log += message + '\n'
 
     def _record_metadata_failure(self):
-        """Record a best-effort tag failure without failing file delivery."""
+        """Count a metadata failure separately from other processing errors."""
         self.metadata_failed_files += 1
+
+    def _abort_metadata_failure(
+        self,
+        database,
+        source_path,
+        issueid,
+        comicid,
+        annual=False,
+        manual=False,
+    ):
+        """Stop before publishing an archive whose requested tagging failed."""
+        self._record_metadata_failure()
+        if not manual:
+            reason = 'requested metadata transformation failed before publication'
+            download_validation.record_failure(
+                source_path,
+                issueid,
+                comicid=comicid,
+                reason=reason,
+                database=database,
+            )
+            download_validation.mark_failed_state(
+                database,
+                issueid,
+                annual=annual,
+            )
+            if (
+                self.download_info
+                and self.download_info.get('provider') == 'DDL'
+                and self.download_info.get('id')
+            ):
+                database.upsert(
+                    'ddl_info',
+                    {'status': 'Failed'},
+                    {'ID': self.download_info['id']},
+                )
+        self.failed_files += 1
+        self.valreturn.append({
+            'self.log': self.log,
+            'mode': 'stop',
+            'issueid': issueid,
+            'comicid': comicid,
+        })
+        return self.queue.put(self.valreturn)
 
     def _flush_deferred_notifications(self):
         """Send one completion notification for a successfully imported pack."""
@@ -3537,11 +3580,21 @@ class PostProcessor(object):
                     pcheck = "fail"
 
                 if pcheck == "fail":
-                    self._log("Unable to write metadata successfully - check mylar.log file. Attempting to continue without tagging...")
-                    logger.fdebug('%s Unable to write metadata successfully - check mylar.log file. Attempting to continue without tagging...' %module)
-                    self._record_metadata_failure()
-                    #we need to set this to the cbz file since not doing it will result in nothing getting moved.
-                    #not sure how to do this atm
+                    self._log("Unable to write metadata successfully - check mylar.log file. Stopping before library publication.")
+                    logger.error(
+                        '%s Unable to write metadata successfully. Retaining %s '
+                        'outside the library and stopping post-processing.',
+                        module,
+                        os.path.join(odir, ofilename),
+                    )
+                    return self._abort_metadata_failure(
+                        myDB,
+                        os.path.join(odir, ofilename),
+                        issueid,
+                        comicid,
+                        annual=annchk != 'no',
+                        manual=ml is not None,
+                    )
                 elif any([pcheck == "unrar error", pcheck == "corrupt"]):
                     if ml is not None:
                         self._log("This is a corrupt archive - whether CRC errors or it's incomplete. Marking as BAD, and not post-processing.")

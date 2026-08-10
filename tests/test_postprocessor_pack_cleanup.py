@@ -1,3 +1,7 @@
+import queue
+import sqlite3
+import zipfile
+
 from mylar import PostProcessor
 
 
@@ -66,6 +70,77 @@ def test_metadata_failure_does_not_mark_post_processing_failed():
 
     assert processor.metadata_failed_files == 1
     assert processor.failed_files == 0
+
+
+def test_metadata_gate_failure_stops_before_library_publication(tmp_path):
+    source = tmp_path / 'cache' / 'Issue 001.cbz'
+    source.parent.mkdir()
+    with zipfile.ZipFile(source, 'w') as archive:
+        archive.writestr('001.jpg', b'page')
+    library_path = tmp_path / 'library' / source.name
+
+    connection = sqlite3.connect(':memory:')
+    connection.row_factory = sqlite3.Row
+    connection.executescript(
+        """
+        CREATE TABLE acquisition_validation(
+          IssueID TEXT PRIMARY KEY, ComicID TEXT, path TEXT, archive_ok INTEGER,
+          metadata_ok INTEGER, page_count INTEGER, status TEXT, reason TEXT,
+          validated_at TEXT);
+        CREATE TABLE issues(IssueID TEXT PRIMARY KEY, Status TEXT);
+        CREATE TABLE snatched(IssueID TEXT, Status TEXT);
+        CREATE TABLE ddl_info(ID TEXT PRIMARY KEY, status TEXT);
+        INSERT INTO issues VALUES('issue-1', 'Snatched');
+        INSERT INTO snatched VALUES('issue-1', 'Snatched');
+        INSERT INTO ddl_info VALUES('ddl-1', 'Completed');
+        """
+    )
+
+    class Database:
+        def action(self, query, args=None):
+            cursor = connection.execute(query, args or [])
+            connection.commit()
+            return cursor
+
+        def upsert(self, table, values, controls):
+            fields = dict(controls, **values)
+            columns = list(fields)
+            key = next(iter(controls))
+            connection.execute(
+                'INSERT INTO %s (%s) VALUES (%s) ON CONFLICT(%s) DO UPDATE SET %s'
+                % (
+                    table,
+                    ','.join(columns),
+                    ','.join('?' for _ in columns),
+                    key,
+                    ','.join('%s=excluded.%s' % (column, column) for column in values),
+                ),
+                [fields[column] for column in columns],
+            )
+            connection.commit()
+
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    processor.failed_files = 0
+    processor.metadata_failed_files = 0
+    processor.download_info = {'provider': 'DDL', 'id': 'ddl-1'}
+    processor.valreturn = []
+    processor.log = ''
+    processor.queue = queue.Queue()
+
+    processor._abort_metadata_failure(
+        Database(), str(source), 'issue-1', 'comic-1'
+    )
+
+    result = processor.queue.get_nowait()[0]
+    assert result['mode'] == 'stop'
+    assert source.exists()
+    assert not library_path.exists()
+    assert connection.execute(
+        "SELECT Status FROM issues WHERE IssueID='issue-1'"
+    ).fetchone()[0] == 'Failed'
+    assert connection.execute(
+        "SELECT status FROM ddl_info WHERE ID='ddl-1'"
+    ).fetchone()[0] == 'Failed'
 
 
 def test_ddl_pack_notifications_are_collapsed_to_one_summary():

@@ -157,3 +157,30 @@ def test_search_ui_exposes_reversible_other_edition_filter():
     assert "showOtherEditions = !showOtherEditions;" in template
     assert 'search-match-reasons' in template
     assert '"aaSorting": []' in template
+
+
+def test_search_editor_submits_current_location_and_book_type():
+    template = Path('data/interfaces/default/searchresults.html').read_text()
+
+    assert 'document.getElementById("com_location_" + comicid)' in template
+    assert 'document.getElementById("booktype_" + comicid)' in template
+    assert 'location_input ? location_input.value : null' in template
+    assert 'booktype_input ? booktype_input.value : null' in template
+    assert 'addseries(comicid, query_id, dc.comlocation, dc.booktype)' not in template
+
+
+def test_bulk_metatag_completion_does_not_reference_missing_series():
+    interface = webserve.WebInterface()
+    comics = [
+        {'ComicID': '1', 'ComicName': 'One', 'ComicYear': '2020'},
+        {'ComicID': '2', 'ComicName': 'Two', 'ComicYear': '2021'},
+    ]
+    original = mylar.GLOBAL_MESSAGES
+    try:
+        with mock.patch.object(interface, 'group_metatag', return_value=None):
+            interface.forceRescan(comics, bulk=True, action='metatag')
+        assert mylar.GLOBAL_MESSAGES['message'] == (
+            'Finished complete series (re)tagging of 2 series'
+        )
+    finally:
+        mylar.GLOBAL_MESSAGES = original

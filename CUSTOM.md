@@ -183,14 +183,20 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Pack reconciliation returns advertised-but-missing members to `Wanted`,
   records failed snatch history, and credits shared or collected archives only
   after the physical file is verified.
-- Metadata tagging is best-effort and is tracked separately from file delivery:
-  a tagger failure cannot erase an otherwise valid import.
+- Requested metadata tagging and CBR-to-CBZ conversion fail closed before
+  library publication. The rejected archive remains in its download location,
+  the acquisition and DDL records expose the failure, and no orphan file is
+  placed in the series directory. A failed manual repair leaves the existing
+  downloaded file and its status untouched.
 - Existing CBZ files skip redundant archive-conversion probes, while final ZIP
   integrity and expected issue checks remain mandatory.
 - ComicInfo series validation accepts ComicTagger's trailing parenthesized
   volume year while still requiring the expected issue and ComicVine IssueID.
 - Local DDL metadata uses ComicTagger's canonical `webLink` field so the
   ComicVine IssueID URL survives into `ComicInfo.xml` without a provider call.
+- Annual repair validates the same `Series Annual` value it writes, and tagged
+  files retain their pre-tagging permission mode before normal configured
+  permission enforcement runs.
 - When an archive contains both source-folder and root metadata, acquisition
   validation treats ComicTagger's root `ComicInfo.xml` as authoritative.
 - ComicTagger can preserve RAR archive comments when exporting to CBZ.
@@ -208,6 +214,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   searches.
 - Web maintenance endpoints support the fork's bounded metadata and archive
   repair workflows.
+- Expanded search results submit the currently edited library location and
+  book type for that specific result; multiple open editors no longer share
+  element state. Bulk metatagging reports completion without relying on a
+  nonexistent single-series object.
 - Search renders its page before contacting ComicVine, fetches only the visible
   DataTables page with one relevance-ranked `offset` plus `limit` request,
   caches identical pages for one hour, and uses one shared rate limiter with
@@ -314,6 +324,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   retries are rehydrated after restart; batch producers such as Pull List,
   mark-Wanted, missing-series, skipped-to-Wanted, and post-import searches also
   enter the durable queue before they fan out per-issue work.
+- Stranded-issue detection matches the exact durable `acquire:<IssueID>` job
+  key instead of searching arbitrary JSON payload substrings, preventing an
+  unrelated longer IssueID from hiding an actionable Snatched issue.
 - Provider misses and transient failures persist per canonical release identity,
   provider, and search mode. Automatic searches respect retry boundaries while
   manual searches can override them.

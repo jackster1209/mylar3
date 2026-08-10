@@ -54,6 +54,35 @@ def test_recovery_fails_only_stale_jobs_and_reports_stranded_issue():
     assert database.selectone("SELECT state FROM background_jobs WHERE job_key='fresh'").fetchone()[0] == 'running'
 
 
+def test_recovery_does_not_hide_issue_on_payload_substring_collision():
+    database = Database()
+    database.connection.executescript('''
+        CREATE TABLE background_jobs(job_key TEXT, job_type TEXT, state TEXT, heartbeat_at TEXT,
+            finished_at TEXT, error TEXT, payload TEXT);
+        CREATE TABLE snatched(IssueID TEXT, ComicID TEXT, ComicName TEXT, Issue_Number TEXT,
+            DateAdded TEXT, Status TEXT);
+        CREATE TABLE ddl_info(issueid TEXT, status TEXT);
+        CREATE TABLE issues(IssueID TEXT, Status TEXT);
+        CREATE TABLE annuals(IssueID TEXT, Status TEXT, Deleted INTEGER);
+        INSERT INTO background_jobs VALUES(
+            'acquire:912345', 'acquisition_search', 'running',
+            '2026-08-10T00:00:00+00:00', NULL, NULL,
+            '{"issueid":"912345"}');
+        INSERT INTO snatched VALUES(
+            '12345', 'c1', 'Series', '1',
+            '2026-08-10T00:00:00+00:00', 'Snatched');
+        INSERT INTO issues VALUES('12345', 'Snatched');
+    ''')
+
+    result = queue_recovery.reconcile(
+        database=database,
+        now=datetime.datetime(2026, 8, 10, 1, tzinfo=datetime.timezone.utc),
+        apply=False,
+    )
+
+    assert [row['IssueID'] for row in result['stranded_snatched']] == ['12345']
+
+
 def test_performance_aggregates_routes_and_redacts_numeric_literals():
     performance.snapshot(reset=True)
     performance.record_route('pullist', 25)

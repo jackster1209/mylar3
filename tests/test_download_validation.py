@@ -136,3 +136,27 @@ def test_validation_failure_closes_snatched_state():
     download_validation.mark_failed_state(StateDatabase(), '1183005')
     assert connection.execute('SELECT Status FROM issues').fetchone()[0] == 'Failed'
     assert connection.execute('SELECT Status FROM snatched').fetchone()[0] == 'Failed'
+
+
+def test_prepublication_failure_is_recorded_even_for_readable_archive(tmp_path):
+    path = tmp_path / 'untagged.cbz'
+    with zipfile.ZipFile(path, 'w') as archive:
+        archive.writestr('001.jpg', b'page')
+    database = Database()
+
+    result = download_validation.record_failure(
+        str(path),
+        '1183005',
+        comicid='175267',
+        reason='requested metadata transformation failed before publication',
+        database=database,
+    )
+
+    row = database.connection.execute(
+        'SELECT * FROM acquisition_validation'
+    ).fetchone()
+    assert result['status'] is False
+    assert result['archive_ok'] is True
+    assert row['status'] == 'failed'
+    assert row['metadata_ok'] == 0
+    assert row['reason'] == result['reason']

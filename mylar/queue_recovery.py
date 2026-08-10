@@ -42,7 +42,8 @@ def reconcile(database=None, now=None, stale_minutes=30, apply=True):
            )
            AND NOT EXISTS (
                SELECT 1 FROM background_jobs j
-                WHERE j.state IN ('queued','dispatched','running') AND j.payload LIKE '%' || s.IssueID || '%'
+                WHERE j.state IN ('queued','dispatched','running')
+                  AND j.job_key='acquire:' || s.IssueID
            )
         """
     )

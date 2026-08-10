@@ -345,6 +345,13 @@ def _end_metadata_repair(comicid):
         _METADATA_REPAIRS.discard(str(comicid))
 
 
+def _manual_metadata_expected_series(comicname, local_metadata=None):
+    """Use the exact series value written by local annual metadata."""
+    if local_metadata is not None:
+        return local_metadata.get('series') or comicname
+    return comicname
+
+
 def serve_template(templatename, **kwargs):
     interface_dir = os.path.join(str(mylar.PROG_DIR), 'data/interfaces/')
     if any([mylar.CONFIG.INTERFACE == 'default', mylar.CONFIG.INTERFACE is None]):
@@ -4902,7 +4909,7 @@ class WebInterface(object):
                     self.group_metatag(ComicID=cid['ComicID'], threaded=True)
                     cnt+=1
                 logger.info('[MASS BATCH][METATAGGING-FILES] I have completed metatagging files for ' + str(len(ComicID)) + ' series.')
-                mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicid': None, 'tables': 'both', 'message': 'Finished complete series (re)tagging of %s of %s (%s)' % (str(len(ComicID)), comicinfo['ComicName'], comicinfo['ComicYear'])}
+                mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicid': None, 'tables': 'both', 'message': 'Finished complete series (re)tagging of %s series' % str(len(ComicID))}
         else:
             myDB = db.DBConnection()
             cline = myDB.selectone("SELECT ComicName, ComicYear FROM comics WHERE ComicID=?", [ComicID]).fetchone()
@@ -8507,7 +8514,9 @@ class WebInterface(object):
             try:
                 valid, reason = cmtagmylar.validate_tagged_archive(
                     metaresponse,
-                    expected_series=comicname,
+                    expected_series=_manual_metadata_expected_series(
+                        comicname, local_metadata
+                    ),
                     expected_issue=issuedata['Issue_Number'],
                     expected_issue_id=issueid,
                 )

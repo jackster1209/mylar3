@@ -87,6 +87,37 @@ def mark_failed_state(database, issueid, annual=False):
     )
 
 
+def record_failure(path, issueid, comicid=None, reason=None, database=None):
+    """Persist a fail-closed acquisition result before library publication."""
+    database = database or db.DBConnection()
+    try:
+        condition = helpers.check_file_condition(path)
+    except Exception as error:
+        condition = {'status': False, 'quality': str(error)}
+    result = {
+        'status': False,
+        'archive_ok': bool(condition['status']),
+        'metadata_ok': False,
+        'page_count': None,
+        'reason': reason or condition['quality'],
+    }
+    database.upsert(
+        'acquisition_validation',
+        {
+            'ComicID': str(comicid or ''),
+            'path': os.path.basename(path),
+            'archive_ok': int(result['archive_ok']),
+            'metadata_ok': 0,
+            'page_count': None,
+            'status': 'failed',
+            'reason': result['reason'],
+            'validated_at': _timestamp(),
+        },
+        {'IssueID': str(issueid)},
+    )
+    return result
+
+
 def validate_and_record(
     path,
     issueid,
