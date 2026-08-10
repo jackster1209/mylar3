@@ -189,6 +189,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   integrity and expected issue checks remain mandatory.
 - ComicInfo series validation accepts ComicTagger's trailing parenthesized
   volume year while still requiring the expected issue and ComicVine IssueID.
+- Local DDL metadata uses ComicTagger's canonical `webLink` field so the
+  ComicVine IssueID URL survives into `ComicInfo.xml` without a provider call.
 - ComicTagger can preserve RAR archive comments when exporting to CBZ.
 - Library repair paths use per-archive locking and backup-first operations to
   avoid concurrent or partial metadata rewrites.

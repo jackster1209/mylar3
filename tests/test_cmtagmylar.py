@@ -1,5 +1,6 @@
 from mylar import cmtagmylar
 import zipfile
+from lib.comictaggerlib.options import Options
 
 
 def test_comictagger_output_redacts_api_credentials():
@@ -78,9 +79,13 @@ def test_local_metadata_line_escapes_values_and_avoids_empty_dates():
     assert 'series=Example^, Inc.' in line
     assert 'publisher=A^=B Comics' in line
     assert 'title=One^, Two' in line
-    assert 'web=https://comicvine.gamespot.com/issue/4000-123/' in line
+    assert 'webLink=https://comicvine.gamespot.com/issue/4000-123/' in line
     assert 'day=' not in line
     assert line.count('volume=') == 1
+
+    parsed = Options().parseMetadataFromString(line)
+    assert parsed.webLink == 'https://comicvine.gamespot.com/issue/4000-123/'
+    assert parsed.notes == '[Issue ID 123]'
 
 
 def test_local_metadata_notes_include_explicit_comicvine_identifier():

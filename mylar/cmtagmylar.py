@@ -103,7 +103,8 @@ def _local_metadata_line(metadata, cvers, rorder, arating):
         value = metadata.get(name)
         if value in (None, '', 'None', '00', '0000'):
             continue
-        fields.append('%s=%s' % (name, _metadata_value(value)))
+        tag_name = 'webLink' if name == 'web' else name
+        fields.append('%s=%s' % (tag_name, _metadata_value(value)))
 
     if not any(field.startswith('volume=') for field in fields):
         fields.append(cvers)
