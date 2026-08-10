@@ -124,6 +124,55 @@ def test_validate_tagged_archive_checks_crc_and_matching_comicinfo(tmp_path):
     assert 'issue mismatch' in reason
 
 
+def test_validate_tagged_archive_accepts_comictagger_volume_year_suffix(
+    tmp_path,
+):
+    archive_path = tmp_path / 'Immortal She-Hulk 001.cbz'
+    with zipfile.ZipFile(archive_path, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+        archive.writestr(
+            'ComicInfo.xml',
+            (
+                '<ComicInfo><Series>Immortal She-Hulk (2020)</Series>'
+                '<Number>1</Number>'
+                '<Notes>urn:comicvine:4000-803644</Notes></ComicInfo>'
+            ),
+        )
+
+    assert cmtagmylar.validate_tagged_archive(
+        archive_path,
+        expected_series='Immortal She-Hulk',
+        expected_issue='1',
+        expected_issue_id='803644',
+    ) == (True, 'valid')
+
+
+def test_validate_tagged_archive_does_not_strip_non_year_parenthetical(
+    tmp_path,
+):
+    archive_path = tmp_path / 'Immortal She-Hulk wrong series.cbz'
+    with zipfile.ZipFile(archive_path, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+        archive.writestr(
+            'ComicInfo.xml',
+            (
+                '<ComicInfo><Series>Immortal She-Hulk (Annual)</Series>'
+                '<Number>1</Number>'
+                '<Notes>urn:comicvine:4000-803644</Notes></ComicInfo>'
+            ),
+        )
+
+    valid, reason = cmtagmylar.validate_tagged_archive(
+        archive_path,
+        expected_series='Immortal She-Hulk',
+        expected_issue='1',
+        expected_issue_id='803644',
+    )
+
+    assert valid is False
+    assert reason == 'ComicInfo series mismatch: Immortal She-Hulk (Annual)'
+
+
 def test_validate_tagged_archive_requires_matching_comicvine_issue_id(tmp_path):
     archive_path = tmp_path / 'Thor 001.cbz'
     with zipfile.ZipFile(archive_path, 'w') as archive:

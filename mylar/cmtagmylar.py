@@ -144,6 +144,12 @@ def _normalized_issue_number(value):
     return value.casefold()
 
 
+def _normalized_comicinfo_series(value):
+    """Ignore ComicTagger's trailing volume year when comparing Series."""
+    value = re.sub(r'\s+\((?:19|20)\d{2}\)\s*$', '', str(value or ''))
+    return normalize_series(value)
+
+
 def _comicvine_issue_ids(root):
     """Return explicit ComicVine issue identifiers from ComicInfo.xml."""
     issue_ids = set()
@@ -197,7 +203,8 @@ def validate_tagged_archive(
         return False, 'ComicInfo.xml is missing Series or Number'
     if (
         expected_series is not None
-        and normalize_series(actual_series) != normalize_series(expected_series)
+        and _normalized_comicinfo_series(actual_series)
+        != _normalized_comicinfo_series(expected_series)
     ):
         return False, 'ComicInfo series mismatch: %s' % actual_series
     if (

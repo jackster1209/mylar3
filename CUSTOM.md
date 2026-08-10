@@ -187,6 +187,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   a tagger failure cannot erase an otherwise valid import.
 - Existing CBZ files skip redundant archive-conversion probes, while final ZIP
   integrity and expected issue checks remain mandatory.
+- ComicInfo series validation accepts ComicTagger's trailing parenthesized
+  volume year while still requiring the expected issue and ComicVine IssueID.
 - ComicTagger can preserve RAR archive comments when exporting to CBZ.
 - Library repair paths use per-archive locking and backup-first operations to
   avoid concurrent or partial metadata rewrites.
