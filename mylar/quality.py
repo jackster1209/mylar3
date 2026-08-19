@@ -400,6 +400,32 @@ def search_finished(issueid, found, database=None):
         _restore_downloaded(issueid, database)
 
 
+def active_upgrade(issueid, database=None):
+    database = ensure_schema(database)
+    return database.selectone(
+        "SELECT * FROM quality_upgrade_attempts WHERE IssueID=? AND state IN ('searching','snatched','validating') ORDER BY id DESC LIMIT 1",
+        [str(issueid)],
+    ).fetchone()
+
+
+def download_failed(issueid, reason, database=None):
+    database = ensure_schema(database)
+    attempt = active_upgrade(issueid, database)
+    if not attempt:
+        return False
+    database.action(
+        "UPDATE quality_upgrade_attempts SET state='download_failed',reason=?,finished_at=? WHERE id=?",
+        [str(reason), _now(), attempt['id']],
+    )
+    database.action(
+        "UPDATE library_quality SET automation_status='download_failed' WHERE path=?",
+        [attempt['baseline_path']],
+    )
+    _discard_backup(attempt['backup_path'])
+    _restore_downloaded(issueid, database)
+    return True
+
+
 def _restore_downloaded(issueid, database):
     database.action("UPDATE issues SET Status='Downloaded' WHERE IssueID=?", [str(issueid)])
     database.action("UPDATE annuals SET Status='Downloaded' WHERE IssueID=?", [str(issueid)])

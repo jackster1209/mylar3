@@ -1107,6 +1107,21 @@ def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
         },
         ctrlval,
     )
+    from mylar import quality
+    if quality.download_failed(
+        item['issueid'], 'all download mirrors for the candidate failed', myDB
+    ):
+        link_type_failure.pop(item['id'], None)
+        try:
+            mylar.DDL_QUEUED.remove(item['id'])
+        except ValueError:
+            pass
+        ddl_cleanup(item['id'])
+        logger.info(
+            '[QUALITY-UPGRADE] Restored IssueID %s after candidate mirrors failed.',
+            item['issueid'],
+        )
+        return
     helpers.reverse_the_pack_snatch(
         item['id'],
         item['comicid'],

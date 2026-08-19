@@ -2781,7 +2781,11 @@ class PostProcessor(object):
                             #file is no longer present in location / can't be accessed.
                             break
 
-                    dupthis = helpers.duplicate_filecheck(ml['ComicLocation'], ComicID=comicid, IssueID=issueid)
+                    if quality.active_upgrade(issueid, myDB):
+                        logger.info('%s[QUALITY-UPGRADE] Bypassing legacy size-only duplicate check for IssueID %s.', module, issueid)
+                        dupthis = {'action': 'write'}
+                    else:
+                        dupthis = helpers.duplicate_filecheck(ml['ComicLocation'], ComicID=comicid, IssueID=issueid)
                     if dupthis['action'] == 'dupe_src' or dupthis['action'] == 'dupe_file':
                         #check if duplicate dump folder is enabled and if so move duplicate file in there for manual intervention.
                         #'dupe_file' - do not write new file as existing file is better quality

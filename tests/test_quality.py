@@ -172,3 +172,23 @@ def test_search_result_shape_is_fail_closed_for_manual_lists():
     assert search_queue._result_found({'status': False}) is False
     assert search_queue._result_found([{'status': True}]) is False
     assert search_queue._result_found(None) is False
+
+
+def test_download_failure_restores_issue_and_discards_backup(tmp_path, monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    backup = tmp_path / 'backups' / 'quality-upgrades' / '123' / 'old.cbz'
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(b'backup')
+    monkeypatch.setattr(quality.mylar, 'DATA_DIR', str(tmp_path))
+    database.action("INSERT INTO issues VALUES('123','10','old.cbz','Snatched')")
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,baseline_path,backup_path,created_at) VALUES('123','snatched','/comics/old.cbz',?,?)",
+        [str(backup), quality._now()],
+    )
+
+    assert quality.download_failed('123', 'mirrors exhausted', database)
+
+    assert database.selectone('SELECT Status FROM issues').fetchone()[0] == 'Downloaded'
+    assert database.selectone('SELECT state FROM quality_upgrade_attempts').fetchone()[0] == 'download_failed'
+    assert not backup.exists()
