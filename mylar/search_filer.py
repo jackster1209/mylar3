@@ -137,6 +137,48 @@ class search_check(object):
         return matched
 
     @staticmethod
+    def _ddl_explicit_issue_numbers(entry):
+        """Return both numbers from an explicit GetComics dual-number label.
+
+        Publishers sometimes continue a current series number while also
+        advertising its legacy number, for example ``#14 (#800)``.  Requiring
+        both hash marks and the enclosing parentheses keeps this from treating
+        a release year, volume, or other parenthetical metadata as an issue.
+        """
+        if (
+            entry.get('site') != 'DDL(GetComics)'
+            or entry.get('pack') is True
+        ):
+            return set()
+
+        issue_token = r'\d+(?:\.\d+)?(?:[A-Za-z]+)?'
+        pattern = re.compile(
+            r'(?<![A-Za-z0-9])#\s*(%s)\s*\(\s*#\s*(%s)\s*\)'
+            % (issue_token, issue_token),
+            flags=re.IGNORECASE,
+        )
+        numbers = set()
+        for label in (entry.get('title'), entry.get('filename')):
+            for match in pattern.finditer(str(label or '')):
+                for value in match.groups():
+                    try:
+                        numbers.add(helpers.issue_number_parser(value).asInt)
+                    except (AttributeError, TypeError, ValueError):
+                        continue
+        numbers.discard(None)
+        return numbers
+
+    @classmethod
+    def _ddl_explicit_issue_matches(cls, entry, issue_number):
+        if issue_number is None:
+            return False
+        try:
+            wanted = helpers.issue_number_parser(issue_number).asInt
+        except (AttributeError, TypeError, ValueError):
+            return False
+        return wanted in cls._ddl_explicit_issue_numbers(entry)
+
+    @staticmethod
     def _ddl_exact_issue_can_ignore_postdate(entry, issue_number, *issue_dates):
         """Allow a precise GetComics match to survive stale issue-date metadata.
 
@@ -164,7 +206,12 @@ class search_check(object):
         except (AttributeError, TypeError, ValueError):
             return False
 
-        if found_issue != wanted_issue:
+        if (
+            found_issue != wanted_issue
+            and not search_check._ddl_explicit_issue_matches(
+                entry, issue_number
+            )
+        ):
             return False
 
         watched_years = {
@@ -727,6 +774,16 @@ class search_check(object):
                 if exact_collected and filecomic['process_status'] == 'match':
                     filecomic['justthedigits'] = str(IssueNumber)
                     filecomic['booktype'] = entry['gc_booktype']
+                elif (
+                    filecomic['process_status'] == 'match'
+                    and self._ddl_explicit_issue_matches(entry, IssueNumber)
+                ):
+                    logger.info(
+                        '[DDL-DUAL-NUMBER] Accepting explicit dual-number '
+                        'release %s for watched issue %s.'
+                        % (entry.get('title'), IssueNumber)
+                    )
+                    filecomic['justthedigits'] = str(IssueNumber)
                 if filecomic['process_status'] == 'fail':
                     logger.fdebug(
                         '%s was not a match to %s (%s)'

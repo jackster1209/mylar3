@@ -56,6 +56,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   titles such as `Guidebook`; extension-like filters remain literal.
 - Publisher-facing alternate issue numbers are honored during both search and
   post-processing, while Mylar keeps its canonical issue number in the library.
+- Explicit GetComics dual-number labels such as `#14 (#800)` can match either
+  advertised issue number. This applies only to non-pack releases with both
+  hash marks and parentheses; normal series, year, volume, and book-type
+  validation remains mandatory, and the watched ComicVine IssueID stays the
+  post-processing identity.
 - Successfully processed DDL packs remove their scoped extraction directory
   after every member is accounted for, including duplicate library files.
 - Numbered-issue searches cap only the final title-only fallback at five pages;

@@ -541,6 +541,143 @@ def test_exact_getcomics_issue_can_ignore_stale_postdate(monkeypatch):
 
 
 @pytest.mark.unit
+def test_getcomics_explicit_dual_number_is_narrowly_recognized():
+    checker = search_filer.search_check()
+    entry = {
+        'title': 'The Mortal Thor #14 (#800) (2026)',
+        'site': 'DDL(GetComics)',
+        'pack': False,
+    }
+
+    assert checker._ddl_explicit_issue_numbers(entry) == {14000, 800000}
+    assert checker._ddl_explicit_issue_matches(entry, '800')
+    assert checker._ddl_explicit_issue_matches(entry, '14')
+    assert not checker._ddl_explicit_issue_matches(entry, '801')
+    assert not checker._ddl_explicit_issue_matches(
+        {**entry, 'title': 'The Mortal Thor #14 (800) (2026)'}, '800'
+    )
+    assert not checker._ddl_explicit_issue_matches(
+        {**entry, 'pack': True}, '800'
+    )
+
+
+@pytest.mark.unit
+def test_getcomics_dual_number_matches_watched_legacy_issue(monkeypatch):
+    class DualNumberFileChecker:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def listFiles(self):
+            return {
+                'booktype': 'issue',
+                'parse_status': 'success',
+                'issue_number': '14',
+                'issue_year': '2026',
+                'series_volume': None,
+            }
+
+        def matchIT(self, parsed):
+            return {
+                'process_status': 'match',
+                'justthedigits': '14',
+                'booktype': parsed['booktype'],
+            }
+
+    monkeypatch.setattr(
+        search_filer.filechecker, 'FileChecker', DualNumberFileChecker
+    )
+    info = search_info(allow_packs=False)
+    info.update({
+        'ComicName': 'The Mortal Thor',
+        'ComicID': '166460',
+        'IssueID': '1188293',
+        'ComicYear': '2025',
+        'SeriesYear': '2025',
+        'IssueDate': '2026-10-01',
+        'StoreDate': '2026-08-19',
+        'ComicVersion': None,
+        'IssueNumber': '800',
+        'findcomiciss': '800',
+        'intIss': 800000,
+    })
+    entry = {
+        'title': 'The Mortal Thor #14 (#800) (2026)',
+        'pubdate': 'Wed, 19 Aug 2026 00:00:00',
+        'filename': 'The Mortal Thor #14 (#800) (2026)',
+        'size': '90M',
+        'pack': False,
+        'series': 'The Mortal Thor',
+        'gc_booktype': 'issue',
+        'issues': None,
+        'link': 'https://getcomics.org/marvel/the-mortal-thor-14-800-2026/',
+        'year': '2026',
+        'id': 'dual-number-thor',
+        'site': 'DDL(GetComics)',
+    }
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
+    assert result['IssueID'] == '1188293'
+    assert result['IssueNumber'] == '800'
+
+
+@pytest.mark.unit
+def test_getcomics_dual_number_rejects_different_legacy_issue(monkeypatch):
+    class DualNumberFileChecker:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def listFiles(self):
+            return {
+                'booktype': 'issue',
+                'parse_status': 'success',
+                'issue_number': '14',
+                'issue_year': '2026',
+                'series_volume': None,
+            }
+
+        def matchIT(self, parsed):
+            return {
+                'process_status': 'match',
+                'justthedigits': '14',
+                'booktype': parsed['booktype'],
+            }
+
+    monkeypatch.setattr(
+        search_filer.filechecker, 'FileChecker', DualNumberFileChecker
+    )
+    info = search_info(allow_packs=False)
+    info.update({
+        'ComicName': 'The Mortal Thor',
+        'ComicYear': '2025',
+        'SeriesYear': '2025',
+        'IssueDate': '2026-10-01',
+        'StoreDate': '2026-08-19',
+        'ComicVersion': None,
+        'IssueNumber': '800',
+        'findcomiciss': '800',
+        'intIss': 800000,
+    })
+    entry = {
+        'title': 'The Mortal Thor #14 (#801) (2026)',
+        'pubdate': 'Wed, 19 Aug 2026 00:00:00',
+        'filename': 'The Mortal Thor #14 (#801) (2026)',
+        'size': '90M',
+        'pack': False,
+        'series': 'The Mortal Thor',
+        'gc_booktype': 'issue',
+        'issues': None,
+        'link': 'https://getcomics.org/marvel/wrong/',
+        'year': '2026',
+        'id': 'wrong-dual-number-thor',
+        'site': 'DDL(GetComics)',
+    }
+
+    assert search_filer.search_check()._process_entry(entry, info) is None
+
+
+@pytest.mark.unit
 def test_one_shot_matcher_uses_canonical_zero_after_query_is_unnumbered(
     monkeypatch,
 ):
