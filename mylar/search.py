@@ -2629,7 +2629,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False, upgra
                                 return
 
                 #if it's not manually initiated, make sure it's not already downloaded/snatched.
-                if not manual:
+                if not manual and not upgrade:
                     if smode == 'story_arc':
                         issnumb = result['IssueNumber']
                     elif smode == 'want':

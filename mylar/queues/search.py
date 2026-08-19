@@ -140,6 +140,11 @@ def _finish_search_job(item, result=None, error=None):
     )
 
 
+def _result_found(result):
+    """Normalize legacy manual-list and ordinary search result shapes."""
+    return bool(isinstance(result, dict) and result.get('status'))
+
+
 def _notify_action_needed(item, detail):
     """Send one action alert per issue during the current process run."""
     issueid = str(item.get('issueid'))
@@ -431,7 +436,7 @@ def search_queue(queue):
                         )
                     else:
                         try:
-                            manual = item['manual']
+                            manual = False if item.get('upgrade_search') else item['manual']
                         except Exception:
                             manual = False
                         try:
@@ -471,12 +476,12 @@ def search_queue(queue):
                                 from mylar import quality
                                 quality.search_finished(
                                     item['issueid'],
-                                    bool(result and result.get('status')),
+                                    _result_found(result),
                                 )
                             _release_backfill_series(item)
                             if (
                                 item.get('auto_backfill')
-                                and not (result and result.get('status'))
+                                and not _result_found(result)
                             ):
                                 _notify_action_needed(
                                     item,
@@ -491,7 +496,7 @@ def search_queue(queue):
                                 item,
                                 {
                                     'status': 'found'
-                                    if result and result.get('status')
+                                    if _result_found(result)
                                     else 'provider-exhausted'
                                 },
                             )

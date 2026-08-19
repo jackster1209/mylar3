@@ -6,6 +6,7 @@ from pathlib import Path
 from PIL import Image
 
 from mylar import quality, search
+from mylar.queues import search as search_queue
 
 
 class Database:
@@ -164,3 +165,10 @@ def test_search_matrix_propagates_upgrade_flag(monkeypatch):
     search.search_the_matrix(values)
 
     assert captured['upgrade'] is True
+
+
+def test_search_result_shape_is_fail_closed_for_manual_lists():
+    assert search_queue._result_found({'status': True}) is True
+    assert search_queue._result_found({'status': False}) is False
+    assert search_queue._result_found([{'status': True}]) is False
+    assert search_queue._result_found(None) is False

@@ -374,7 +374,7 @@ def queue_upgrade(issueid, database=None):
         [str(issueid), row['candidate_provider'], row['candidate_url'], row['candidate_title'], row['path'], backup, json.dumps(dict(row), default=str), _now()],
     )
     attempt_id = cursor.lastrowid
-    item = {'comicname': row['ComicName'], 'seriesyear': row['ComicYear'], 'issuenumber': row['issue_number'], 'issueid': str(issueid), 'comicid': row['ComicID'], 'booktype': row['Type'], 'manual': True, 'upgrade_search': True, 'upgrade_attempt_id': attempt_id}
+    item = {'comicname': row['ComicName'], 'seriesyear': row['ComicYear'], 'issuenumber': row['issue_number'], 'issueid': str(issueid), 'comicid': row['ComicID'], 'booktype': row['Type'], 'manual': False, 'upgrade_search': True, 'upgrade_attempt_id': attempt_id}
     if not enqueue_search(item):
         database.action("UPDATE quality_upgrade_attempts SET state='rejected',reason=?,finished_at=? WHERE id=?", ['search already queued', _now(), attempt_id])
         _discard_backup(backup)
