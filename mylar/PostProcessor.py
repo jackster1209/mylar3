@@ -3745,6 +3745,24 @@ class PostProcessor(object):
             logger.fdebug('%s Source: %s' % (module, src))
             logger.fdebug('%s Destination: %s' % (module, dst))
 
+            upgrade_validation = quality.validate_replacement(issueid, src, myDB)
+            if upgrade_validation.get('upgrade') and not upgrade_validation.get('accepted'):
+                logger.warn(
+                    '%s[QUALITY-UPGRADE] Rejected replacement for IssueID %s: %s',
+                    module, issueid, upgrade_validation.get('reason')
+                )
+                self._log('Quality upgrade rejected: %s' % upgrade_validation.get('reason'))
+                myDB.action('DELETE from nzblog WHERE issueid=?', [issueid])
+                self.tidyup(odir, True, cacheonly=True)
+                self.failed_files += 1
+                self.valreturn.append({
+                    'self.log': self.log,
+                    'mode': 'stop',
+                    'issueid': issueid,
+                    'comicid': comicid,
+                })
+                return self.queue.put(self.valreturn)
+
             if ml is None:
                 #downtype = for use with updater on history table to set status to 'Downloaded'
                 downtype = 'True'
@@ -3771,6 +3789,7 @@ class PostProcessor(object):
                     if not fileoperation:
                         raise OSError
                 except Exception as e:
+                    quality.fail_replacement(issueid, 'final file operation failed: %s' % e, myDB)
                     self._log("Failed to %s %s - check log for exact error." % (mylar.CONFIG.FILE_OPTS, src))
                     self._log("Post-Processing ABORTED.")
                     logger.error('%s Failed to %s %s: %s' % (module, mylar.CONFIG.FILE_OPTS, src, e))
@@ -3806,6 +3825,7 @@ class PostProcessor(object):
                     if not fileoperation:
                         raise OSError
                 except Exception as e:
+                    quality.fail_replacement(issueid, 'final file operation failed: %s' % e, myDB)
                     logger.error('%s Failed to %s %s: %s' % (module, mylar.CONFIG.FILE_OPTS, src, e))
                     logger.error('%s Post-Processing ABORTED.' %module)
                     self.failed_files +=1
@@ -3816,6 +3836,8 @@ class PostProcessor(object):
 
                 if any([mylar.CONFIG.FILE_OPTS == 'move', mylar.CONFIG.FILE_OPTS == 'copy']):
                     self.tidyup(odir, True, subpath, filename=os.path.basename(orig_filename))
+
+            quality.complete_replacement(issueid, dst, myDB)
 
             #Hopefully set permissions on downloaded file
             if mylar.CONFIG.ENFORCE_PERMS:
