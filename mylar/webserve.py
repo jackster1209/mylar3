@@ -3661,7 +3661,7 @@ class WebInterface(object):
         return serve_template(templatename='quality.html', title='Library Quality')
     quality.exposed = True
 
-    def qualityData(self, limit=500):
+    def qualityData(self, limit=1000):
         return json.dumps(quality.snapshot(limit=min(2000, max(1, int(limit)))))
     qualityData.exposed = True
 
