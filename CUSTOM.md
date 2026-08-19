@@ -95,6 +95,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Resolver-stage host failures such as DNS, TLS, redirect, and initial read
   timeouts are converted into ordinary mirror failures. They rotate to the
   next available host instead of terminating a long-lived DDL worker.
+- GetComics retry failures identify the exact download candidate rather than
+  excluding every file on that host. A broken preferred HD MediaFire or
+  PixelDrain link therefore cannot hide a distinct working SD mirror on the
+  same release page; legacy host-wide failure values remain supported for
+  older callers and pack-selection paths.
 - A newly queued multi-issue pack jumps ahead of ordinary single-issue DDL work
   once. Any retry for that same pack returns to normal FIFO order so a broken
   collection cannot starve the rest of the queue.

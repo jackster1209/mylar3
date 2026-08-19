@@ -366,6 +366,79 @@ def test_host_limited_download_does_not_pause_other_workers(monkeypatch):
     )
 
 
+def test_failed_download_tracks_exact_candidate_for_mirror_rotation(
+    monkeypatch,
+):
+    item = {
+        'id': 'format-specific-failure',
+        'site': 'DDL(GetComics)',
+        'link': 'https://getcomics.example/hd-mediafire',
+        'mainlink': 'https://getcomics.example/release',
+        'series': 'Series #6 (HD-Digital)',
+        'year': '2024',
+        'size': '87 MB',
+        'comicid': 'comic',
+        'issueid': 'issue',
+        'oneoff': False,
+        'link_type': 'GC-Media',
+        'filename': None,
+        'comicinfo': [{'pack': False, 'IssueNumber': '6'}],
+        'packinfo': None,
+        'remote_filesize': 0,
+        'resume': None,
+    }
+
+    class Result:
+        def fetchone(self):
+            return {'status': 'Queued'}
+
+    class FakeDB:
+        def selectone(self, sql, args=None):
+            return Result()
+
+        def upsert(self, table, values, control):
+            pass
+
+    work_queue = queue.Queue()
+    work_queue.put(item)
+    work_queue.put('exit')
+    failures = {}
+    monkeypatch.setattr(ddl.db, 'DBConnection', FakeDB)
+    monkeypatch.setattr(
+        ddl.mylar, 'CONFIG', SimpleNamespace(POST_PROCESSING=False)
+    )
+    monkeypatch.setattr(ddl.mylar, 'DDL_LOCK', False)
+    monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
+    monkeypatch.setattr(ddl.logger, 'info', lambda *args, **kwargs: None)
+    monkeypatch.setattr(ddl.logger, 'fdebug', lambda *args, **kwargs: None)
+    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda: None)
+    monkeypatch.setattr(ddl, '_rate_limit_backoff_remaining', lambda: 0)
+    monkeypatch.setattr(
+        ddl,
+        '_download_getcomics_item',
+        lambda *args, **kwargs: {
+            'success': False,
+            'filename': None,
+            'path': None,
+            'link_type_failure': 'GC-Media',
+        },
+    )
+    monkeypatch.setattr(
+        ddl.getcomics,
+        'GC',
+        lambda **kwargs: SimpleNamespace(
+            parse_downloadresults=lambda *args, **kwargs: {'success': True}
+        ),
+    )
+
+    ddl._ddl_worker(work_queue, failures)
+
+    failure = failures[item['id']][0]
+    assert failure['link_type'] == 'GC-Media'
+    assert failure['candidate_key']
+    assert item['link'] not in str(failure)
+
+
 def test_getcomics_http_429_is_reported_as_transient(monkeypatch, tmp_path):
     class Response:
         status_code = 429

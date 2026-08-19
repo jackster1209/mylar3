@@ -793,9 +793,17 @@ def _ddl_worker(queue, link_type_failure):
                 mylar.DDL_QUEUED.append(item['id'])
 
             try:
-                link_type_failure[item['id']].append(item['link_type_failure'])
+                prior_failure = item['link_type_failure']
             except Exception:
                 pass
+            else:
+                if not isinstance(prior_failure, dict):
+                    prior_failure = getcomics.getcomics_candidate_failure(
+                        prior_failure, item.get('link')
+                    )
+                link_type_failure.setdefault(item['id'], []).append(
+                    prior_failure
+                )
 
             _wait_for_rate_limit_backoff()
             logger.info('Now loading request from DDL queue: %s' % item['series'])
@@ -1004,10 +1012,15 @@ def _ddl_worker(queue, link_type_failure):
                         ltf = ddzstat['links_exhausted']
                     except KeyError:
                         logger.info('[Status: %s] Failed to download item from %s : %s ' % (ddzstat['success'], item['link_type'], ddzstat))
+                        failed_candidate = getcomics.getcomics_candidate_failure(
+                            item['link_type'], item.get('link')
+                        )
                         try:
-                            link_type_failure[item['id']].append(item['link_type'])
+                            link_type_failure[item['id']].append(
+                                failed_candidate
+                            )
                         except KeyError:
-                            link_type_failure[item['id']] = [item['link_type']]
+                            link_type_failure[item['id']] = [failed_candidate]
                         logger.fdebug('[%s] link_type_failure: %s' % (item['id'], link_type_failure))
                         if _rate_limit_backoff_remaining() > 0:
                             myDB.upsert(

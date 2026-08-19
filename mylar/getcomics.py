@@ -813,15 +813,56 @@ def _getcomics_anchor_site(anchor):
 
 
 def _without_failed_getcomics_links(downloads, link_type_failure):
-    """Remove mirror types already tried by the current DDL queue item."""
-    if not link_type_failure:
-        return downloads
-    failed = {canonical_link_type(item) for item in link_type_failure}
+    """Remove exact mirrors already tried by the current DDL queue item.
+
+    Older callers pass a bare link type and retain the historical host-wide
+    exclusion. Queue retries now pass a hashed candidate descriptor so one
+    broken format does not suppress a distinct file on the same host.
+    """
     return [
         download
         for download in downloads
-        if link_type_for_site(download.get('site')) not in failed
+        if not _getcomics_candidate_failed(download, link_type_failure)
     ]
+
+
+def getcomics_candidate_failure(link_type, link):
+    """Return a log-safe identity for one failed GetComics mirror."""
+    candidate_key = None
+    if link:
+        candidate_key = hashlib.sha256(
+            str(link).encode('utf-8')
+        ).hexdigest()
+    return {
+        'link_type': canonical_link_type(link_type),
+        'candidate_key': candidate_key,
+    }
+
+
+def _getcomics_candidate_failed(download, failures):
+    """Return whether this exact mirror, or its legacy host, already failed."""
+    if not failures:
+        return False
+
+    link_type = link_type_for_site(download.get('site'))
+    candidate = getcomics_candidate_failure(
+        link_type, download.get('links')
+    )
+    for failure in failures:
+        if isinstance(failure, dict):
+            failed_type = canonical_link_type(failure.get('link_type'))
+            if failed_type != link_type:
+                continue
+            failed_key = failure.get('candidate_key')
+            if failed_key is None and failure.get('link'):
+                failed_key = getcomics_candidate_failure(
+                    failed_type, failure['link']
+                )['candidate_key']
+            if failed_key is None or failed_key == candidate['candidate_key']:
+                return True
+        elif canonical_link_type(failure) == link_type:
+            return True
+    return False
 
 
 def _parse_legacy_issue_pack_links(
@@ -4177,18 +4218,17 @@ class GC(object):
                     series = None
                 else:
                     t_site = re.sub('link', '', lk['title'].lower()).strip()
-                    ltf = False
-                    if link_type_failure is not None:
-                        if [
-                            True
-                            for tst in link_type_failure
-                            if t_site[:4].lower() in tst.lower()
-                            or all(["main" in tst.lower(), "download" in t_site.lower()])
-                            or all(["mirror" in tst.lower(), "mirror" in t_site.lower()])
-                        ]:
-                            logger.fdebug('[REDO-FAILURE-DETECTION] detected previous invalid link for %s - ignoring this result'
-                                        ' and seeing if anything else can be downloaded.' % t_site)
-                            ltf = True
+                    ltf = _getcomics_candidate_failed(
+                        {'site': t_site, 'links': lk['href']},
+                        link_type_failure,
+                    )
+                    if ltf:
+                        logger.fdebug(
+                            '[REDO-FAILURE-DETECTION] detected previous '
+                            'invalid candidate for %s - ignoring this result '
+                            'and seeing if anything else can be downloaded.'
+                            % t_site
+                        )
 
                     if not ltf:
                         if 'sh.st' not in lk['href']:
@@ -4981,9 +5021,9 @@ class GC(object):
                 'pack': x['pack'],
                 'contained_item': x.get('contained_item'),
                 'link_type': link_type,
-                # A lower-priority mirror selected after another host failed
-                # has already consumed this release's grace retry. Persist it
-                # so a restart cannot loop on the same limited host forever.
+                # A lower-priority mirror selected after another candidate
+                # failed has already consumed this release's grace retry.
+                # Persist it so a restart cannot loop on the same limited host.
                 'host_retry_count': 1 if link_type_failure else 0,
                 'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
                 'status': 'Queued',

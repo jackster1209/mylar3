@@ -2200,6 +2200,48 @@ def test_legacy_split_pack_uses_supported_mirrors_when_main_is_absent():
 
 
 @pytest.mark.unit
+def test_failed_format_keeps_distinct_same_host_candidate_eligible():
+    mirrors = [
+        {
+            'site': 'mediafire',
+            'series': 'Example #6 (HD-Digital)',
+            'links': 'https://getcomics.example/hd-mediafire',
+        },
+        {
+            'site': 'mediafire',
+            'series': 'Example #6 (SD-Digital)',
+            'links': 'https://getcomics.example/sd-mediafire',
+        },
+        {
+            'site': 'mega',
+            'series': 'Example #6 (SD-Digital)',
+            'links': 'https://getcomics.example/sd-mega',
+        },
+    ]
+    failure = getcomics.getcomics_candidate_failure(
+        'GC-Media', mirrors[0]['links']
+    )
+
+    assert 'hd-mediafire' not in str(failure)
+    assert getcomics._without_failed_getcomics_links(
+        mirrors, [failure]
+    ) == mirrors[1:]
+
+
+@pytest.mark.unit
+def test_legacy_host_failure_still_excludes_every_same_host_candidate():
+    mirrors = [
+        {'site': 'mediafire', 'links': 'https://example.test/hd'},
+        {'site': 'mediafire', 'links': 'https://example.test/sd'},
+        {'site': 'mega', 'links': 'https://example.test/mega'},
+    ]
+
+    assert getcomics._without_failed_getcomics_links(
+        mirrors, ['GC-Media']
+    ) == [mirrors[2]]
+
+
+@pytest.mark.unit
 def test_unlabelled_legacy_list_accepts_link_one_and_disambiguates_series():
     soup = BeautifulSoup(
         '''
