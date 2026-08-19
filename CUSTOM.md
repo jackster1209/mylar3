@@ -397,6 +397,8 @@ The `utilities/` directory contains personal, backup-first tools that are not
 part of upstream Mylar:
 
 - audit library metadata, page/archive integrity, and Codex extras;
+- build a read-only, sortable CBZ quality inventory from interior-page image
+  resolution, with separate upgrade and repair priorities;
 - back up only the archives targeted by a repair;
 - canonicalize and reconcile `ComicInfo.xml` against the live Mylar schema;
 - repair metadata series fields and extra-page corruption;
