@@ -338,6 +338,24 @@ def _backup(path, issueid):
     return str(destination)
 
 
+def _discard_backup(path):
+    if not path:
+        return False
+    backup = Path(path)
+    root = (Path(mylar.DATA_DIR) / 'backups' / 'quality-upgrades').resolve()
+    try:
+        backup.resolve().relative_to(root)
+    except (OSError, ValueError):
+        logger.warn('[QUALITY-UPGRADE] Refusing to remove backup outside %s', root)
+        return False
+    try:
+        backup.unlink(missing_ok=True)
+        return True
+    except OSError as error:
+        logger.warn('[QUALITY-UPGRADE] Could not remove unused backup %s: %s', backup, error)
+        return False
+
+
 def queue_upgrade(issueid, database=None):
     from mylar.queues.search import enqueue_search
     database = ensure_schema(database)
@@ -359,6 +377,7 @@ def queue_upgrade(issueid, database=None):
     item = {'comicname': row['ComicName'], 'seriesyear': row['ComicYear'], 'issuenumber': row['issue_number'], 'issueid': str(issueid), 'comicid': row['ComicID'], 'booktype': row['Type'], 'manual': True, 'upgrade_search': True, 'upgrade_attempt_id': attempt_id}
     if not enqueue_search(item):
         database.action("UPDATE quality_upgrade_attempts SET state='rejected',reason=?,finished_at=? WHERE id=?", ['search already queued', _now(), attempt_id])
+        _discard_backup(backup)
         return {'queued': False, 'reason': 'search already queued', 'attempt_id': attempt_id}
     database.action("UPDATE quality_upgrade_attempts SET state='searching' WHERE id=?", [attempt_id])
     database.action("UPDATE library_quality SET automation_status='searching',last_attempt_at=? WHERE path=?", [_now(), row['path']])
@@ -376,6 +395,8 @@ def search_finished(issueid, found, database=None):
     else:
         database.action("UPDATE quality_upgrade_attempts SET state='not_available',reason='provider search exhausted',finished_at=? WHERE id=?", [_now(), attempt['id']])
         database.action("UPDATE library_quality SET automation_status='not_available' WHERE path=?", [attempt['baseline_path']])
+        full_attempt = database.selectone('SELECT backup_path FROM quality_upgrade_attempts WHERE id=?', [attempt['id']]).fetchone()
+        _discard_backup(full_attempt['backup_path'] if full_attempt else None)
         _restore_downloaded(issueid, database)
 
 
@@ -410,6 +431,7 @@ def validate_replacement(issueid, candidate_path, database=None):
     if not accepted:
         _restore_downloaded(issueid, database)
         database.action("UPDATE library_quality SET automation_status='rejected' WHERE path=?", [attempt['baseline_path']])
+        _discard_backup(attempt['backup_path'])
     return {'upgrade': True, 'accepted': accepted, 'reason': '; '.join(reasons), 'attempt_id': attempt['id'], 'candidate': candidate}
 
 

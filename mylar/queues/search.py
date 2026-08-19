@@ -446,6 +446,9 @@ def search_queue(queue):
                                 error.retry_after,
                             )
                         except Exception:
+                            if item.get('upgrade_search'):
+                                from mylar import quality
+                                quality.search_finished(item['issueid'], False)
                             _release_backfill_series(item)
                             logger.exception(
                                 '[SEARCH-QUEUE] Search failed for IssueID %s; '
