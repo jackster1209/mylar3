@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from mylar import quality
+from mylar import quality, search
 
 
 class Database:
@@ -139,3 +139,28 @@ def test_catalog_match_requires_exact_series_and_issue_boundary():
         {'series': 'Ultimate Vision', 'issue_number': '0', 'year': '2007'},
         'ultimate vision 0 5 #2007 (2008)',
     )
+
+
+def test_search_matrix_propagates_upgrade_flag(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        search, 'NZB_SEARCH',
+        lambda *args, **kwargs: captured.update(kwargs) or {'status': False},
+    )
+    values = {
+        'ComicName': 'Example', 'tmp_IssueNumber': '7', 'ComicYear': '2024',
+        'SeriesYear': '2024', 'Publisher': 'Test', 'IssueDate': '2024-01-01',
+        'StoreDate': '2024-01-01', 'current_prov': {}, 'send_prov_count': 0,
+        'IssDateFix': 'no', 'IssueID': '123', 'UseFuzzy': None,
+        'newznab_host': None, 'ComicVersion': None, 'SARC': None,
+        'IssueArcID': None, 'RSS': 'yes', 'ComicID': '10', 'issuetitle': None,
+        'unaltered_ComicName': None, 'oneoff': False, 'cmloopit': 0,
+        'manual': True, 'torznab_host': None, 'digitaldate': '2024-01-01',
+        'booktype': 'Print', 'chktpb': 0, 'ignore_booktype': False,
+        'allow_packs': True, 'smode': 'want', 'requested_issue_number': '7',
+        'upgrade': True,
+    }
+
+    search.search_the_matrix(values)
+
+    assert captured['upgrade'] is True

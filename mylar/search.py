@@ -562,6 +562,7 @@ def search_init(
                            'ignore_booktype': ignore_booktype,
                            'allow_packs': allow_packs,
                            'smode': smode,
+                           'upgrade': upgrade,
                            'findit': findit
                          }
 
@@ -895,6 +896,7 @@ def NZB_SEARCH(
     ignore_booktype=False,
     smode=None,
     requested_issue_number=None,
+    upgrade=False,
 ):
     pack_search_requested = any(
         [allow_packs is True, allow_packs == 1, allow_packs == '1']
@@ -4552,6 +4554,7 @@ def search_the_matrix(scarios):
                 allow_packs=scarios['allow_packs'],
                 smode=scarios['smode'],
                 requested_issue_number=scarios.get('requested_issue_number'),
+                upgrade=scarios.get('upgrade', False),
     )
 
 def gen_altnames(ComicName, AlternateSearch, filesafe, smode):
