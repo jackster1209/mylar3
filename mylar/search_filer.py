@@ -137,7 +137,16 @@ class search_check(object):
         return matched
 
     @staticmethod
-    def _ddl_explicit_issue_numbers(entry):
+    def _ddl_dual_number_pattern():
+        issue_token = r'\d+(?:\.\d+)?(?:[A-Za-z]+)?'
+        return re.compile(
+            r'(?<![A-Za-z0-9])#\s*(%s)\s*\(\s*#\s*(%s)\s*\)'
+            % (issue_token, issue_token),
+            flags=re.IGNORECASE,
+        )
+
+    @classmethod
+    def _ddl_explicit_issue_numbers(cls, entry):
         """Return both numbers from an explicit GetComics dual-number label.
 
         Publishers sometimes continue a current series number while also
@@ -151,12 +160,7 @@ class search_check(object):
         ):
             return set()
 
-        issue_token = r'\d+(?:\.\d+)?(?:[A-Za-z]+)?'
-        pattern = re.compile(
-            r'(?<![A-Za-z0-9])#\s*(%s)\s*\(\s*#\s*(%s)\s*\)'
-            % (issue_token, issue_token),
-            flags=re.IGNORECASE,
-        )
+        pattern = cls._ddl_dual_number_pattern()
         numbers = set()
         for label in (entry.get('title'), entry.get('filename')):
             for match in pattern.finditer(str(label or '')):
@@ -178,6 +182,14 @@ class search_check(object):
             return False
         return wanted in cls._ddl_explicit_issue_numbers(entry)
 
+    @classmethod
+    def _ddl_parser_title(cls, entry, issue_number):
+        """Hide only the secondary number from the legacy filename parser."""
+        title = str(entry.get('title') or '')
+        if not cls._ddl_explicit_issue_matches(entry, issue_number):
+            return title
+        return cls._ddl_dual_number_pattern().sub(r'#\1', title, count=1)
+
     @staticmethod
     def _ddl_exact_issue_can_ignore_postdate(entry, issue_number, *issue_dates):
         """Allow a precise GetComics match to survive stale issue-date metadata.
@@ -196,7 +208,9 @@ class search_check(object):
             return False
 
         try:
-            parsed = filechecker.FileChecker(file=entry.get('title')).listFiles()
+            parsed = filechecker.FileChecker(
+                file=search_check._ddl_parser_title(entry, issue_number)
+            ).listFiles()
             if parsed.get('parse_status') != 'success':
                 return False
             found_issue = helpers.issue_number_parser(
@@ -752,7 +766,10 @@ class search_check(object):
 
         # send it to the parser here.
         else:
-            p_comic = filechecker.FileChecker(file=ComicTitle, watchcomic=ComicName)
+            parser_title = self._ddl_parser_title(entry, IssueNumber)
+            p_comic = filechecker.FileChecker(
+                file=parser_title, watchcomic=ComicName
+            )
             parsed_comic = p_comic.listFiles()
 
         logger.fdebug('parsed_info: %s' % parsed_comic)

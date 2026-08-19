@@ -552,7 +552,11 @@ def test_getcomics_explicit_dual_number_is_narrowly_recognized():
     assert checker._ddl_explicit_issue_numbers(entry) == {14000, 800000}
     assert checker._ddl_explicit_issue_matches(entry, '800')
     assert checker._ddl_explicit_issue_matches(entry, '14')
+    assert checker._ddl_parser_title(entry, '800') == (
+        'The Mortal Thor #14 (2026)'
+    )
     assert not checker._ddl_explicit_issue_matches(entry, '801')
+    assert checker._ddl_parser_title(entry, '801') == entry['title']
     assert not checker._ddl_explicit_issue_matches(
         {**entry, 'title': 'The Mortal Thor #14 (800) (2026)'}, '800'
     )
@@ -565,9 +569,10 @@ def test_getcomics_explicit_dual_number_is_narrowly_recognized():
 def test_getcomics_dual_number_matches_watched_legacy_issue(monkeypatch):
     class DualNumberFileChecker:
         def __init__(self, *args, **kwargs):
-            pass
+            self.file = kwargs.get('file')
 
         def listFiles(self):
+            assert self.file == 'The Mortal Thor #14 (2026)'
             return {
                 'booktype': 'issue',
                 'parse_status': 'success',
