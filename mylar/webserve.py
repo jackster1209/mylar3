@@ -74,6 +74,7 @@ from mylar import (
     provider_outcomes,
     operations,
     performance,
+    quality,
     queue_recovery,
     readinglist,
     req_test,
@@ -3655,6 +3656,45 @@ class WebInterface(object):
     def health(self):
         return serve_template(templatename='acquisition.html', title='Mylar Health')
     health.exposed = True
+
+    def quality(self):
+        return serve_template(templatename='quality.html', title='Library Quality')
+    quality.exposed = True
+
+    def qualityData(self, limit=500):
+        return json.dumps(quality.snapshot(limit=min(2000, max(1, int(limit)))))
+    qualityData.exposed = True
+
+    def qualityScan(self):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Quality scans require POST')
+        queued = quality.enqueue_monitor(force_scan=True, discover=True, auto=False)
+        return json.dumps({'status': 'queued' if queued else 'running'})
+    qualityScan.exposed = True
+
+    def qualityDiscover(self):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Quality discovery requires POST')
+        queued = quality.enqueue_monitor(force_scan=False, discover=True, auto=False)
+        return json.dumps({'status': 'queued' if queued else 'running'})
+    qualityDiscover.exposed = True
+
+    def qualitySettings(self, **kwargs):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Quality settings require POST')
+        return json.dumps({'status': 'saved', 'settings': quality.update_settings(kwargs)})
+    qualitySettings.exposed = True
+
+    def qualityQueue(self, IssueID=None):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Quality upgrades require POST')
+        if not IssueID:
+            raise cherrypy.HTTPError(400, 'IssueID is required')
+        try:
+            return json.dumps(quality.queue_upgrade(IssueID))
+        except ValueError as error:
+            raise cherrypy.HTTPError(400, str(error))
+    qualityQueue.exposed = True
 
     def acquisitionData(self):
         return json.dumps(operations.snapshot())

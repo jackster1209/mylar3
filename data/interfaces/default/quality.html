@@ -1,0 +1,81 @@
+<%inherit file="base.html"/>
+
+<%def name="headerIncludes()">
+<div id="subhead_container"><div id="subhead_menu">
+    <a href="#" id="quality_scan">Scan collection</a>
+    <a href="#" id="quality_discover">Check candidates</a>
+    <a href="#" id="quality_refresh">Refresh</a>
+</div></div>
+</%def>
+
+<%def name="body()">
+<div class="quality-page">
+  <div id="paddingheader"><h1>LIBRARY QUALITY</h1></div>
+  <div id="quality_message" class="quality-message">Loading quality inventory…</div>
+  <section class="quality-summary">
+    <div><strong id="q_total">0</strong><span>scanned</span></div>
+    <div class="quality-urgent"><strong id="q_urgent">0</strong><span>upgrade first</span></div>
+    <div><strong id="q_likely">0</strong><span>upgrade likely</span></div>
+    <div><strong id="q_compare">0</strong><span>compare release</span></div>
+    <div class="quality-available"><strong id="q_available">0</strong><span>available now</span></div>
+  </section>
+  <section class="quality-panel">
+    <h2>Automatic monitoring</h2>
+    <form id="quality_settings">
+      <label><input type="checkbox" name="monitor_enabled"> Check daily</label>
+      <label><input type="checkbox" name="include_compare"> Include compare-release books</label>
+      <label><input type="checkbox" name="auto_upgrade"> Automatically upgrade verified candidates</label>
+      <label>Full scan every <input type="number" name="scan_interval_hours" min="24" max="720"> hours</label>
+      <label>Maximum per run <input type="number" name="max_auto_upgrades" min="1" max="20"></label>
+      <label>Keep backups <input type="number" name="backup_retention_days" min="1" max="365"> days</label>
+      <button type="submit">Save settings</button>
+    </form>
+    <p class="quality-note">An automatic replacement is installed only when its ComicVine identity, archive integrity, page count, and measured page dimensions beat the current copy. The original is checksum-verified in Mylar's backups first.</p>
+  </section>
+  <section class="quality-panel">
+    <div class="quality-heading"><div><h2>Upgrade candidates</h2><p>Includes obvious upgrades and standard-resolution releases worth comparing.</p></div>
+      <select id="quality_filter"><option value="">All candidates</option><option value="available">Available now</option><option value="upgrade_first">Upgrade first</option><option value="upgrade_likely">Upgrade likely</option><option value="compare_release">Compare release</option></select>
+    </div>
+    <div class="quality-table-scroll"><table class="quality-table"><thead><tr><th>Comic</th><th>Current</th><th>Pages</th><th>Candidate</th><th>State</th><th></th></tr></thead><tbody id="quality_rows"></tbody></table></div>
+  </section>
+  <section class="quality-panel"><h2>Recent upgrade attempts</h2><div id="quality_attempts"></div></section>
+</div>
+</%def>
+
+<%def name="javascriptIncludes()">
+<script>
+(function() {
+  var payload = null;
+  function safe(v){ return $('<div/>').text(v == null ? '' : v).html(); }
+  function badge(v){ var c=String(v||'unknown').replace(/[^a-z0-9_-]/gi,'-').toLowerCase(); return '<span class="quality-badge quality-'+c+'">'+safe(v||'unknown')+'</span>'; }
+  function message(v){ $('#quality_message').text(v).show(); }
+  function render(data){
+    payload=data; var tiers=data.tier_counts||{}, actions=data.action_counts||{};
+    var total=0; $.each(tiers,function(_,n){total+=Number(n||0);});
+    $('#q_total').text(total); $('#q_urgent').text(actions.upgrade_first||0); $('#q_likely').text(actions.upgrade_likely||0); $('#q_compare').text(actions.compare_release||0);
+    var available=0; $.each(data.candidates||[],function(_,r){if(Number(r.available_count)>0)available++;}); $('#q_available').text(available);
+    var s=data.settings||{}; $.each(['monitor_enabled','include_compare','auto_upgrade'],function(_,k){ $('[name="'+k+'"]').prop('checked',!!Number(s[k])); });
+    $.each(['scan_interval_hours','max_auto_upgrades','backup_retention_days'],function(_,k){ $('[name="'+k+'"]').val(s[k]); });
+    var filter=$('#quality_filter').val(), rows=[];
+    $.each(data.candidates||[],function(_,r){
+      if(filter==='available' && !Number(r.available_count))return; if(filter && filter!=='available' && r.upgrade_action!==filter)return;
+      var title=safe(r.series)+' #'+safe(r.issue_number)+(r.year?' ('+safe(r.year)+')':'');
+      var current=badge(r.quality_tier)+'<small>'+safe(r.median_short_edge||'?')+' × '+safe(r.median_long_edge||'?')+' · '+safe(Math.round((r.archive_bytes||0)/1048576))+' MB</small>';
+      var candidate=Number(r.available_count)?'<a href="'+safe(r.candidate_url)+'" target="_blank" rel="noopener">'+safe(r.candidate_title)+'</a><small>'+safe(r.candidate_provider)+' · '+safe(r.available_count)+' match'+(Number(r.available_count)===1?'':'es')+'</small>':'<span class="quality-muted">None currently indexed</span>';
+      var button=(r.IssueID && Number(r.available_count))?'<button class="quality-upgrade" data-issue="'+safe(r.IssueID)+'">Try upgrade</button>':'';
+      rows.push('<tr data-action="'+safe(r.upgrade_action)+'"><td><strong>'+title+'</strong><small>IssueID '+safe(r.IssueID||'unmatched')+'</small></td><td>'+current+'</td><td>'+safe(r.page_count)+'</td><td>'+candidate+'</td><td>'+badge(r.automation_status||r.upgrade_action)+'</td><td>'+button+'</td></tr>');
+    });
+    $('#quality_rows').html(rows.join('')||'<tr><td colspan="6">No candidates match this filter.</td></tr>');
+    var attempts=[]; $.each(data.attempts||[],function(_,a){attempts.push('<tr><td>IssueID '+safe(a.IssueID)+'</td><td>'+badge(a.state)+'</td><td>'+safe(a.candidate_title||'')+'</td><td>'+safe(a.reason||'')+'</td><td>'+safe(a.finished_at||a.created_at)+'</td></tr>');});
+    $('#quality_attempts').html('<div class="quality-table-scroll"><table class="quality-table"><thead><tr><th>Issue</th><th>State</th><th>Candidate</th><th>Result</th><th>Time</th></tr></thead><tbody>'+(attempts.join('')||'<tr><td colspan="5">No upgrade attempts yet.</td></tr>')+'</tbody></table></div>');
+    var scan=data.latest_scan; message(scan?'Last scan: '+scan.status+' · '+scan.archive_count+' archives · '+(scan.finished_at||scan.started_at):'No collection scan has run yet.');
+  }
+  function load(){ $.getJSON('qualityData',render).fail(function(x){message('Unable to load quality data: '+x.statusText);}); }
+  function post(url,data,done){ message('Working…'); $.post(url,data||{}).done(function(){message('Queued. The page will refresh as work progresses.'); if(done)done();}).fail(function(x){message('Request failed: '+x.responseText);}); }
+  $('#quality_scan').click(function(e){e.preventDefault();post('qualityScan');}); $('#quality_discover').click(function(e){e.preventDefault();post('qualityDiscover');}); $('#quality_refresh').click(function(e){e.preventDefault();load();}); $('#quality_filter').change(function(){if(payload)render(payload);});
+  $('#quality_settings').submit(function(e){e.preventDefault();var data={}; $(this).find('input').each(function(){data[this.name]=this.type==='checkbox'?($(this).is(':checked')?1:0):this.value;}); post('qualitySettings',data,load);});
+  $(document).on('click','.quality-upgrade',function(){var issue=$(this).data('issue'); if(confirm('Back up the current comic and search for a verified upgrade for IssueID '+issue+'?'))post('qualityQueue',{IssueID:issue},load);});
+  load(); setInterval(load,30000);
+})();
+</script>
+</%def>

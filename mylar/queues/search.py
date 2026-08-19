@@ -402,7 +402,9 @@ def search_queue(queue):
                         comicid = None
                         issueid = None
                     mofo = mylar.filers.FileHandlers(ComicID=comicid, IssueID=issueid, arcID=arcid)
-                    local_check = mofo.walk_the_walk()
+                    local_check = {'status': False}
+                    if not item.get('upgrade_search'):
+                        local_check = mofo.walk_the_walk()
 
                     if local_check['status']:
                         fullpath = Path(local_check['filepath']) / local_check['filename']
@@ -434,7 +436,8 @@ def search_queue(queue):
                             manual = False
                         try:
                             result = mylar.search.searchforissue(
-                                item['issueid'], manual=manual
+                                item['issueid'], manual=manual,
+                                upgrade=bool(item.get('upgrade_search')),
                             )
                         except mylar.search.TransientSearchError as error:
                             _defer_transient_retry(
@@ -461,6 +464,12 @@ def search_queue(queue):
                                 )
                             _finish_search_job(item, error='provider search crashed')
                         else:
+                            if item.get('upgrade_search'):
+                                from mylar import quality
+                                quality.search_finished(
+                                    item['issueid'],
+                                    bool(result and result.get('status')),
+                                )
                             _release_backfill_series(item)
                             if (
                                 item.get('auto_backfill')

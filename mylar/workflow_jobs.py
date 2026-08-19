@@ -67,6 +67,18 @@ def daily_maintenance(payload, context):
     return db_maintenance.run_daily()
 
 
+def quality_monitor(payload, context):
+    from mylar import quality
+
+    context.heartbeat(progress=2)
+    return quality.monitor(
+        force_scan=payload.get('force_scan', False),
+        discover=payload.get('discover', True),
+        auto=payload.get('auto'),
+        context=context,
+    )
+
+
 def series_rescan(payload, context):
     from mylar import updater
 

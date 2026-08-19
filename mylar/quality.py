@@ -1,0 +1,469 @@
+"""Persisted collection quality monitoring and guarded comic upgrades."""
+
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import statistics
+import warnings
+import zipfile
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from PIL import Image, ImageFile
+
+import mylar
+from mylar import db, job_manager, logger
+
+
+IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.tif', '.tiff'}
+TIERS = {'very_low': 0, 'low': 1, 'standard': 2, 'high': 3, 'very_high': 4, 'unknown': -1}
+ACTIONS = {
+    'very_low': 'upgrade_first', 'low': 'upgrade_likely',
+    'standard': 'compare_release', 'high': 'probably_keep',
+    'very_high': 'probably_keep', 'unknown': 'unknown',
+}
+DEFAULT_SETTINGS = {
+    'monitor_enabled': 1,
+    'auto_upgrade': 0,
+    'include_compare': 1,
+    'scan_interval_hours': 168,
+    'max_auto_upgrades': 3,
+    'backup_retention_days': 30,
+}
+ImageFile.LOAD_TRUNCATED_IMAGES = False
+
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def ensure_schema(database=None):
+    database = database or db.DBConnection()
+    database.action(
+        'CREATE TABLE IF NOT EXISTS library_quality('
+        'path TEXT PRIMARY KEY, IssueID TEXT, ComicID TEXT, series TEXT, '
+        'issue_number TEXT, year TEXT, publisher TEXT, archive_bytes INTEGER, '
+        'page_count INTEGER, sample_count INTEGER, median_short_edge INTEGER, '
+        'median_long_edge INTEGER, minimum_short_edge INTEGER, minimum_long_edge INTEGER, '
+        'median_megapixels REAL, density REAL, dominant_format TEXT, '
+        'comicinfo_status TEXT, scan_status TEXT, error TEXT, quality_tier TEXT, '
+        'upgrade_action TEXT, present INTEGER DEFAULT 1, scanned_at TEXT, '
+        'last_checked_at TEXT, available_count INTEGER DEFAULT 0, '
+        'candidate_title TEXT, candidate_url TEXT, candidate_provider TEXT, '
+        'automation_status TEXT, last_attempt_at TEXT, last_upgraded_at TEXT)'
+    )
+    database.action(
+        'CREATE TABLE IF NOT EXISTS quality_scan_runs('
+        'id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, '
+        'finished_at TEXT, status TEXT NOT NULL, archive_count INTEGER DEFAULT 0, '
+        'candidate_count INTEGER DEFAULT 0, error TEXT)'
+    )
+    database.action(
+        'CREATE TABLE IF NOT EXISTS quality_upgrade_attempts('
+        'id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, state TEXT NOT NULL, '
+        'candidate_provider TEXT, candidate_url TEXT, candidate_title TEXT, '
+        'baseline_path TEXT NOT NULL, backup_path TEXT, baseline_json TEXT, '
+        'candidate_json TEXT, reason TEXT, created_at TEXT NOT NULL, finished_at TEXT)'
+    )
+    database.action(
+        'CREATE TABLE IF NOT EXISTS quality_settings('
+        'id INTEGER PRIMARY KEY CHECK(id=1), monitor_enabled INTEGER NOT NULL DEFAULT 1, '
+        'auto_upgrade INTEGER NOT NULL DEFAULT 0, include_compare INTEGER NOT NULL DEFAULT 1, '
+        'scan_interval_hours INTEGER NOT NULL DEFAULT 168, '
+        'max_auto_upgrades INTEGER NOT NULL DEFAULT 3, '
+        'backup_retention_days INTEGER NOT NULL DEFAULT 30)'
+    )
+    database.action(
+        'INSERT OR IGNORE INTO quality_settings('
+        'id,monitor_enabled,auto_upgrade,include_compare,scan_interval_hours,'
+        'max_auto_upgrades,backup_retention_days) VALUES(1,1,0,1,168,3,30)'
+    )
+    database.action('CREATE INDEX IF NOT EXISTS library_quality_action ON library_quality(present,upgrade_action,available_count)')
+    database.action('CREATE INDEX IF NOT EXISTS library_quality_issue ON library_quality(IssueID)')
+    database.action('CREATE INDEX IF NOT EXISTS quality_attempt_issue_state ON quality_upgrade_attempts(IssueID,state)')
+    return database
+
+
+def settings(database=None):
+    database = ensure_schema(database)
+    row = database.selectone('SELECT * FROM quality_settings WHERE id=1').fetchone()
+    return dict(row) if row else dict(DEFAULT_SETTINGS)
+
+
+def update_settings(values, database=None):
+    database = ensure_schema(database)
+    clean = {}
+    for key in ('monitor_enabled', 'auto_upgrade', 'include_compare'):
+        if key in values:
+            clean[key] = int(str(values[key]).lower() in ('1', 'true', 'yes', 'on'))
+    for key, minimum, maximum in (
+        ('scan_interval_hours', 24, 720), ('max_auto_upgrades', 1, 20),
+        ('backup_retention_days', 1, 365),
+    ):
+        if key in values:
+            clean[key] = max(minimum, min(maximum, int(values[key])))
+    if clean:
+        database.upsert('quality_settings', clean, {'id': 1})
+    return settings(database)
+
+
+def _tier(short_edge, long_edge):
+    if short_edge is None or long_edge is None:
+        return 'unknown'
+    if short_edge >= 2000 and long_edge >= 3000:
+        return 'very_high'
+    if short_edge >= 1600 and long_edge >= 2400:
+        return 'high'
+    if short_edge >= 1200 and long_edge >= 1800:
+        return 'standard'
+    if short_edge >= 900 and long_edge >= 1350:
+        return 'low'
+    return 'very_low'
+
+
+def _sample_indexes(count):
+    if count <= 3:
+        return list(range(count))
+    return sorted({1, count // 2, count - 2})
+
+
+def _issueid_from_web(web):
+    match = re.search(r'(?:4000-|issue:)(\d+)', web or '', re.I)
+    return match.group(1) if match else None
+
+
+def audit_archive(path, root=None):
+    path = Path(path)
+    result = {
+        'path': str(path), 'IssueID': None, 'series': '', 'issue_number': '',
+        'year': '', 'publisher': '', 'archive_bytes': path.stat().st_size,
+        'page_count': 0, 'sample_count': 0, 'median_short_edge': None,
+        'median_long_edge': None, 'minimum_short_edge': None,
+        'minimum_long_edge': None, 'median_megapixels': None, 'density': None,
+        'dominant_format': '', 'comicinfo_status': 'missing', 'scan_status': 'ok',
+        'error': '',
+    }
+    try:
+        with zipfile.ZipFile(path) as archive:
+            infos = [i for i in archive.infolist() if not i.is_dir()]
+            metadata_files = [i for i in infos if Path(i.filename).name.lower() == 'comicinfo.xml']
+            if len(metadata_files) == 1:
+                xml = ET.fromstring(archive.read(metadata_files[0]))
+                result['comicinfo_status'] = 'ok'
+                for tag, key in (('Series', 'series'), ('Number', 'issue_number'), ('Year', 'year'), ('Publisher', 'publisher')):
+                    result[key] = (xml.findtext(tag) or '').strip()
+                result['IssueID'] = _issueid_from_web(xml.findtext('Web') or '')
+            elif len(metadata_files) > 1:
+                result['comicinfo_status'] = 'multiple'
+            images = [i for i in infos if Path(i.filename).suffix.lower() in IMAGE_EXTENSIONS]
+            result['page_count'] = len(images)
+            if not images:
+                raise ValueError('archive contains no image pages')
+            samples = []
+            for index in _sample_indexes(len(images)):
+                info = images[index]
+                with archive.open(info) as source, warnings.catch_warnings():
+                    warnings.simplefilter('ignore')
+                    with Image.open(source) as image:
+                        width, height = image.size
+                        short, long = sorted((width, height))
+                        mp = width * height / 1000000.0
+                        samples.append((short, long, mp, info.file_size / 1024.0 / mp if mp else 0, (image.format or 'unknown').upper()))
+            result.update({
+                'sample_count': len(samples),
+                'median_short_edge': round(statistics.median(x[0] for x in samples)),
+                'median_long_edge': round(statistics.median(x[1] for x in samples)),
+                'minimum_short_edge': min(x[0] for x in samples),
+                'minimum_long_edge': min(x[1] for x in samples),
+                'median_megapixels': round(statistics.median(x[2] for x in samples), 2),
+                'density': round(statistics.median(x[3] for x in samples), 1),
+                'dominant_format': Counter(x[4] for x in samples).most_common(1)[0][0],
+            })
+    except Exception as error:
+        result['scan_status'] = 'error'
+        result['error'] = '%s: %s' % (type(error).__name__, error)
+    result['quality_tier'] = _tier(result['median_short_edge'], result['median_long_edge'])
+    result['upgrade_action'] = 'repair_first' if result['scan_status'] != 'ok' else ACTIONS[result['quality_tier']]
+    return result
+
+
+def _library_path(row):
+    location = row['Location']
+    if not location:
+        return None
+    if os.path.isabs(location):
+        return os.path.normpath(location)
+    return os.path.normpath(os.path.join(row['ComicLocation'] or mylar.CONFIG.DESTINATION_DIR, location))
+
+
+def _issue_path_map(database):
+    rows = database.select(
+        "SELECT i.IssueID,i.ComicID,i.Location,c.ComicLocation FROM issues i JOIN comics c ON c.ComicID=i.ComicID WHERE i.Status='Downloaded' AND i.Location IS NOT NULL "
+        "UNION ALL SELECT a.IssueID,a.ComicID,a.Location,c.ComicLocation FROM annuals a JOIN comics c ON c.ComicID=a.ComicID WHERE a.Status='Downloaded' AND NOT a.Deleted AND a.Location IS NOT NULL"
+    )
+    return {_library_path(row): (str(row['IssueID']), str(row['ComicID'])) for row in rows if _library_path(row)}
+
+
+def scan_library(root=None, workers=6, context=None, database=None):
+    database = ensure_schema(database)
+    root = Path(root or mylar.CONFIG.DESTINATION_DIR).resolve()
+    started = _now()
+    cursor = database.action("INSERT INTO quality_scan_runs(started_at,status) VALUES(?,'running')", [started])
+    run_id = cursor.lastrowid
+    paths = sorted((p for p in root.rglob('*') if p.suffix.lower() == '.cbz'), key=lambda p: str(p).lower())
+    path_map = _issue_path_map(database)
+    database.action('UPDATE library_quality SET present=0')
+    candidates = 0
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, int(workers))) as executor:
+            for index, row in enumerate(executor.map(audit_archive, paths), 1):
+                mapped = path_map.get(os.path.normpath(row['path']))
+                if mapped:
+                    row['IssueID'], row['ComicID'] = mapped
+                else:
+                    row['ComicID'] = None
+                row['present'] = 1
+                row['scanned_at'] = _now()
+                candidates += int(row['upgrade_action'] in ('upgrade_first', 'upgrade_likely', 'compare_release'))
+                values = {key: row.get(key) for key in (
+                    'IssueID','ComicID','series','issue_number','year','publisher','archive_bytes',
+                    'page_count','sample_count','median_short_edge','median_long_edge','minimum_short_edge',
+                    'minimum_long_edge','median_megapixels','density','dominant_format','comicinfo_status',
+                    'scan_status','error','quality_tier','upgrade_action','present','scanned_at')}
+                database.upsert('library_quality', values, {'path': row['path']})
+                if context and (index % 100 == 0 or index == len(paths)):
+                    context.heartbeat(progress=min(90, int(index * 90 / max(1, len(paths)))), result={'scanned': index, 'total': len(paths)})
+        database.action("UPDATE quality_scan_runs SET finished_at=?,status='completed',archive_count=?,candidate_count=? WHERE id=?", [_now(), len(paths), candidates, run_id])
+        return {'run_id': run_id, 'archives': len(paths), 'candidates': candidates}
+    except Exception as error:
+        database.action("UPDATE quality_scan_runs SET finished_at=?,status='failed',error=? WHERE id=?", [_now(), str(error), run_id])
+        raise
+
+
+def _normalize(value):
+    return ' '.join(re.findall(r'[a-z0-9]+', str(value or '').lower()))
+
+
+def _release_matches(row, title):
+    normalized = _normalize(title)
+    series = _normalize(row['series'])
+    if not series or series not in normalized:
+        return False
+    issue = str(row['issue_number'] or '').strip().lower()
+    number = re.escape(issue.lstrip('0') or '0')
+    if not re.search(r'(?:^|\D)0*%s(?:\D|$)' % number, normalized):
+        return False
+    year = str(row['year'] or '')[:4]
+    return not year or year in normalized
+
+
+def discover_candidates(database=None):
+    database = ensure_schema(database)
+    config = settings(database)
+    actions = ['upgrade_first', 'upgrade_likely']
+    if config['include_compare']:
+        actions.append('compare_release')
+    marks = ','.join('?' for _ in actions)
+    rows = database.select(
+        'SELECT * FROM library_quality WHERE present=1 AND IssueID IS NOT NULL AND scan_status=\'ok\' AND upgrade_action IN (%s)' % marks,
+        actions,
+    )
+    available = 0
+    checked = _now()
+    for row in rows:
+        series = _normalize(row['series'])
+        tokens = [token for token in series.split() if len(token) > 2][:3]
+        candidates = []
+        if tokens:
+            query = 'SELECT provider,source_url,title,published_date FROM provider_catalog WHERE ' + ' AND '.join('normalized_title LIKE ?' for _ in tokens) + ' ORDER BY published_date DESC LIMIT 80'
+            candidates = database.select(query, ['%%%s%%' % token for token in tokens])
+        matches = [item for item in candidates if _release_matches(row, item['title'])]
+        best = matches[0] if matches else None
+        database.action(
+            'UPDATE library_quality SET last_checked_at=?,available_count=?,candidate_title=?,candidate_url=?,candidate_provider=?,automation_status=? WHERE path=?',
+            [checked, len(matches), best['title'] if best else None, best['source_url'] if best else None,
+             best['provider'] if best else None, 'available' if best else 'not_available', row['path']],
+        )
+        available += int(bool(best))
+    return {'checked': len(rows), 'available': available, 'include_compare': bool(config['include_compare'])}
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _backup(path, issueid):
+    source = Path(path)
+    directory = Path(mylar.DATA_DIR) / 'backups' / 'quality-upgrades' / str(issueid)
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    destination = directory / ('%s-%s' % (stamp, source.name))
+    shutil.copy2(source, destination)
+    if source.stat().st_size != destination.stat().st_size or _sha256(source) != _sha256(destination):
+        destination.unlink(missing_ok=True)
+        raise IOError('quality-upgrade backup verification failed')
+    return str(destination)
+
+
+def queue_upgrade(issueid, database=None):
+    from mylar.queues.search import enqueue_search
+    database = ensure_schema(database)
+    row = database.selectone(
+        "SELECT q.*,c.ComicName,c.ComicYear,c.Type FROM library_quality q JOIN comics c ON c.ComicID=q.ComicID WHERE q.IssueID=? AND q.present=1 ORDER BY q.scanned_at DESC LIMIT 1",
+        [str(issueid)],
+    ).fetchone()
+    if not row:
+        raise ValueError('IssueID is not a scanned, tracked library issue')
+    active = database.selectone("SELECT id FROM quality_upgrade_attempts WHERE IssueID=? AND state IN ('prepared','searching','snatched','validating')", [str(issueid)]).fetchone()
+    if active:
+        return {'queued': False, 'reason': 'upgrade already active', 'attempt_id': active['id']}
+    backup = _backup(row['path'], issueid)
+    cursor = database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_provider,candidate_url,candidate_title,baseline_path,backup_path,baseline_json,created_at) VALUES(?,'prepared',?,?,?,?,?,?,?)",
+        [str(issueid), row['candidate_provider'], row['candidate_url'], row['candidate_title'], row['path'], backup, json.dumps(dict(row), default=str), _now()],
+    )
+    attempt_id = cursor.lastrowid
+    item = {'comicname': row['ComicName'], 'seriesyear': row['ComicYear'], 'issuenumber': row['issue_number'], 'issueid': str(issueid), 'comicid': row['ComicID'], 'booktype': row['Type'], 'manual': True, 'upgrade_search': True, 'upgrade_attempt_id': attempt_id}
+    if not enqueue_search(item):
+        database.action("UPDATE quality_upgrade_attempts SET state='rejected',reason=?,finished_at=? WHERE id=?", ['search already queued', _now(), attempt_id])
+        return {'queued': False, 'reason': 'search already queued', 'attempt_id': attempt_id}
+    database.action("UPDATE quality_upgrade_attempts SET state='searching' WHERE id=?", [attempt_id])
+    database.action("UPDATE library_quality SET automation_status='searching',last_attempt_at=? WHERE path=?", [_now(), row['path']])
+    return {'queued': True, 'attempt_id': attempt_id, 'backup_path': backup}
+
+
+def search_finished(issueid, found, database=None):
+    database = ensure_schema(database)
+    attempt = database.selectone("SELECT id,baseline_path FROM quality_upgrade_attempts WHERE IssueID=? AND state='searching' ORDER BY id DESC LIMIT 1", [str(issueid)]).fetchone()
+    if not attempt:
+        return
+    if found:
+        database.action("UPDATE quality_upgrade_attempts SET state='snatched' WHERE id=?", [attempt['id']])
+        database.action("UPDATE library_quality SET automation_status='snatched' WHERE path=?", [attempt['baseline_path']])
+    else:
+        database.action("UPDATE quality_upgrade_attempts SET state='not_available',reason='provider search exhausted',finished_at=? WHERE id=?", [_now(), attempt['id']])
+        database.action("UPDATE library_quality SET automation_status='not_available' WHERE path=?", [attempt['baseline_path']])
+        _restore_downloaded(issueid, database)
+
+
+def _restore_downloaded(issueid, database):
+    database.action("UPDATE issues SET Status='Downloaded' WHERE IssueID=?", [str(issueid)])
+    database.action("UPDATE annuals SET Status='Downloaded' WHERE IssueID=?", [str(issueid)])
+
+
+def validate_replacement(issueid, candidate_path, database=None):
+    database = ensure_schema(database)
+    attempt = database.selectone("SELECT * FROM quality_upgrade_attempts WHERE IssueID=? AND state IN ('snatched','searching') ORDER BY id DESC LIMIT 1", [str(issueid)]).fetchone()
+    if not attempt:
+        return {'upgrade': False, 'accepted': True}
+    baseline = json.loads(attempt['baseline_json'])
+    candidate = audit_archive(candidate_path)
+    reasons = []
+    if candidate['scan_status'] != 'ok': reasons.append(candidate['error'] or 'archive scan failed')
+    if not candidate['IssueID']:
+        reasons.append('candidate ComicInfo is missing a ComicVine IssueID')
+    elif str(candidate['IssueID']) != str(issueid):
+        reasons.append('ComicInfo IssueID does not match')
+    if candidate['page_count'] < max(1, int((baseline.get('page_count') or 1) * 0.8)): reasons.append('candidate has materially fewer pages')
+    old_short, old_long = baseline.get('median_short_edge') or 0, baseline.get('median_long_edge') or 0
+    new_short, new_long = candidate.get('median_short_edge') or 0, candidate.get('median_long_edge') or 0
+    tier_gain = TIERS.get(candidate['quality_tier'], -1) > TIERS.get(baseline.get('quality_tier'), -1)
+    dimension_gain = new_short >= old_short * 1.15 and new_long >= old_long * 1.15
+    no_regression = new_short >= old_short * 0.98 and new_long >= old_long * 0.98
+    if not ((tier_gain and no_regression) or dimension_gain): reasons.append('candidate is not measurably higher resolution')
+    accepted = not reasons
+    state = 'validating' if accepted else 'rejected'
+    database.action("UPDATE quality_upgrade_attempts SET state=?,candidate_json=?,reason=?,finished_at=? WHERE id=?", [state, json.dumps(candidate, default=str), '; '.join(reasons) or 'quality improvement verified', None if accepted else _now(), attempt['id']])
+    if not accepted:
+        _restore_downloaded(issueid, database)
+        database.action("UPDATE library_quality SET automation_status='rejected' WHERE path=?", [attempt['baseline_path']])
+    return {'upgrade': True, 'accepted': accepted, 'reason': '; '.join(reasons), 'attempt_id': attempt['id'], 'candidate': candidate}
+
+
+def complete_replacement(issueid, destination, database=None):
+    database = ensure_schema(database)
+    attempt = database.selectone("SELECT * FROM quality_upgrade_attempts WHERE IssueID=? AND state='validating' ORDER BY id DESC LIMIT 1", [str(issueid)]).fetchone()
+    if not attempt:
+        return False
+    candidate = audit_archive(destination)
+    values = {key: candidate.get(key) for key in ('archive_bytes','page_count','sample_count','median_short_edge','median_long_edge','minimum_short_edge','minimum_long_edge','median_megapixels','density','dominant_format','comicinfo_status','scan_status','error','quality_tier','upgrade_action')}
+    values.update({'IssueID': str(issueid), 'present': 1, 'scanned_at': _now(), 'automation_status': 'upgraded', 'last_upgraded_at': _now()})
+    database.upsert('library_quality', values, {'path': str(destination)})
+    if os.path.normpath(attempt['baseline_path']) != os.path.normpath(str(destination)):
+        database.action('UPDATE library_quality SET present=0 WHERE path=?', [attempt['baseline_path']])
+    database.action("UPDATE quality_upgrade_attempts SET state='completed',candidate_json=?,reason='replacement installed and re-audited',finished_at=? WHERE id=?", [json.dumps(candidate, default=str), _now(), attempt['id']])
+    return True
+
+
+def fail_replacement(issueid, reason, database=None):
+    database = ensure_schema(database)
+    attempt = database.selectone("SELECT * FROM quality_upgrade_attempts WHERE IssueID=? AND state='validating' ORDER BY id DESC LIMIT 1", [str(issueid)]).fetchone()
+    if not attempt:
+        return False
+    database.action("UPDATE quality_upgrade_attempts SET state='failed',reason=?,finished_at=? WHERE id=?", [str(reason), _now(), attempt['id']])
+    database.action("UPDATE library_quality SET automation_status='failed' WHERE path=?", [attempt['baseline_path']])
+    _restore_downloaded(issueid, database)
+    return True
+
+
+def prune_backups(database=None):
+    config = settings(database)
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=config['backup_retention_days'])
+    root = Path(mylar.DATA_DIR) / 'backups' / 'quality-upgrades'
+    removed = 0
+    if root.exists():
+        for path in root.rglob('*.cbz'):
+            if datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc) < cutoff:
+                path.unlink()
+                removed += 1
+    return removed
+
+
+def monitor(force_scan=False, discover=True, auto=None, context=None, database=None):
+    database = ensure_schema(database)
+    config = settings(database)
+    if not config['monitor_enabled'] and not force_scan:
+        return {'status': 'disabled'}
+    latest = database.selectone("SELECT finished_at FROM quality_scan_runs WHERE status='completed' ORDER BY id DESC LIMIT 1").fetchone()
+    stale = True
+    if latest and latest['finished_at']:
+        scanned = datetime.datetime.fromisoformat(latest['finished_at'].replace('Z', '+00:00'))
+        stale = datetime.datetime.now(datetime.timezone.utc) - scanned >= datetime.timedelta(hours=config['scan_interval_hours'])
+    result = {}
+    if force_scan or stale:
+        result['scan'] = scan_library(context=context, database=database)
+    if discover:
+        result['discovery'] = discover_candidates(database)
+    should_auto = config['auto_upgrade'] if auto is None else bool(auto)
+    queued = []
+    if should_auto:
+        rows = database.select("SELECT IssueID FROM library_quality WHERE present=1 AND available_count>0 AND automation_status='available' ORDER BY CASE upgrade_action WHEN 'upgrade_first' THEN 0 WHEN 'upgrade_likely' THEN 1 ELSE 2 END,median_short_edge ASC LIMIT ?", [config['max_auto_upgrades']])
+        for row in rows:
+            queued.append(queue_upgrade(row['IssueID'], database))
+    result['queued'] = queued
+    result['backups_pruned'] = prune_backups(database)
+    return result
+
+
+def enqueue_monitor(force_scan=False, discover=True, auto=None):
+    suffix = datetime.datetime.now().strftime('%Y%m%d%H%M') if force_scan else 'scheduled'
+    return job_manager.enqueue('quality-monitor:%s' % suffix, 'quality_monitor', {'force_scan': bool(force_scan), 'discover': bool(discover), 'auto': auto}, lease_seconds=43200, max_attempts=1)
+
+
+def snapshot(database=None, limit=500):
+    database = ensure_schema(database)
+    counts = {row['quality_tier']: row['count'] for row in database.select('SELECT quality_tier,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY quality_tier')}
+    actions = {row['upgrade_action']: row['count'] for row in database.select('SELECT upgrade_action,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY upgrade_action')}
+    rows = [dict(row) for row in database.select("SELECT * FROM library_quality WHERE present=1 AND upgrade_action IN ('repair_first','upgrade_first','upgrade_likely','compare_release') ORDER BY CASE upgrade_action WHEN 'repair_first' THEN 0 WHEN 'upgrade_first' THEN 1 WHEN 'upgrade_likely' THEN 2 ELSE 3 END,available_count DESC,median_short_edge ASC LIMIT ?", [int(limit)])]
+    latest = database.selectone('SELECT * FROM quality_scan_runs ORDER BY id DESC LIMIT 1').fetchone()
+    attempts = [dict(row) for row in database.select('SELECT * FROM quality_upgrade_attempts ORDER BY id DESC LIMIT 50')]
+    return {'settings': settings(database), 'tier_counts': counts, 'action_counts': actions, 'candidates': rows, 'latest_scan': dict(latest) if latest else None, 'attempts': attempts, 'generated_at': _now()}

@@ -17,6 +17,7 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - [DDL acquisition, queueing, and safety](#ddl-acquisition-queueing-and-safety)
 - [Notifications and operator signals](#notifications-and-operator-signals)
 - [Post-processing and metadata](#post-processing-and-metadata)
+- [Collection quality and upgrades](#collection-quality-and-upgrades)
 - [UI, API, and pull-list behavior](#ui-api-and-pull-list-behavior)
 - [Acquisition coordination and database performance](#acquisition-coordination-and-database-performance)
 - [Build and deployment](#build-and-deployment)
@@ -164,6 +165,27 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   predictable URL, while exact issue/year verification and collection
   rejection remain mandatory.
 - The custom image is published only after the complete regression suite passes.
+
+## Collection quality and upgrades
+
+- The **Quality** page inventories every CBZ using representative interior-page
+  dimensions, exposes the current quality distribution, and separates urgent,
+  likely, and compare-if-available upgrade candidates. Archive size and
+  compression density are shown as context but do not determine the tier.
+- A durable daily monitor refreshes provider-catalog availability and performs
+  a full collection rescan on the configured cadence (weekly by default).
+  Compare-release candidates are included by default, and automatic upgrades
+  are opt-in with a configurable per-run limit.
+- Every automatic upgrade checksum-verifies a private backup before search.
+  Pack results are disabled, the existing library file is not mistaken for a
+  new search result, and the downloaded candidate must pass archive, ComicVine
+  identity, page-count, and measurable image-dimension checks before Mylar's
+  atomic file operation can replace the current copy. Rejected candidates
+  leave the original in place and restore the issue's Downloaded status.
+- Successful replacements are re-audited in their final location. The Quality
+  page keeps the candidate, attempt, rejection reason, backup, and completion
+  history visible; expired upgrade backups are pruned on the configured
+  retention period.
 
 ## Notifications and operator signals
 

@@ -26,6 +26,7 @@ DEFAULT_HANDLERS = {
     "pull_future_check": "mylar.workflow_jobs:pull_future_check",
     "pull_refresh": "mylar.workflow_jobs:pull_refresh",
     "pull_scheduled": "mylar.workflow_jobs:pull_scheduled",
+    "quality_monitor": "mylar.workflow_jobs:quality_monitor",
     "search_prefetch": "mylar.workflow_jobs:search_page",
     "search_refresh": "mylar.workflow_jobs:search_page",
     "series_rescan": "mylar.workflow_jobs:series_rescan",

@@ -29,7 +29,7 @@ from decimal import Decimal, InvalidOperation
 from xml.dom.minidom import parseString
 import mylar
 
-from mylar import download_validation, logger, db, helpers, updater, notifiers, filechecker, weeklypull, getimage
+from mylar import download_validation, logger, db, helpers, updater, notifiers, filechecker, weeklypull, getimage, quality
 
 
 def _explicit_issueid_for_file(parsed_issueid, supplied_issueid, comiccount):
@@ -3171,6 +3171,18 @@ class PostProcessor(object):
                     logger.info('%s Destination Path : %s' % (module, grab_dst))
                     logger.info('%s[%s] %s into directory : %s' % (module, mylar.CONFIG.FILE_OPTS, ofilename, grab_dst))
 
+                    upgrade_validation = quality.validate_replacement(issueid, grab_src, myDB)
+                    if upgrade_validation.get('upgrade') and not upgrade_validation.get('accepted'):
+                        logger.warn(
+                            '%s[QUALITY-UPGRADE] Rejected replacement for IssueID %s: %s',
+                            module, issueid, upgrade_validation.get('reason')
+                        )
+                        self._log('Quality upgrade rejected: %s' % upgrade_validation.get('reason'))
+                        myDB.action('DELETE from nzblog WHERE issueid=?', [issueid])
+                        self.tidyup(src_location, True, cacheonly=True)
+                        self.valreturn.append({'self.log': self.log, 'mode': 'stop'})
+                        return self.queue.put(self.valreturn)
+
                     try:
                         checkspace = helpers.get_free_space(grdst)
                         if checkspace is False:
@@ -3180,7 +3192,9 @@ class PostProcessor(object):
                         fileoperation = helpers.file_ops(grab_src, grab_dst)
                         if not fileoperation:
                             raise OSError
+                        quality.complete_replacement(issueid, grab_dst, myDB)
                     except Exception as e:
+                        quality.fail_replacement(issueid, 'final file operation failed: %s' % e, myDB)
                         logger.error('%s Failed to %s %s: %s' % (module, mylar.CONFIG.FILE_OPTS, grab_src, e))
                         self._log("Failed to %s %s: %s" % (mylar.CONFIG.FILE_OPTS, grab_src, e))
                         self.valreturn.append({"self.log": self.log,

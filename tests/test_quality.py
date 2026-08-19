@@ -1,0 +1,117 @@
+import json
+import sqlite3
+import zipfile
+from pathlib import Path
+
+from PIL import Image
+
+from mylar import quality
+
+
+class Database:
+    def __init__(self):
+        self.connection = sqlite3.connect(':memory:')
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute('CREATE TABLE issues(IssueID TEXT,ComicID TEXT,Location TEXT,Status TEXT)')
+        self.connection.execute('CREATE TABLE annuals(IssueID TEXT,ComicID TEXT,Location TEXT,Status TEXT,Deleted INTEGER DEFAULT 0)')
+        self.connection.execute('CREATE TABLE comics(ComicID TEXT,ComicLocation TEXT,ComicName TEXT,ComicYear TEXT,Type TEXT)')
+        self.connection.execute('CREATE TABLE provider_catalog(provider TEXT,source_url TEXT,title TEXT,normalized_title TEXT,published_date TEXT)')
+
+    def action(self, query, args=None):
+        cursor = self.connection.execute(query, args or [])
+        self.connection.commit()
+        return cursor
+
+    def select(self, query, args=None):
+        return self.connection.execute(query, args or []).fetchall()
+
+    def selectone(self, query, args=None):
+        return self.connection.execute(query, args or [])
+
+    def upsert(self, table, values, keys):
+        existing = self.selectone(
+            'SELECT 1 FROM %s WHERE %s' % (
+                table, ' AND '.join('%s=?' % key for key in keys)
+            ), list(keys.values()),
+        ).fetchone()
+        if existing:
+            self.action(
+                'UPDATE %s SET %s WHERE %s' % (
+                    table, ','.join('%s=?' % key for key in values),
+                    ' AND '.join('%s=?' % key for key in keys),
+                ), list(values.values()) + list(keys.values()),
+            )
+        else:
+            merged = dict(keys)
+            merged.update(values)
+            self.action(
+                'INSERT INTO %s(%s) VALUES(%s)' % (
+                    table, ','.join(merged), ','.join('?' for _ in merged)
+                ), list(merged.values()),
+            )
+
+
+def make_cbz(path: Path, dimensions=(1000, 1500), pages=5, issueid='123'):
+    image_path = path.parent / ('page-%s.jpg' % path.stem)
+    Image.new('RGB', dimensions, 'white').save(image_path, quality=85)
+    xml = '<ComicInfo><Series>Example</Series><Number>7</Number><Year>2024</Year><Web>https://comicvine.gamespot.com/issue/4000-%s/</Web></ComicInfo>' % issueid
+    with zipfile.ZipFile(path, 'w') as archive:
+        for index in range(pages):
+            archive.write(image_path, '%03d.jpg' % index)
+        archive.writestr('ComicInfo.xml', xml)
+    image_path.unlink()
+
+
+def test_scan_persists_tracked_quality_and_compare_candidate(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    archive = tmp_path / 'Example 007.cbz'
+    make_cbz(archive, dimensions=(1200, 1800))
+    database.action("INSERT INTO comics VALUES('10',?,'Example','2024','Print')", [str(tmp_path)])
+    database.action("INSERT INTO issues VALUES('123','10',?,'Downloaded')", [archive.name])
+    database.action("INSERT INTO provider_catalog VALUES('GetComics','https://example/upgrade','Example 007 (2024) (Digital)','example 007 2024 digital','2024-03-01')")
+
+    result = quality.scan_library(root=tmp_path, workers=1, database=database)
+    discovery = quality.discover_candidates(database)
+    row = database.selectone('SELECT * FROM library_quality').fetchone()
+
+    assert result == {'run_id': 1, 'archives': 1, 'candidates': 1}
+    assert row['IssueID'] == '123'
+    assert row['quality_tier'] == 'standard'
+    assert row['upgrade_action'] == 'compare_release'
+    assert discovery['available'] == 1
+    assert database.selectone('SELECT available_count FROM library_quality').fetchone()[0] == 1
+
+
+def test_replacement_requires_matching_identity_and_real_gain(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    baseline_path = tmp_path / 'old.cbz'
+    candidate_path = tmp_path / 'new.cbz'
+    make_cbz(baseline_path, dimensions=(1000, 1500), issueid='123')
+    make_cbz(candidate_path, dimensions=(1600, 2400), issueid='123')
+    baseline = quality.audit_archive(baseline_path)
+    database.action("INSERT INTO quality_upgrade_attempts(IssueID,state,baseline_path,baseline_json,created_at) VALUES('123','snatched',?,?,?)", [str(baseline_path), json.dumps(baseline), quality._now()])
+
+    accepted = quality.validate_replacement('123', candidate_path, database)
+
+    assert accepted['upgrade'] is True
+    assert accepted['accepted'] is True
+    assert database.selectone('SELECT state FROM quality_upgrade_attempts').fetchone()[0] == 'validating'
+
+
+def test_replacement_rejects_wrong_identity(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    baseline_path = tmp_path / 'old.cbz'
+    candidate_path = tmp_path / 'wrong.cbz'
+    make_cbz(baseline_path, dimensions=(1000, 1500), issueid='123')
+    make_cbz(candidate_path, dimensions=(2000, 3000), issueid='999')
+    baseline = quality.audit_archive(baseline_path)
+    database.action("INSERT INTO quality_upgrade_attempts(IssueID,state,baseline_path,baseline_json,created_at) VALUES('123','snatched',?,?,?)", [str(baseline_path), json.dumps(baseline), quality._now()])
+
+    rejected = quality.validate_replacement('123', candidate_path, database)
+
+    assert rejected['accepted'] is False
+    assert 'IssueID does not match' in rejected['reason']
+    assert database.selectone('SELECT state FROM quality_upgrade_attempts').fetchone()[0] == 'rejected'

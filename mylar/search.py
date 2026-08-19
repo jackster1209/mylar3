@@ -208,6 +208,7 @@ def search_init(
     digitaldate=None,
     booktype=None,
     ignore_booktype=False,
+    upgrade=False,
 ):
 
     mylar.COMICINFO = []
@@ -1071,10 +1072,14 @@ def NZB_SEARCH(
                'smode': smode,
                'provider_stat': provider_stat,
                'allow_packs': (
-                   mylar.CONFIG.ALLOW_PACKS
-                   or pack_search_requested
-                   or manual is True
-               ) if nzbprov == 'DDL(GetComics)' else allow_packs,
+                   (not upgrade) and (
+                       mylar.CONFIG.ALLOW_PACKS
+                       or pack_search_requested
+                       or manual is True
+                   )
+               ) if nzbprov == 'DDL(GetComics)' else (
+                   False if upgrade else allow_packs
+               ),
                'foundc': foundc}
 
     # origcmloopit = cmloopit
@@ -1800,7 +1805,7 @@ def _ordered_search_results(
     return ordered
 
 
-def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
+def searchforissue(issueid=None, new=False, rsschecker=None, manual=False, upgrade=False):
     if rsschecker == 'yes':
         while mylar.SEARCHLOCK is True:
            # logger.info(
@@ -2768,6 +2773,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                     digitaldate=DigitalDate,
                     booktype=booktype,
                     ignore_booktype=ignore_booktype,
+                    upgrade=upgrade,
                 )
                 if manual is True:
                     mylar.SEARCHLOCK = False
