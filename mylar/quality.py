@@ -259,12 +259,27 @@ def _release_matches(row, title):
     if not series or not normalized.startswith(series + ' '):
         return False
     issue = str(row['issue_number'] or '').strip().lower()
+    advertised_issues = re.findall(
+        r'#\s*(\d+(?:\.\d+)?[a-z]*)', str(title or ''), re.I
+    )
+    if len(advertised_issues) != 1:
+        return False
+    advertised = advertised_issues[0].lower()
+    if re.fullmatch(r'0*\d+', issue) and re.fullmatch(r'0*\d+', advertised):
+        if int(issue) != int(advertised):
+            return False
+    elif _normalize(issue) != _normalize(advertised):
+        return False
     remainder = normalized[len(series):].strip()
     first = remainder.split()[0] if remainder else ''
     if re.fullmatch(r'0*\d+', issue) and re.fullmatch(r'0*\d+', first):
         issue_matches = int(issue) == int(first)
     else:
-        issue_matches = _normalize(issue) == first
+        normalized_issue = _normalize(issue)
+        issue_matches = (
+            remainder == normalized_issue
+            or remainder.startswith(normalized_issue + ' ')
+        )
     if not issue_matches:
         return False
     year = str(row['year'] or '')[:4]

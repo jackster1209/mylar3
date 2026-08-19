@@ -69,7 +69,7 @@ def test_scan_persists_tracked_quality_and_compare_candidate(tmp_path):
     make_cbz(archive, dimensions=(1200, 1800))
     database.action("INSERT INTO comics VALUES('10',?,'Example','2024','Print')", [str(tmp_path)])
     database.action("INSERT INTO issues VALUES('123','10',?,'Downloaded')", [archive.name])
-    database.action("INSERT INTO provider_catalog VALUES('GetComics','https://example/upgrade','Example 007 (2024) (Digital)','example 007 2024 digital','2024-03-01')")
+    database.action("INSERT INTO provider_catalog VALUES('GetComics','https://example/upgrade','Example #007 (2024) (Digital)','example 007 2024 digital','2024-03-01')")
 
     result = quality.scan_library(root=tmp_path, workers=1, database=database)
     discovery = quality.discover_candidates(database)
@@ -130,4 +130,12 @@ def test_catalog_match_requires_exact_series_and_issue_boundary():
     assert not quality._release_matches(
         {'series': 'Scene of the Crime', 'issue_number': '1', 'year': '1999'},
         'Scene of the Crime 1-4 (1999)',
+    )
+    assert not quality._release_matches(
+        {'series': 'Scene of the Crime', 'issue_number': '1', 'year': '1999'},
+        'scene of the crime 1 #4 (1999)',
+    )
+    assert not quality._release_matches(
+        {'series': 'Ultimate Vision', 'issue_number': '0', 'year': '2007'},
+        'ultimate vision 0 5 #2007 (2008)',
     )
