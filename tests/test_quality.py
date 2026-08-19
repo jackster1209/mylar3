@@ -115,3 +115,19 @@ def test_replacement_rejects_wrong_identity(tmp_path):
     assert rejected['accepted'] is False
     assert 'IssueID does not match' in rejected['reason']
     assert database.selectone('SELECT state FROM quality_upgrade_attempts').fetchone()[0] == 'rejected'
+
+
+def test_catalog_match_requires_exact_series_and_issue_boundary():
+    row = {'series': 'Batman and Robin', 'issue_number': '4', 'year': '2024'}
+    assert quality._release_matches(row, 'Batman and Robin #4 (2024)')
+    assert not quality._release_matches(
+        row, 'Batman and Robin and Howard 1-4 (2024)'
+    )
+    assert not quality._release_matches(
+        {'series': 'Fantastic Four', 'issue_number': '611', 'year': '2012'},
+        'Fantastic Four Vol. 3 1-70, 500-611, Annuals (1998-2012)',
+    )
+    assert not quality._release_matches(
+        {'series': 'Scene of the Crime', 'issue_number': '1', 'year': '1999'},
+        'Scene of the Crime 1-4 (1999)',
+    )

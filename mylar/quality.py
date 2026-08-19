@@ -250,13 +250,22 @@ def _normalize(value):
 
 
 def _release_matches(row, title):
+    if re.search(r'\b\d+\s*[-–—]\s*\d+\b', str(title or '')):
+        return False
+    if re.search(r'\b(?:collection|omnibus|compendium|tpb|annuals)\b', str(title or ''), re.I):
+        return False
     normalized = _normalize(title)
     series = _normalize(row['series'])
-    if not series or series not in normalized:
+    if not series or not normalized.startswith(series + ' '):
         return False
     issue = str(row['issue_number'] or '').strip().lower()
-    number = re.escape(issue.lstrip('0') or '0')
-    if not re.search(r'(?:^|\D)0*%s(?:\D|$)' % number, normalized):
+    remainder = normalized[len(series):].strip()
+    first = remainder.split()[0] if remainder else ''
+    if re.fullmatch(r'0*\d+', issue) and re.fullmatch(r'0*\d+', first):
+        issue_matches = int(issue) == int(first)
+    else:
+        issue_matches = _normalize(issue) == first
+    if not issue_matches:
         return False
     year = str(row['year'] or '')[:4]
     return not year or year in normalized
