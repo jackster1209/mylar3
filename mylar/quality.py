@@ -518,12 +518,26 @@ def monitor(force_scan=False, discover=True, auto=None, context=None, database=N
     should_auto = config['auto_upgrade'] if auto is None else bool(auto)
     queued = []
     if should_auto:
-        rows = database.select("SELECT IssueID FROM library_quality WHERE present=1 AND available_count>0 AND automation_status='available' ORDER BY CASE upgrade_action WHEN 'upgrade_first' THEN 0 WHEN 'upgrade_likely' THEN 1 ELSE 2 END,median_short_edge ASC LIMIT ?", [config['max_auto_upgrades']])
+        rows = automatic_candidates(database, config['max_auto_upgrades'])
         for row in rows:
             queued.append(queue_upgrade(row['IssueID'], database))
     result['queued'] = queued
     result['backups_pruned'] = prune_backups(database)
     return result
+
+
+def automatic_candidates(database=None, limit=3):
+    database = ensure_schema(database)
+    return database.select(
+        "SELECT q.IssueID FROM library_quality q "
+        "WHERE q.present=1 AND q.available_count>0 AND q.automation_status='available' "
+        "AND NOT EXISTS (SELECT 1 FROM quality_upgrade_attempts a "
+        "WHERE a.IssueID=q.IssueID AND a.candidate_url=q.candidate_url "
+        "AND a.state IN ('rejected','download_failed','not_available','completed')) "
+        "ORDER BY CASE q.upgrade_action WHEN 'upgrade_first' THEN 0 "
+        "WHEN 'upgrade_likely' THEN 1 ELSE 2 END,q.median_short_edge ASC LIMIT ?",
+        [max(1, int(limit))],
+    )
 
 
 def enqueue_monitor(force_scan=False, discover=True, auto=None):

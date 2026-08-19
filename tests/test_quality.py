@@ -192,3 +192,31 @@ def test_download_failure_restores_issue_and_discards_backup(tmp_path, monkeypat
     assert database.selectone('SELECT Status FROM issues').fetchone()[0] == 'Downloaded'
     assert database.selectone('SELECT state FROM quality_upgrade_attempts').fetchone()[0] == 'download_failed'
     assert not backup.exists()
+
+
+def test_automatic_candidates_skip_same_rejected_release():
+    database = Database()
+    quality.ensure_schema(database)
+    common = {
+        'present': 1, 'available_count': 1, 'automation_status': 'available',
+        'upgrade_action': 'upgrade_first', 'median_short_edge': 800,
+        'candidate_provider': 'GetComics',
+    }
+    database.upsert(
+        'library_quality',
+        dict(common, IssueID='1', candidate_url='https://example/old'),
+        {'path': '/comics/old.cbz'},
+    )
+    database.upsert(
+        'library_quality',
+        dict(common, IssueID='2', candidate_url='https://example/new'),
+        {'path': '/comics/new.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,baseline_path,created_at) VALUES('1','rejected','https://example/old','/comics/old.cbz',?)",
+        [quality._now()],
+    )
+
+    rows = quality.automatic_candidates(database, 3)
+
+    assert [row['IssueID'] for row in rows] == ['2']
