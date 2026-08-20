@@ -284,7 +284,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   when an exact-member pack download does not populate a selected-variant
   label, preventing the minute drain from immediately queueing the same
   measured rejection again. Reused local pack extractions inherit the prior
-  verified selection metadata for the same release page.
+  verified selection metadata for the same release page, and a verified
+  observation from one pack member also suppresses immediate retries of older
+  member rows that predate variant tracking.
   Pre-variant attempt history receives one migration retry so an earlier SD
   fallback cannot hide a newly advertised HD source; that exception is capped
   at one retry even when no variant can be resolved. Catalog identity remains

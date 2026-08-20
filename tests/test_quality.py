@@ -1081,6 +1081,30 @@ def test_advertised_options_suppress_repeat_without_selected_variant():
     assert row['automation_status'] == 'cooldown'
 
 
+def test_pack_observation_suppresses_pre_variant_member_retry():
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://example/series-1-20'
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_variant,baseline_path,reason,created_at,finished_at) "
+        "VALUES('older-member','rejected',?,'normal','/comics/1.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "baseline_path,reason,created_at,finished_at) "
+        "VALUES('123','rejected',?,'/comics/2.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+
+    suppressed = quality._recent_candidate_attempts(database, '123', 24)
+
+    assert candidate_url in suppressed
+
+
 def test_candidate_variant_observation_is_persisted():
     database = Database()
     quality.ensure_schema(database)

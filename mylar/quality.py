@@ -339,6 +339,15 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
         "ORDER BY id DESC",
         [str(issueid)],
     )
+    observed_release_urls = {
+        str(row['candidate_url']).rstrip('/')
+        for row in database.select(
+            'SELECT DISTINCT candidate_url FROM quality_upgrade_attempts '
+            'WHERE candidate_url IS NOT NULL AND '
+            '(candidate_variant IS NOT NULL '
+            'OR candidate_options_json IS NOT NULL)'
+        )
+    }
     suppressed = set()
     pre_variant_counts = {}
     for attempt in rows:
@@ -350,6 +359,7 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
         if (
             not attempt['candidate_variant']
             and not attempt['candidate_options_json']
+            and candidate_url not in observed_release_urls
         ):
             pre_variant_counts[candidate_url] = (
                 pre_variant_counts.get(candidate_url, 0) + 1
