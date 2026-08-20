@@ -323,10 +323,44 @@ def test_discovery_skips_storyarc_duplicate_of_tracked_issue():
 
     assert result['checked'] == 1
     assert result['available'] == 1
-    assert database.selectone(
-        "SELECT automation_status FROM library_quality "
+    storyarc = database.selectone(
+        "SELECT automation_status,available_count FROM library_quality "
         "WHERE path LIKE '%/StoryArcs/%'"
-    ).fetchone()[0] is None
+    ).fetchone()
+    assert tuple(storyarc) == ('duplicate_copy', 0)
+
+
+def test_discovery_cools_down_rolled_back_release():
+    database = Database()
+    quality.ensure_schema(database)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'series': 'Example', 'issue_number': '7',
+            'year': '2024', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'upgrade_first',
+        },
+        {'path': '/comics/example.cbz'},
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics','https://example/release',"
+        "'Example #7 (2024)','example 7 2024','2024-03-01')"
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_variant,baseline_path,created_at,finished_at) VALUES("
+        "'123','rolled_back','https://example/release','normal',"
+        "'/comics/example.cbz',?,?)",
+        [quality._now(), quality._now()],
+    )
+
+    result = quality.discover_candidates(database)
+
+    row = database.selectone(
+        'SELECT automation_status FROM library_quality'
+    ).fetchone()
+    assert result['available'] == 0
+    assert row['automation_status'] == 'cooldown'
 
 
 def test_discovery_uses_metadata_complete_copy_for_duplicate_issueid():

@@ -297,7 +297,7 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
     rows = database.select(
         "SELECT candidate_url,candidate_variant,state,finished_at "
         "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
-        "('rejected','download_failed','not_available','completed') "
+        "('rejected','download_failed','not_available','completed','rolled_back') "
         "ORDER BY id DESC",
         [str(issueid)],
     )
@@ -389,6 +389,14 @@ def discover_candidates(database=None):
             continue
         seen_issueids.add(issueid)
         checked_count += 1
+        database.action(
+            "UPDATE library_quality SET last_checked_at=?,available_count=0,"
+            "candidate_title=NULL,candidate_url=NULL,candidate_provider=NULL,"
+            "candidate_variant=NULL,candidate_bytes=NULL,"
+            "candidate_options_json=NULL,automation_status='duplicate_copy' "
+            "WHERE IssueID=? AND present=1 AND path LIKE '%/StoryArcs/%'",
+            [checked, issueid],
+        )
         if row['upgrade_action'] not in actions:
             database.action(
                 "UPDATE library_quality SET last_checked_at=?,available_count=0,"

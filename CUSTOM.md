@@ -182,6 +182,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   identity, bounded page-count, and measurable image-dimension checks before Mylar's
   atomic file operation can replace the current copy. Rejected candidates
   leave the original in place and restore the issue's Downloaded status.
+- Implausibly expanded archives are treated as collected editions, rolled-back
+  releases enter the normal retry cooldown, and StoryArc duplicates never
+  become independent automatic-upgrade work.
 - Successful replacements are re-audited in their final location. The Quality
   page keeps the candidate, attempt, rejection reason, backup, and completion
   history visible; expired upgrade backups are pruned on the configured
