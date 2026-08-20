@@ -307,3 +307,13 @@ def test_candidate_variant_observation_is_persisted():
     assert attempt['candidate_bytes'] == 56 * 1024 * 1024
     assert attempt['candidate_release_key']
     assert [item['variant'] for item in options] == ['HD-Digital', 'SD-Digital']
+
+    assert not quality.record_candidate_selection(
+        '123', 'https://example/release', 'SD-Digital', '10 MB', 'GC-Main',
+        database, only_if_empty=True,
+    )
+    attempt = database.selectone(
+        'SELECT candidate_variant,candidate_bytes FROM quality_upgrade_attempts'
+    ).fetchone()
+    assert attempt['candidate_variant'] == 'HD-Digital'
+    assert attempt['candidate_bytes'] == 56 * 1024 * 1024

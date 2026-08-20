@@ -894,7 +894,7 @@ def _record_quality_options(issueid, mainlink, valid_links):
         )
 
 
-def _record_quality_selection(issueid, mainlink, link):
+def _record_quality_selection(issueid, mainlink, link, only_if_empty=False):
     try:
         from mylar import quality
         variant = str(link.get('site_type') or 'normal').split(':', 1)[0]
@@ -904,6 +904,7 @@ def _record_quality_selection(issueid, mainlink, link):
             variant,
             link.get('size'),
             link_type_for_site(link.get('site')),
+            only_if_empty=only_if_empty,
         )
     except Exception as error:
         logger.warn(
@@ -4525,7 +4526,8 @@ class GC(object):
             if not tmp_links:
                 if original_links:
                     _record_quality_selection(
-                        self.issueid, mainlink, original_links[0]
+                        self.issueid, mainlink, original_links[0],
+                        only_if_empty=True,
                     )
                 logger.info(
                     '[QUALITY-UPGRADE] No source HD-Digital or unlabelled '

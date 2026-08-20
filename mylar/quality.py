@@ -524,11 +524,14 @@ def record_candidate_options(issueid, candidate_url, options, database=None):
 
 
 def record_candidate_selection(
-    issueid, candidate_url, variant, size, link_type, database=None
+    issueid, candidate_url, variant, size, link_type, database=None,
+    only_if_empty=False,
 ):
     database = ensure_schema(database)
     attempt = active_upgrade(issueid, database)
     if not attempt:
+        return False
+    if only_if_empty and attempt['candidate_variant']:
         return False
     variant = str(variant or 'normal')
     candidate_bytes = _size_bytes(size)
