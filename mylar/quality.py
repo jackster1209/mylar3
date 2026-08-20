@@ -384,6 +384,23 @@ def discover_candidates(database=None):
     actions = ['upgrade_first', 'upgrade_likely']
     if config['include_compare']:
         actions.append('compare_release')
+    database.action(
+        "UPDATE library_quality SET available_count=0,candidate_title=NULL,"
+        "candidate_url=NULL,candidate_provider=NULL,candidate_variant=NULL,"
+        "candidate_bytes=NULL,candidate_options_json=NULL,"
+        "automation_status='duplicate_copy' WHERE present=1 "
+        "AND path LIKE '%/StoryArcs/%'"
+    )
+    inactive_marks = ','.join('?' for _ in actions)
+    database.action(
+        "UPDATE library_quality SET available_count=0,candidate_title=NULL,"
+        "candidate_url=NULL,candidate_provider=NULL,candidate_variant=NULL,"
+        "candidate_bytes=NULL,candidate_options_json=NULL,"
+        "automation_status=upgrade_action WHERE present=1 "
+        "AND path NOT LIKE '%%/StoryArcs/%%' AND upgrade_action NOT IN (%s)"
+        % inactive_marks,
+        actions,
+    )
     marks = ','.join('?' for _ in actions)
     candidate_issueids = (
         "SELECT IssueID FROM library_quality WHERE present=1 "
@@ -483,6 +500,7 @@ def refresh_candidate_paths(
         "q.present=1",
         "q.candidate_url IS NOT NULL",
         "q.candidate_provider IN ('DDL(GetComics)','GetComics')",
+        "q.upgrade_action IN ('upgrade_first','upgrade_likely','compare_release')",
     ]
     args = []
     if issueid is not None:
@@ -1084,6 +1102,7 @@ def automatic_candidates(database=None, limit=3):
     return database.select(
         "SELECT q.IssueID FROM library_quality q "
         "WHERE q.present=1 AND q.available_count>0 AND q.automation_status='available' "
+        "AND q.upgrade_action IN ('upgrade_first','upgrade_likely','compare_release') "
         "AND q.path NOT LIKE '%/StoryArcs/%' "
         "GROUP BY q.IssueID "
         "ORDER BY CASE q.upgrade_action WHEN 'upgrade_first' THEN 0 "

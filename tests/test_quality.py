@@ -276,6 +276,55 @@ def test_automatic_candidates_skip_candidate_on_discovery_cooldown():
     assert [row['IssueID'] for row in rows] == ['2']
 
 
+def test_automatic_candidates_skip_stale_probably_keep_row():
+    database = Database()
+    quality.ensure_schema(database)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '1', 'present': 1, 'available_count': 1,
+            'automation_status': 'available', 'upgrade_action': 'probably_keep',
+            'median_short_edge': 2000,
+        },
+        {'path': '/comics/keeper.cbz'},
+    )
+
+    assert quality.automatic_candidates(database, 3) == []
+
+
+def test_discovery_clears_inactive_and_storyarc_candidate_metadata():
+    database = Database()
+    quality.ensure_schema(database)
+    for path, action in (
+        ('/comics/keeper.cbz', 'probably_keep'),
+        ('/comics/StoryArcs/Event/001-example.cbz', 'compare_release'),
+    ):
+        database.upsert(
+            'library_quality',
+            {
+                'IssueID': path, 'present': 1, 'scan_status': 'ok',
+                'upgrade_action': action, 'available_count': 1,
+                'candidate_url': 'https://getcomics.org/stale/',
+                'candidate_provider': 'DDL(GetComics)',
+                'automation_status': 'available',
+            },
+            {'path': path},
+        )
+
+    quality.discover_candidates(database)
+
+    keeper = database.selectone(
+        "SELECT candidate_url,available_count,automation_status "
+        "FROM library_quality WHERE path='/comics/keeper.cbz'"
+    ).fetchone()
+    storyarc = database.selectone(
+        "SELECT candidate_url,available_count,automation_status "
+        "FROM library_quality WHERE path LIKE '%/StoryArcs/%'"
+    ).fetchone()
+    assert tuple(keeper) == (None, 0, 'probably_keep')
+    assert tuple(storyarc) == (None, 0, 'duplicate_copy')
+
+
 def test_automatic_candidates_deduplicate_issue_and_ignore_storyarc_copy():
     database = Database()
     quality.ensure_schema(database)
