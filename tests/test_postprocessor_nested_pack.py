@@ -47,3 +47,23 @@ def test_nested_comic_file_rejects_missing_file(tmp_path):
     }
 
     assert PostProcessor._nested_comic_file(parsed) is None
+
+
+def test_cover_only_release_checks_filename_and_subdirectory():
+    assert PostProcessor._cover_only_release({
+        'series_name': 'New Avengers',
+        'comicfilename': (
+            'New Avengers 001 (Blank Cover Variant) (Cover ONLY).cbz'
+        ),
+        'sub': 'Variant Covers',
+    })
+    assert PostProcessor._cover_only_release({
+        'series_name': 'Example Covers Only',
+        'comicfilename': 'Example 001.cbz',
+        'sub': None,
+    })
+    assert not PostProcessor._cover_only_release({
+        'series_name': 'New Avengers',
+        'comicfilename': 'New Avengers 001 (Digital).cbr',
+        'sub': None,
+    })

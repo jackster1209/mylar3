@@ -63,6 +63,15 @@ def _nested_comic_file(fl):
     return candidate if os.path.isfile(candidate) else None
 
 
+def _cover_only_release(fl):
+    """Identify provider files that contain covers but no comic pages."""
+    text = ' '.join(str(fl.get(key) or '') for key in (
+        'series_name', 'comicfilename', 'sub'
+    ))
+    normalized = re.sub(r'[\s_\.\-]+', '', text).casefold()
+    return 'coveronly' in normalized or 'coversonly' in normalized
+
+
 def _manual_issue_lookup(myDB, issueid, comicid=None):
     """Resolve an embedded issue ID against regular issues, then annuals."""
     comic_filter = ''
@@ -969,12 +978,20 @@ class PostProcessor(object):
                 manual_arclist = []
                 oneoff_issuelist = []
                 manual_list = []
+                active_quality_upgrade = bool(
+                    self.issueid is not None
+                    and quality.active_upgrade(self.issueid, myDB)
+                )
                 for fl in filelist['comiclist']:
-                    if all([fl['series_name'] is not None, fl['series_name'] != '']) and mylar.CONFIG.IGNORE_COVERS is True:
-                        cvchk = re.sub(r'[\s\s+\_\.]', '', fl['series_name']).lower()
-                        if any(['coveronly' in cvchk, 'coversonly' in cvchk]):
-                            logger.fdebug('Cover only detected. Ignoring result.')
-                            continue
+                    if _cover_only_release(fl) and (
+                        mylar.CONFIG.IGNORE_COVERS is True
+                        or active_quality_upgrade
+                    ):
+                        logger.info(
+                            '[QUALITY-UPGRADE] Cover-only pack member ignored: %s',
+                            fl.get('comicfilename'),
+                        )
+                        continue
 
                     if os.path.isfile(fl['comiclocation']):
                         full_filename = fl['comiclocation']

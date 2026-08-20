@@ -202,6 +202,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   identity, bounded page-count, and measurable image-dimension checks before Mylar's
   atomic file operation can replace the current copy. Rejected candidates
   leave the original in place and restore the issue's Downloaded status.
+  Multi-file packs ignore provider entries explicitly labelled cover-only,
+  even when cover filtering is disabled globally, so a variant-cover scan
+  cannot outrank the real digital issue during an upgrade.
 - Implausibly expanded archives are treated as collected editions, rolled-back
   releases enter the normal retry cooldown, and StoryArc duplicates never
   become independent automatic-upgrade work.
