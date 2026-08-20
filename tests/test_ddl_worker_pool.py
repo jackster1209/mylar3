@@ -761,6 +761,10 @@ def test_startup_recovers_downloads_and_cached_postprocessing(
     assert recovered == {'downloads': 1, 'postprocessing': 1}
     assert 'i.ComicID=d.comicid' in fake_db.completed_query
     assert 'a.ComicID=d.comicid' in fake_db.completed_query
+    assert 'quality_upgrade_attempts' in fake_db.completed_query
+    assert "q.state IN ('searching','snatched','validating')" in (
+        fake_db.completed_query
+    )
     payload = download_queue.get_nowait()
     assert payload['id'] == '100-comic'
     assert payload['comicinfo'][0]['IssueNumber'] == '1'

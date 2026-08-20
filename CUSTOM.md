@@ -149,6 +149,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   restarts, and streams only that member. Changed, ambiguous, collected-edition,
   or non-comic members fail closed; unrelated archive contents never enter the
   download cache or post-processing queue.
+- Startup recovery also resumes a completed DDL file whose issue deliberately
+  remained `Downloaded` during an active quality-upgrade attempt. It searches
+  both the downloader's suffixed name and the clean post-processing name, so a
+  restart between download and validation cannot strand an upgrade as
+  `Snatched`.
 - One-shots retain their issue number for predictable URL probes, try both
   current year-suffixed and legacy no-year release URLs, and allow a narrowly
   validated publisher-title alias when only a common branding adjective

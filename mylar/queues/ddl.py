@@ -229,7 +229,11 @@ def recover_persisted_downloads(queue, pp_queue):
         "UNION ALL "
         "SELECT d.* FROM ddl_info d JOIN annuals a ON a.IssueID=d.issueid "
         "AND a.ComicID=d.comicid "
-        "WHERE d.status='Completed' AND a.Status='Snatched'"
+        "WHERE d.status='Completed' AND a.Status='Snatched' "
+        "UNION "
+        "SELECT d.* FROM ddl_info d WHERE d.status='Completed' AND EXISTS ("
+        "SELECT 1 FROM quality_upgrade_attempts q WHERE q.IssueID=d.issueid "
+        "AND q.state IN ('searching','snatched','validating'))"
     )
     seen_paths = set()
     for item in completed:
