@@ -451,12 +451,6 @@ def discover_candidates(database=None):
                 [str(row['IssueID']), best['source_url']],
             ).fetchone()
         status = 'available' if eligible else ('cooldown' if matches else 'not_available')
-        if best and not eligible:
-            path_status = candidate_path_summary(
-                issueid, best['source_url'], database
-            )['status']
-            if path_status in ('live_unhandled', 'temporary', 'available'):
-                status = path_status
         database.action(
             "UPDATE library_quality SET last_checked_at=?,available_count=?,"
             "candidate_title=?,candidate_url=?,candidate_provider=?,"

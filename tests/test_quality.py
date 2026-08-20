@@ -353,6 +353,13 @@ def test_discovery_cools_down_rolled_back_release():
         "'/comics/example.cbz',?,?)",
         [quality._now(), quality._now()],
     )
+    quality.record_candidate_paths(
+        '123', 'https://example/release', [{
+            'variant': 'HD-Digital', 'host': 'pixeldrain',
+            'link_type': 'GC-Pixel', 'wrapper_url': 'https://gc/pixel',
+            'native_supported': True, 'availability_state': 'advertised',
+        }], database,
+    )
 
     result = quality.discover_candidates(database)
 
