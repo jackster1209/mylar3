@@ -408,13 +408,17 @@ def discover_candidates(database=None):
             ).fetchone()
         status = 'available' if eligible else ('cooldown' if matches else 'not_available')
         database.action(
-            'UPDATE library_quality SET last_checked_at=?,available_count=?,candidate_title=?,candidate_url=?,candidate_provider=?,candidate_variant=?,candidate_bytes=?,candidate_options_json=?,automation_status=? WHERE path=?',
+            "UPDATE library_quality SET last_checked_at=?,available_count=?,"
+            "candidate_title=?,candidate_url=?,candidate_provider=?,"
+            "candidate_variant=?,candidate_bytes=?,candidate_options_json=?,"
+            "automation_status=? WHERE IssueID=? AND present=1 "
+            "AND path NOT LIKE '%/StoryArcs/%'",
             [checked, len(matches), best['title'] if best else None, best['source_url'] if best else None,
              best['provider'] if best else None,
              prior['candidate_variant'] if prior else None,
              prior['candidate_bytes'] if prior else None,
              prior['candidate_options_json'] if prior else None,
-             status, row['path']],
+             status, issueid],
         )
         available += int(bool(eligible))
     return {

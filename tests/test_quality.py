@@ -350,6 +350,11 @@ def test_discovery_uses_metadata_complete_copy_for_duplicate_issueid():
         "SELECT candidate_url FROM library_quality WHERE year='2024'"
     ).fetchone()
     assert row['candidate_url'] == 'https://example/right'
+    duplicate = database.selectone(
+        "SELECT candidate_url,automation_status FROM library_quality WHERE year=''"
+    ).fetchone()
+    assert duplicate['candidate_url'] == 'https://example/right'
+    assert duplicate['automation_status'] == 'available'
 
 
 def test_discovery_rotates_to_another_release_during_variant_cooldown():
