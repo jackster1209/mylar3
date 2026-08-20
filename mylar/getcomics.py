@@ -826,6 +826,91 @@ def _without_failed_getcomics_links(downloads, link_type_failure):
     ]
 
 
+def _quality_upgrade_downloads(downloads):
+    """Keep automatic upgrades on a genuine HD source when one is advertised.
+
+    HD-Upscaled is intentionally not treated as a source-quality improvement.
+    An unlabelled release remains eligible for the final image-dimension gate,
+    but a page that advertises only SD/upscaled variants is not downloaded as
+    an automatic upgrade.
+    """
+    hd = [
+        item for item in downloads
+        if str(item.get('site_type', '')).startswith('HD-Digital:')
+    ]
+    if hd:
+        return hd, 'HD-Digital'
+    normal = [
+        item for item in downloads
+        if str(item.get('site_type', '')).startswith('normal:')
+    ]
+    if normal:
+        return normal, 'normal'
+    return [], None
+
+
+def _prefer_release_url(candidates, preferred_url):
+    if not preferred_url:
+        return candidates
+    preferred = str(preferred_url).rstrip('/')
+    return sorted(
+        candidates,
+        key=lambda item: 0
+        if _release_candidate_key(item) == preferred else 1,
+    )
+
+
+def _active_quality_candidate(issueid):
+    if not issueid:
+        return None
+    try:
+        from mylar import quality
+        return quality.active_upgrade(issueid)
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Unable to read active candidate context: %s',
+            error,
+        )
+        return None
+
+
+def _record_quality_options(issueid, mainlink, valid_links):
+    try:
+        from mylar import quality
+        options = []
+        for variant, section in valid_links.items():
+            links = section.get('links') or []
+            if not links:
+                continue
+            options.append({
+                'variant': variant,
+                'size': section.get('size') or links[0].get('size'),
+                'hosts': [link.get('site') for link in links if link.get('site')],
+            })
+        quality.record_candidate_options(issueid, mainlink, options)
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Unable to record advertised variants: %s', error
+        )
+
+
+def _record_quality_selection(issueid, mainlink, link):
+    try:
+        from mylar import quality
+        variant = str(link.get('site_type') or 'normal').split(':', 1)[0]
+        quality.record_candidate_selection(
+            issueid,
+            mainlink,
+            variant,
+            link.get('size'),
+            link_type_for_site(link.get('site')),
+        )
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Unable to record selected variant: %s', error
+        )
+
+
 def getcomics_candidate_failure(link_type, link):
     """Return a log-safe identity for one failed GetComics mirror."""
     candidate_key = None
@@ -2478,6 +2563,13 @@ class GC(object):
 
         try:
             prefer_pack = _prefer_pack_search(is_info)
+            quality_candidate = _active_quality_candidate(
+                self.issueid or (is_info or {}).get('IssueID')
+            )
+            preferred_release_url = (
+                quality_candidate['candidate_url']
+                if quality_candidate else None
+            )
             failed_releases = _failed_release_keys(
                 self.issueid or (is_info or {}).get('IssueID'),
                 self.comicid or (is_info or {}).get('ComicID'),
@@ -2549,6 +2641,9 @@ class GC(object):
                 catalog_matches,
                 failed_releases,
                 prefer_pack=prefer_pack,
+            )
+            catalog_matches = _prefer_release_url(
+                catalog_matches, preferred_release_url
             )
             if catalog_matches and not _release_candidate_is_failed(
                 catalog_matches[0], failed_releases
@@ -4384,6 +4479,10 @@ class GC(object):
                     valid_links.setdefault('normal', {'series': series})
                     valid_links['normal']['links'] = legacy_links
 
+        quality_upgrade = _active_quality_candidate(self.issueid)
+        if quality_upgrade:
+            _record_quality_options(self.issueid, mainlink, valid_links)
+
         tmp_links = []
         tmp_sites = []
         site_position = {}
@@ -4419,6 +4518,34 @@ class GC(object):
                site_position[d_site] = cntr
                logger.fdebug('%s -- %s' % (d_site, a['series']))
                cntr +=1
+
+        if quality_upgrade and pack is not True:
+            original_links = tmp_links
+            tmp_links, required_variant = _quality_upgrade_downloads(tmp_links)
+            if not tmp_links:
+                if original_links:
+                    _record_quality_selection(
+                        self.issueid, mainlink, original_links[0]
+                    )
+                logger.info(
+                    '[QUALITY-UPGRADE] No source HD-Digital or unlabelled '
+                    'candidate is available on %s; refusing SD/upscaled '
+                    'fallback.',
+                    mainlink,
+                )
+                return {
+                    'success': False,
+                    'links_exhausted': link_type_failure,
+                }
+            tmp_sites = [item['site_type'] for item in tmp_links]
+            site_position = {
+                item['site_type']: position
+                for position, item in enumerate(tmp_links)
+            }
+            logger.info(
+                '[QUALITY-UPGRADE] Restricting %s to %s across %s mirror(s).',
+                mainlink, required_variant, len(tmp_links),
+            )
 
         if pack is True:
             first = comicinfo[0]
@@ -4763,6 +4890,9 @@ class GC(object):
         else:
             logger.info('No valid items available that I am able to download from. Not downloading...')
             return {'success': False, 'links_exhausted': link_type_failure}
+
+        if quality_upgrade:
+            _record_quality_selection(self.issueid, mainlink, link)
 
         dl_selection = link['site']
 

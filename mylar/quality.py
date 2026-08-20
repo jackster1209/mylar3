@@ -55,6 +55,8 @@ def ensure_schema(database=None):
         'upgrade_action TEXT, present INTEGER DEFAULT 1, scanned_at TEXT, '
         'last_checked_at TEXT, available_count INTEGER DEFAULT 0, '
         'candidate_title TEXT, candidate_url TEXT, candidate_provider TEXT, '
+        'candidate_variant TEXT, candidate_bytes INTEGER, '
+        'candidate_options_json TEXT, '
         'automation_status TEXT, last_attempt_at TEXT, last_upgraded_at TEXT)'
     )
     database.action(
@@ -67,6 +69,8 @@ def ensure_schema(database=None):
         'CREATE TABLE IF NOT EXISTS quality_upgrade_attempts('
         'id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, state TEXT NOT NULL, '
         'candidate_provider TEXT, candidate_url TEXT, candidate_title TEXT, '
+        'candidate_variant TEXT, candidate_bytes INTEGER, '
+        'candidate_release_key TEXT, candidate_options_json TEXT, '
         'baseline_path TEXT NOT NULL, backup_path TEXT, baseline_json TEXT, '
         'candidate_json TEXT, reason TEXT, created_at TEXT NOT NULL, finished_at TEXT)'
     )
@@ -78,6 +82,29 @@ def ensure_schema(database=None):
         'max_auto_upgrades INTEGER NOT NULL DEFAULT 3, '
         'backup_retention_days INTEGER NOT NULL DEFAULT 30)'
     )
+    for table, columns in (
+        ('library_quality', (
+            ('candidate_variant', 'TEXT'),
+            ('candidate_bytes', 'INTEGER'),
+            ('candidate_options_json', 'TEXT'),
+        )),
+        ('quality_upgrade_attempts', (
+            ('candidate_variant', 'TEXT'),
+            ('candidate_bytes', 'INTEGER'),
+            ('candidate_release_key', 'TEXT'),
+            ('candidate_options_json', 'TEXT'),
+        )),
+    ):
+        existing = {
+            row['name'] if hasattr(row, 'keys') else row[1]
+            for row in database.select('PRAGMA table_info(%s)' % table)
+        }
+        for column, column_type in columns:
+            if column not in existing:
+                database.action(
+                    'ALTER TABLE %s ADD COLUMN %s %s'
+                    % (table, column, column_type)
+                )
     database.action(
         'INSERT OR IGNORE INTO quality_settings('
         'id,monitor_enabled,auto_upgrade,include_compare,scan_interval_hours,'
@@ -249,6 +276,41 @@ def _normalize(value):
     return ' '.join(re.findall(r'[a-z0-9]+', str(value or '').lower()))
 
 
+def _parse_timestamp(value):
+    if not value:
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed
+
+
+def _recent_candidate_attempts(database, issueid, cooldown_hours):
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+        hours=max(24, int(cooldown_hours))
+    )
+    rows = database.select(
+        "SELECT candidate_url,candidate_variant,state,finished_at "
+        "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
+        "('rejected','download_failed','not_available','completed') "
+        "ORDER BY id DESC",
+        [str(issueid)],
+    )
+    suppressed = set()
+    for attempt in rows:
+        # Pre-variant history gets one migration retry so an old SD fallback
+        # cannot permanently hide a currently advertised HD release.
+        if not attempt['candidate_url'] or not attempt['candidate_variant']:
+            continue
+        finished = _parse_timestamp(attempt['finished_at'])
+        if finished is None or finished >= cutoff:
+            suppressed.add(str(attempt['candidate_url']).rstrip('/'))
+    return suppressed
+
+
 def _release_matches(row, title):
     if re.search(r'\b\d+\s*[-–—]\s*\d+\b', str(title or '')):
         return False
@@ -307,13 +369,33 @@ def discover_candidates(database=None):
             query = 'SELECT provider,source_url,title,published_date FROM provider_catalog WHERE ' + ' AND '.join('normalized_title LIKE ?' for _ in tokens) + ' ORDER BY published_date DESC LIMIT 80'
             candidates = database.select(query, ['%%%s%%' % token for token in tokens])
         matches = [item for item in candidates if _release_matches(row, item['title'])]
-        best = matches[0] if matches else None
-        database.action(
-            'UPDATE library_quality SET last_checked_at=?,available_count=?,candidate_title=?,candidate_url=?,candidate_provider=?,automation_status=? WHERE path=?',
-            [checked, len(matches), best['title'] if best else None, best['source_url'] if best else None,
-             best['provider'] if best else None, 'available' if best else 'not_available', row['path']],
+        suppressed = _recent_candidate_attempts(
+            database, row['IssueID'], config['scan_interval_hours']
         )
-        available += int(bool(best))
+        eligible = [
+            item for item in matches
+            if str(item['source_url']).rstrip('/') not in suppressed
+        ]
+        best = (eligible or matches or [None])[0]
+        prior = None
+        if best:
+            prior = database.selectone(
+                "SELECT candidate_variant,candidate_bytes,candidate_options_json "
+                "FROM quality_upgrade_attempts WHERE IssueID=? AND candidate_url=? "
+                "ORDER BY id DESC LIMIT 1",
+                [str(row['IssueID']), best['source_url']],
+            ).fetchone()
+        status = 'available' if eligible else ('cooldown' if matches else 'not_available')
+        database.action(
+            'UPDATE library_quality SET last_checked_at=?,available_count=?,candidate_title=?,candidate_url=?,candidate_provider=?,candidate_variant=?,candidate_bytes=?,candidate_options_json=?,automation_status=? WHERE path=?',
+            [checked, len(matches), best['title'] if best else None, best['source_url'] if best else None,
+             best['provider'] if best else None,
+             prior['candidate_variant'] if prior else None,
+             prior['candidate_bytes'] if prior else None,
+             prior['candidate_options_json'] if prior else None,
+             status, row['path']],
+        )
+        available += int(bool(eligible))
     return {'checked': len(rows), 'available': available, 'include_compare': bool(config['include_compare'])}
 
 
@@ -406,6 +488,70 @@ def active_upgrade(issueid, database=None):
         "SELECT * FROM quality_upgrade_attempts WHERE IssueID=? AND state IN ('searching','snatched','validating') ORDER BY id DESC LIMIT 1",
         [str(issueid)],
     ).fetchone()
+
+
+def _size_bytes(value):
+    match = re.search(r'(\d+(?:\.\d+)?)\s*(KB|MB|GB)', str(value or ''), re.I)
+    if not match:
+        return None
+    scale = {'KB': 1024, 'MB': 1024 ** 2, 'GB': 1024 ** 3}
+    return round(float(match.group(1)) * scale[match.group(2).upper()])
+
+
+def record_candidate_options(issueid, candidate_url, options, database=None):
+    database = ensure_schema(database)
+    attempt = active_upgrade(issueid, database)
+    if not attempt:
+        return False
+    clean = []
+    for option in options or []:
+        clean.append({
+            'variant': str(option.get('variant') or 'normal'),
+            'size': str(option.get('size') or '').strip(),
+            'bytes': _size_bytes(option.get('size')),
+            'hosts': sorted(set(option.get('hosts') or [])),
+        })
+    payload = json.dumps(clean, sort_keys=True)
+    database.action(
+        'UPDATE quality_upgrade_attempts SET candidate_options_json=? WHERE id=?',
+        [payload, attempt['id']],
+    )
+    database.action(
+        'UPDATE library_quality SET candidate_options_json=? WHERE path=?',
+        [payload, attempt['baseline_path']],
+    )
+    return True
+
+
+def record_candidate_selection(
+    issueid, candidate_url, variant, size, link_type, database=None
+):
+    database = ensure_schema(database)
+    attempt = active_upgrade(issueid, database)
+    if not attempt:
+        return False
+    variant = str(variant or 'normal')
+    candidate_bytes = _size_bytes(size)
+    release_key = hashlib.sha256(
+        ('%s|%s|%s' % (
+            str(candidate_url or '').rstrip('/'),
+            variant.casefold(),
+            candidate_bytes or str(size or '').strip().casefold(),
+        )).encode('utf-8')
+    ).hexdigest()
+    database.action(
+        'UPDATE quality_upgrade_attempts SET candidate_url=?,candidate_variant=?,candidate_bytes=?,candidate_release_key=? WHERE id=?',
+        [candidate_url, variant, candidate_bytes, release_key, attempt['id']],
+    )
+    database.action(
+        'UPDATE library_quality SET candidate_url=?,candidate_variant=?,candidate_bytes=? WHERE path=?',
+        [candidate_url, variant, candidate_bytes, attempt['baseline_path']],
+    )
+    logger.info(
+        '[QUALITY-UPGRADE] Selected %s candidate (%s) for IssueID %s via %s.',
+        variant, str(size or 'unknown size').strip(), issueid, link_type,
+    )
+    return True
 
 
 def download_failed(issueid, reason, database=None):
@@ -531,9 +677,6 @@ def automatic_candidates(database=None, limit=3):
     return database.select(
         "SELECT q.IssueID FROM library_quality q "
         "WHERE q.present=1 AND q.available_count>0 AND q.automation_status='available' "
-        "AND NOT EXISTS (SELECT 1 FROM quality_upgrade_attempts a "
-        "WHERE a.IssueID=q.IssueID AND a.candidate_url=q.candidate_url "
-        "AND a.state IN ('rejected','download_failed','not_available','completed')) "
         "ORDER BY CASE q.upgrade_action WHEN 'upgrade_first' THEN 0 "
         "WHEN 'upgrade_likely' THEN 1 ELSE 2 END,q.median_short_edge ASC LIMIT ?",
         [max(1, int(limit))],

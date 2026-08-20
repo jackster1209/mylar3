@@ -513,7 +513,11 @@ def search_init(
                     release_key,
                     outcome_provider,
                     searchmode,
-                    manual=manual,
+                    # A quality run is already bounded by its own per-release
+                    # cooldown and must be able to inspect newly advertised
+                    # variants even when the ordinary issue search recently
+                    # recorded a provider outcome.
+                    manual=manual or upgrade,
                 ):
                     logger.info(
                         '[PROVIDER-OUTCOME] Skipping %s for IssueID %s until its '

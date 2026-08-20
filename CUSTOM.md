@@ -186,6 +186,15 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   page keeps the candidate, attempt, rejection reason, backup, and completion
   history visible; expired upgrade backups are pruned on the configured
   retention period.
+- GetComics upgrade searches persist every advertised variant and size for the
+  Quality comparison view. When a page offers HD-Digital, mirror retries remain
+  restricted to that source release and never fall through to SD-Digital or an
+  upscaled file. Unlabelled releases can still pass the measured final gate.
+- Rejected, unavailable, and failed release pages use the configured scan
+  interval as a retry cooldown instead of being excluded forever. Discovery
+  advances to another exact indexed release when one is cooling down, while
+  pre-variant attempt history receives one migration retry so an earlier SD
+  fallback cannot hide a newly advertised HD source.
 
 ## Notifications and operator signals
 

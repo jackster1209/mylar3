@@ -88,6 +88,47 @@ def test_jdownloader_only_mirrors_are_not_sent_to_native_ddl():
 
 
 @pytest.mark.unit
+def test_quality_upgrade_keeps_hd_digital_across_mirror_retries():
+    downloads = [
+        {'site_type': 'HD-Digital:pixeldrain', 'site': 'pixeldrain'},
+        {'site_type': 'HD-Digital:mediafire', 'site': 'mediafire'},
+        {'site_type': 'SD-Digital:mediafire', 'site': 'mediafire'},
+        {'site_type': 'HD-Upscaled:mega', 'site': 'mega'},
+    ]
+
+    selected, variant = getcomics._quality_upgrade_downloads(downloads)
+
+    assert variant == 'HD-Digital'
+    assert [item['site'] for item in selected] == ['pixeldrain', 'mediafire']
+
+
+@pytest.mark.unit
+def test_quality_upgrade_allows_unlabelled_but_refuses_sd_or_upscaled_only():
+    normal = [{'site_type': 'normal:pixeldrain', 'site': 'pixeldrain'}]
+    lower = [
+        {'site_type': 'SD-Digital:mediafire', 'site': 'mediafire'},
+        {'site_type': 'HD-Upscaled:mega', 'site': 'mega'},
+    ]
+
+    assert getcomics._quality_upgrade_downloads(normal) == (normal, 'normal')
+    assert getcomics._quality_upgrade_downloads(lower) == ([], None)
+
+
+@pytest.mark.unit
+def test_quality_candidate_url_is_prioritized_without_hiding_alternatives():
+    candidates = [
+        {'entry': {'link': 'https://example.test/new'}},
+        {'entry': {'link': 'https://example.test/older'}},
+    ]
+
+    ordered = getcomics._prefer_release_url(
+        candidates, 'https://example.test/older/'
+    )
+
+    assert ordered == [candidates[1], candidates[0]]
+
+
+@pytest.mark.unit
 def test_weekly_pack_source_uses_wednesday_after_comicvine_store_date():
     assert getcomics._weekly_pack_source_urls({
         'StoreDate': '2023-12-05',

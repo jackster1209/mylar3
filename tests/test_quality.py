@@ -194,7 +194,7 @@ def test_download_failure_restores_issue_and_discards_backup(tmp_path, monkeypat
     assert not backup.exists()
 
 
-def test_automatic_candidates_skip_same_rejected_release():
+def test_automatic_candidates_skip_candidate_on_discovery_cooldown():
     database = Database()
     quality.ensure_schema(database)
     common = {
@@ -204,7 +204,7 @@ def test_automatic_candidates_skip_same_rejected_release():
     }
     database.upsert(
         'library_quality',
-        dict(common, IssueID='1', candidate_url='https://example/old'),
+        dict(common, IssueID='1', candidate_url='https://example/old', automation_status='cooldown'),
         {'path': '/comics/old.cbz'},
     )
     database.upsert(
@@ -212,11 +212,98 @@ def test_automatic_candidates_skip_same_rejected_release():
         dict(common, IssueID='2', candidate_url='https://example/new'),
         {'path': '/comics/new.cbz'},
     )
-    database.action(
-        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,baseline_path,created_at) VALUES('1','rejected','https://example/old','/comics/old.cbz',?)",
-        [quality._now()],
-    )
-
     rows = quality.automatic_candidates(database, 3)
 
     assert [row['IssueID'] for row in rows] == ['2']
+
+
+def test_discovery_rotates_to_another_release_during_variant_cooldown():
+    database = Database()
+    quality.ensure_schema(database)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'series': 'Example', 'issue_number': '7',
+            'year': '2024', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'upgrade_first',
+        },
+        {'path': '/comics/example.cbz'},
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics','https://example/new','Example #7 (2024)','example 7 2024','2024-03-02')"
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics','https://example/older','Example #7 (2024)','example 7 2024','2024-03-01')"
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,candidate_variant,baseline_path,created_at,finished_at) VALUES('123','rejected','https://example/new','HD-Digital','/comics/example.cbz',?,?)",
+        [quality._now(), quality._now()],
+    )
+
+    result = quality.discover_candidates(database)
+    row = database.selectone(
+        'SELECT candidate_url,available_count,automation_status FROM library_quality'
+    ).fetchone()
+
+    assert result['available'] == 1
+    assert row['candidate_url'] == 'https://example/older'
+    assert row['available_count'] == 2
+    assert row['automation_status'] == 'available'
+
+
+def test_pre_variant_rejection_receives_one_migration_retry():
+    database = Database()
+    quality.ensure_schema(database)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'series': 'Example', 'issue_number': '7',
+            'year': '2024', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'upgrade_first',
+        },
+        {'path': '/comics/example.cbz'},
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics','https://example/release','Example #7 (2024)','example 7 2024','2024-03-01')"
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,baseline_path,created_at,finished_at) VALUES('123','rejected','https://example/release','/comics/example.cbz',?,?)",
+        [quality._now(), quality._now()],
+    )
+
+    quality.discover_candidates(database)
+
+    row = database.selectone(
+        'SELECT candidate_url,automation_status FROM library_quality'
+    ).fetchone()
+    assert row['candidate_url'] == 'https://example/release'
+    assert row['automation_status'] == 'available'
+
+
+def test_candidate_variant_observation_is_persisted():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO library_quality(path,IssueID,present) VALUES('/comics/example.cbz','123',1)"
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,baseline_path,created_at) VALUES('123','searching','https://example/release','/comics/example.cbz',?)",
+        [quality._now()],
+    )
+
+    assert quality.record_candidate_options('123', 'https://example/release', [
+        {'variant': 'HD-Digital', 'size': '56 MB', 'hosts': ['pixeldrain', 'mediafire']},
+        {'variant': 'SD-Digital', 'size': '10 MB', 'hosts': ['mediafire']},
+    ], database)
+    assert quality.record_candidate_selection(
+        '123', 'https://example/release', 'HD-Digital', '56 MB', 'GC-Pixel', database
+    )
+
+    attempt = database.selectone(
+        'SELECT * FROM quality_upgrade_attempts'
+    ).fetchone()
+    options = json.loads(attempt['candidate_options_json'])
+    assert attempt['candidate_variant'] == 'HD-Digital'
+    assert attempt['candidate_bytes'] == 56 * 1024 * 1024
+    assert attempt['candidate_release_key']
+    assert [item['variant'] for item in options] == ['HD-Digital', 'SD-Digital']

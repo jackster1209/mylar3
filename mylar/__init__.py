@@ -1085,11 +1085,35 @@ def dbcheck():
     c.execute('CREATE TABLE IF NOT EXISTS search_requests(query_id TEXT PRIMARY KEY, query TEXT NOT NULL, normalized_query TEXT NOT NULL, search_type TEXT NOT NULL, mode TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS acquisition_validation(IssueID TEXT PRIMARY KEY, ComicID TEXT, path TEXT, archive_ok INTEGER NOT NULL, metadata_ok INTEGER, page_count INTEGER, status TEXT NOT NULL, reason TEXT, validated_at TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS acquisition_decisions(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, release_key TEXT, provider TEXT, stage TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT, candidate TEXT, created_at TEXT NOT NULL)')
-    c.execute('CREATE TABLE IF NOT EXISTS library_quality(path TEXT PRIMARY KEY, IssueID TEXT, ComicID TEXT, series TEXT, issue_number TEXT, year TEXT, publisher TEXT, archive_bytes INTEGER, page_count INTEGER, sample_count INTEGER, median_short_edge INTEGER, median_long_edge INTEGER, minimum_short_edge INTEGER, minimum_long_edge INTEGER, median_megapixels REAL, density REAL, dominant_format TEXT, comicinfo_status TEXT, scan_status TEXT, error TEXT, quality_tier TEXT, upgrade_action TEXT, present INTEGER DEFAULT 1, scanned_at TEXT, last_checked_at TEXT, available_count INTEGER DEFAULT 0, candidate_title TEXT, candidate_url TEXT, candidate_provider TEXT, automation_status TEXT, last_attempt_at TEXT, last_upgraded_at TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS library_quality(path TEXT PRIMARY KEY, IssueID TEXT, ComicID TEXT, series TEXT, issue_number TEXT, year TEXT, publisher TEXT, archive_bytes INTEGER, page_count INTEGER, sample_count INTEGER, median_short_edge INTEGER, median_long_edge INTEGER, minimum_short_edge INTEGER, minimum_long_edge INTEGER, median_megapixels REAL, density REAL, dominant_format TEXT, comicinfo_status TEXT, scan_status TEXT, error TEXT, quality_tier TEXT, upgrade_action TEXT, present INTEGER DEFAULT 1, scanned_at TEXT, last_checked_at TEXT, available_count INTEGER DEFAULT 0, candidate_title TEXT, candidate_url TEXT, candidate_provider TEXT, candidate_variant TEXT, candidate_bytes INTEGER, candidate_options_json TEXT, automation_status TEXT, last_attempt_at TEXT, last_upgraded_at TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS quality_scan_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL, archive_count INTEGER DEFAULT 0, candidate_count INTEGER DEFAULT 0, error TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS quality_upgrade_attempts(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, state TEXT NOT NULL, candidate_provider TEXT, candidate_url TEXT, candidate_title TEXT, baseline_path TEXT NOT NULL, backup_path TEXT, baseline_json TEXT, candidate_json TEXT, reason TEXT, created_at TEXT NOT NULL, finished_at TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS quality_upgrade_attempts(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, state TEXT NOT NULL, candidate_provider TEXT, candidate_url TEXT, candidate_title TEXT, candidate_variant TEXT, candidate_bytes INTEGER, candidate_release_key TEXT, candidate_options_json TEXT, baseline_path TEXT NOT NULL, backup_path TEXT, baseline_json TEXT, candidate_json TEXT, reason TEXT, created_at TEXT NOT NULL, finished_at TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS quality_settings(id INTEGER PRIMARY KEY CHECK(id=1), monitor_enabled INTEGER NOT NULL DEFAULT 1, auto_upgrade INTEGER NOT NULL DEFAULT 0, include_compare INTEGER NOT NULL DEFAULT 1, scan_interval_hours INTEGER NOT NULL DEFAULT 168, max_auto_upgrades INTEGER NOT NULL DEFAULT 3, backup_retention_days INTEGER NOT NULL DEFAULT 30)')
     c.execute('INSERT OR IGNORE INTO quality_settings(id,monitor_enabled,auto_upgrade,include_compare,scan_interval_hours,max_auto_upgrades,backup_retention_days) VALUES(1,1,0,1,168,3,30)')
+    for quality_table, quality_columns in (
+        ('library_quality', (
+            ('candidate_variant', 'TEXT'),
+            ('candidate_bytes', 'INTEGER'),
+            ('candidate_options_json', 'TEXT'),
+        )),
+        ('quality_upgrade_attempts', (
+            ('candidate_variant', 'TEXT'),
+            ('candidate_bytes', 'INTEGER'),
+            ('candidate_release_key', 'TEXT'),
+            ('candidate_options_json', 'TEXT'),
+        )),
+    ):
+        existing_quality_columns = {
+            row[1] for row in c.execute(
+                'PRAGMA table_info(%s)' % quality_table
+            )
+        }
+        for quality_column, quality_type in quality_columns:
+            if quality_column not in existing_quality_columns:
+                c.execute(
+                    'ALTER TABLE %s ADD COLUMN %s %s'
+                    % (quality_table, quality_column, quality_type)
+                )
     c.execute('CREATE TABLE IF NOT EXISTS route_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, route TEXT NOT NULL, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL, errors INTEGER DEFAULT 0)')
     c.execute('CREATE TABLE IF NOT EXISTS sql_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, query_key TEXT NOT NULL, query_sample TEXT, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL)')
     c.execute('CREATE TABLE IF NOT EXISTS maintenance_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL, result TEXT, error TEXT)')
