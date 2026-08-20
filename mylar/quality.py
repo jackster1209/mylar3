@@ -302,14 +302,22 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
         [str(issueid)],
     )
     suppressed = set()
+    pre_variant_counts = {}
     for attempt in rows:
         # Pre-variant history gets one migration retry so an old SD fallback
         # cannot permanently hide a currently advertised HD release.
-        if not attempt['candidate_url'] or not attempt['candidate_variant']:
+        if not attempt['candidate_url']:
             continue
+        candidate_url = str(attempt['candidate_url']).rstrip('/')
+        if not attempt['candidate_variant']:
+            pre_variant_counts[candidate_url] = (
+                pre_variant_counts.get(candidate_url, 0) + 1
+            )
+            if pre_variant_counts[candidate_url] < 2:
+                continue
         finished = _parse_timestamp(attempt['finished_at'])
         if finished is None or finished >= cutoff:
-            suppressed.add(str(attempt['candidate_url']).rstrip('/'))
+            suppressed.add(candidate_url)
     return suppressed
 
 

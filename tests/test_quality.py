@@ -375,6 +375,38 @@ def test_pre_variant_rejection_receives_one_migration_retry():
     assert row['automation_status'] == 'available'
 
 
+def test_pre_variant_release_is_suppressed_after_its_migration_retry():
+    database = Database()
+    quality.ensure_schema(database)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'series': 'Example', 'issue_number': '7',
+            'year': '2024', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'upgrade_first',
+        },
+        {'path': '/comics/example.cbz'},
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics','https://example/release',"
+        "'Example #7 (2024)','example 7 2024','2024-03-01')"
+    )
+    for _ in range(2):
+        database.action(
+            "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+            "baseline_path,created_at,finished_at) VALUES('123','not_available',"
+            "'https://example/release','/comics/example.cbz',?,?)",
+            [quality._now(), quality._now()],
+        )
+
+    quality.discover_candidates(database)
+
+    row = database.selectone(
+        'SELECT automation_status FROM library_quality'
+    ).fetchone()
+    assert row['automation_status'] == 'cooldown'
+
+
 def test_candidate_variant_observation_is_persisted():
     database = Database()
     quality.ensure_schema(database)
