@@ -193,6 +193,16 @@ def test_quality_selection_merges_probed_native_paths(monkeypatch):
     assert links[0]['links'] == 'https://gc/tera'
 
 
+def test_pack_download_year_filter_rejects_explicit_wrong_volume_year():
+    links = [
+        {'site': 'terabox', 'year': '2013'},
+        {'site': 'pixeldrain', 'year': '2011-2012'},
+        {'site': 'download now', 'year': None},
+    ]
+
+    assert getcomics._matching_download_years(links, {'2012'}) == links[1:]
+
+
 def test_normal_download_does_not_override_host_priority_with_terabox(
     monkeypatch,
 ):

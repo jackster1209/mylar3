@@ -957,6 +957,30 @@ def _matching_pack_downloads(downloads, issue_number, series_name=None):
     return matches
 
 
+def _matching_download_years(downloads, expected_years):
+    """Keep unknown years, but reject explicit non-overlapping sections."""
+    expected = {
+        int(year) for year in expected_years or []
+        if re.fullmatch(r'(?:19|20)\d{2}', str(year))
+    }
+    if not expected:
+        return list(downloads)
+    matches = []
+    for download in downloads:
+        years = [
+            int(year) for year in re.findall(
+                r'(?:19|20)\d{2}', str(download.get('year') or '')
+            )
+        ]
+        if not years:
+            matches.append(download)
+            continue
+        first, last = min(years), max(years)
+        if any(first <= year <= last for year in expected):
+            matches.append(download)
+    return matches
+
+
 def _select_split_legacy_pack_download(
     soup, issue_number, series_name=None, include_jd2=False
 ):
@@ -5150,6 +5174,15 @@ class GC(object):
                     variant,
                     {'series': known_link['series'], 'links': []},
                 )
+                if not known_link.get('year'):
+                    section_years = {
+                        str(link.get('year')).strip()
+                        for link in section.get('links', [])
+                        if str(link.get('year') or '').strip()
+                    }
+                    if len(section_years) == 1:
+                        known_link = dict(known_link)
+                        known_link['year'] = section_years.pop()
                 section.setdefault('links', []).append(known_link)
                 existing_urls.add(str(known_link['links']))
             _record_quality_options(self.issueid, mainlink, valid_links)
@@ -5223,6 +5256,37 @@ class GC(object):
 
         if pack is True:
             first = comicinfo[0]
+            expected_years = {
+                str(value)[:4]
+                for value in (
+                    first.get('IssueDate'),
+                    first.get('StoreDate'),
+                    first.get('digitaldate'),
+                    first.get('comyear'),
+                    first.get('ComicYear'),
+                )
+                if re.match(r'^(?:19|20)\d{2}', str(value or ''))
+            }
+            year_matching_links = _matching_download_years(
+                tmp_links, expected_years
+            )
+            if not year_matching_links:
+                logger.warn(
+                    '[DDL-PACK-SAFETY] Download section years do not overlap '
+                    'the watched issue years %s. Refusing to queue the pack.',
+                    sorted(expected_years),
+                )
+                return {
+                    'success': False,
+                    'links_exhausted': link_type_failure,
+                }
+            if len(year_matching_links) != len(tmp_links):
+                logger.info(
+                    '[DDL-PACK-SAFETY] Removed %s download option(s) whose '
+                    'section year does not match the watched issue.',
+                    len(tmp_links) - len(year_matching_links),
+                )
+            tmp_links = year_matching_links
             try:
                 int(str(first.get('IssueNumber')))
                 fractional_issue = False
@@ -5230,17 +5294,6 @@ class GC(object):
                 fractional_issue = True
 
             if fractional_issue:
-                expected_years = {
-                    str(value)[:4]
-                    for value in (
-                        first.get('IssueDate'),
-                        first.get('StoreDate'),
-                        first.get('digitaldate'),
-                        first.get('comyear'),
-                        first.get('ComicYear'),
-                    )
-                    if re.match(r'^(?:19|20)\d{2}', str(value or ''))
-                }
                 remote_matches = []
                 for candidate in tmp_links:
                     if candidate.get('site', '').lower() not in (
@@ -5329,17 +5382,6 @@ class GC(object):
             # before the full-pack span guard rejects an otherwise usable
             # archive. A failed inspection changes nothing: the normal pack
             # safety and mirror-selection paths still run below.
-            expected_years = {
-                str(value)[:4]
-                for value in (
-                    first.get('IssueDate'),
-                    first.get('StoreDate'),
-                    first.get('digitaldate'),
-                    first.get('comyear'),
-                    first.get('ComicYear'),
-                )
-                if re.match(r'^(?:19|20)\d{2}', str(value or ''))
-            }
             for candidate in tmp_links:
                 if candidate.get('site', '').lower() not in (
                     'pixeldrain',

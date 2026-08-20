@@ -246,6 +246,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - The TeraBox downloader accepts already-probed direct HTTPS share URLs on its
   strict official-host allowlist as well as GetComics redirect wrappers. This
   lets issue-scoped path probes hand a verified native route to acquisition.
+- Pack acquisition now checks the actual download section year against the
+  watched issue dates, and probed mirrors inherit that section year. Legacy
+  pages with ambiguous titles can no longer queue an explicit wrong-volume
+  pack such as a 2013 section for a 2012 issue.
 - Implausibly expanded archives are treated as collected editions, rolled-back
   releases enter the normal retry cooldown, and StoryArc duplicates never
   become independent automatic-upgrade work.
