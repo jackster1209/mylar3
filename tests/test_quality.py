@@ -259,6 +259,59 @@ def test_automatic_candidates_skip_candidate_on_discovery_cooldown():
     assert [row['IssueID'] for row in rows] == ['2']
 
 
+def test_automatic_candidates_deduplicate_issue_and_ignore_storyarc_copy():
+    database = Database()
+    quality.ensure_schema(database)
+    common = {
+        'IssueID': '123', 'present': 1, 'available_count': 1,
+        'automation_status': 'available', 'upgrade_action': 'compare_release',
+        'median_short_edge': 1248,
+    }
+    database.upsert(
+        'library_quality', common,
+        {'path': '/comics/Example/Example 1.cbz'},
+    )
+    database.upsert(
+        'library_quality', common,
+        {'path': '/comics/StoryArcs/Example/001-Example 1.cbz'},
+    )
+
+    rows = quality.automatic_candidates(database, 3)
+
+    assert [row['IssueID'] for row in rows] == ['123']
+
+
+def test_discovery_skips_storyarc_duplicate_of_tracked_issue():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics','https://example/release',"
+        "'Example #1 (2024)','example 1 2024','2024-01-01')"
+    )
+    for path in (
+        '/comics/Example/Example 1.cbz',
+        '/comics/StoryArcs/Example/001-Example 1.cbz',
+    ):
+        database.upsert(
+            'library_quality',
+            {
+                'IssueID': '123', 'series': 'Example', 'issue_number': '1',
+                'year': '2024', 'present': 1, 'scan_status': 'ok',
+                'upgrade_action': 'compare_release',
+            },
+            {'path': path},
+        )
+
+    result = quality.discover_candidates(database)
+
+    assert result['checked'] == 1
+    assert result['available'] == 1
+    assert database.selectone(
+        "SELECT automation_status FROM library_quality "
+        "WHERE path LIKE '%/StoryArcs/%'"
+    ).fetchone()[0] is None
+
+
 def test_discovery_rotates_to_another_release_during_variant_cooldown():
     database = Database()
     quality.ensure_schema(database)

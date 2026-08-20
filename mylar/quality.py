@@ -358,7 +358,9 @@ def discover_candidates(database=None):
         actions.append('compare_release')
     marks = ','.join('?' for _ in actions)
     rows = database.select(
-        'SELECT * FROM library_quality WHERE present=1 AND IssueID IS NOT NULL AND scan_status=\'ok\' AND upgrade_action IN (%s)' % marks,
+        "SELECT * FROM library_quality WHERE present=1 AND IssueID IS NOT NULL "
+        "AND scan_status='ok' AND path NOT LIKE '%%/StoryArcs/%%' "
+        'AND upgrade_action IN (%s)' % marks,
         actions,
     )
     available = 0
@@ -448,7 +450,10 @@ def queue_upgrade(issueid, database=None):
     from mylar.queues.search import enqueue_search
     database = ensure_schema(database)
     row = database.selectone(
-        "SELECT q.*,c.ComicName,c.ComicYear,c.Type FROM library_quality q JOIN comics c ON c.ComicID=q.ComicID WHERE q.IssueID=? AND q.present=1 ORDER BY q.scanned_at DESC LIMIT 1",
+        "SELECT q.*,c.ComicName,c.ComicYear,c.Type FROM library_quality q "
+        "JOIN comics c ON c.ComicID=q.ComicID WHERE q.IssueID=? AND q.present=1 "
+        "ORDER BY CASE WHEN q.path LIKE '%/StoryArcs/%' THEN 1 ELSE 0 END, "
+        "q.scanned_at DESC LIMIT 1",
         [str(issueid)],
     ).fetchone()
     if not row:
@@ -468,7 +473,11 @@ def queue_upgrade(issueid, database=None):
         _discard_backup(backup)
         return {'queued': False, 'reason': 'search already queued', 'attempt_id': attempt_id}
     database.action("UPDATE quality_upgrade_attempts SET state='searching' WHERE id=?", [attempt_id])
-    database.action("UPDATE library_quality SET automation_status='searching',last_attempt_at=? WHERE path=?", [_now(), row['path']])
+    database.action(
+        "UPDATE library_quality SET automation_status='searching',last_attempt_at=? "
+        "WHERE IssueID=? AND present=1",
+        [_now(), str(issueid)],
+    )
     return {'queued': True, 'attempt_id': attempt_id, 'backup_path': backup}
 
 
@@ -479,10 +488,18 @@ def search_finished(issueid, found, database=None):
         return
     if found:
         database.action("UPDATE quality_upgrade_attempts SET state='snatched' WHERE id=?", [attempt['id']])
-        database.action("UPDATE library_quality SET automation_status='snatched' WHERE path=?", [attempt['baseline_path']])
+        database.action(
+            "UPDATE library_quality SET automation_status='snatched' "
+            "WHERE IssueID=? AND present=1",
+            [str(issueid)],
+        )
     else:
         database.action("UPDATE quality_upgrade_attempts SET state='not_available',reason='provider search exhausted',finished_at=? WHERE id=?", [_now(), attempt['id']])
-        database.action("UPDATE library_quality SET automation_status='not_available' WHERE path=?", [attempt['baseline_path']])
+        database.action(
+            "UPDATE library_quality SET automation_status='not_available' "
+            "WHERE IssueID=? AND present=1",
+            [str(issueid)],
+        )
         full_attempt = database.selectone('SELECT backup_path FROM quality_upgrade_attempts WHERE id=?', [attempt['id']]).fetchone()
         _discard_backup(full_attempt['backup_path'] if full_attempt else None)
         _restore_downloaded(issueid, database)
@@ -523,8 +540,9 @@ def record_candidate_options(issueid, candidate_url, options, database=None):
         [payload, attempt['id']],
     )
     database.action(
-        'UPDATE library_quality SET candidate_options_json=? WHERE path=?',
-        [payload, attempt['baseline_path']],
+        'UPDATE library_quality SET candidate_options_json=? '
+        'WHERE IssueID=? AND present=1',
+        [payload, str(issueid)],
     )
     return True
 
@@ -553,8 +571,9 @@ def record_candidate_selection(
         [candidate_url, variant, candidate_bytes, release_key, attempt['id']],
     )
     database.action(
-        'UPDATE library_quality SET candidate_variant=?,candidate_bytes=? WHERE path=?',
-        [variant, candidate_bytes, attempt['baseline_path']],
+        'UPDATE library_quality SET candidate_variant=?,candidate_bytes=? '
+        'WHERE IssueID=? AND present=1',
+        [variant, candidate_bytes, str(issueid)],
     )
     logger.info(
         '[QUALITY-UPGRADE] Selected %s candidate (%s) for IssueID %s via %s.',
@@ -573,8 +592,9 @@ def download_failed(issueid, reason, database=None):
         [str(reason), _now(), attempt['id']],
     )
     database.action(
-        "UPDATE library_quality SET automation_status='download_failed' WHERE path=?",
-        [attempt['baseline_path']],
+        "UPDATE library_quality SET automation_status='download_failed' "
+        "WHERE IssueID=? AND present=1",
+        [str(issueid)],
     )
     _discard_backup(attempt['backup_path'])
     _restore_downloaded(issueid, database)
@@ -611,7 +631,11 @@ def validate_replacement(issueid, candidate_path, database=None):
     database.action("UPDATE quality_upgrade_attempts SET state=?,candidate_json=?,reason=?,finished_at=? WHERE id=?", [state, json.dumps(candidate, default=str), '; '.join(reasons) or 'quality improvement verified', None if accepted else _now(), attempt['id']])
     if not accepted:
         _restore_downloaded(issueid, database)
-        database.action("UPDATE library_quality SET automation_status='rejected' WHERE path=?", [attempt['baseline_path']])
+        database.action(
+            "UPDATE library_quality SET automation_status='rejected' "
+            "WHERE IssueID=? AND present=1",
+            [str(issueid)],
+        )
         _discard_backup(attempt['backup_path'])
     return {'upgrade': True, 'accepted': accepted, 'reason': '; '.join(reasons), 'attempt_id': attempt['id'], 'candidate': candidate}
 
@@ -627,6 +651,11 @@ def complete_replacement(issueid, destination, database=None):
     database.upsert('library_quality', values, {'path': str(destination)})
     if os.path.normpath(attempt['baseline_path']) != os.path.normpath(str(destination)):
         database.action('UPDATE library_quality SET present=0 WHERE path=?', [attempt['baseline_path']])
+    database.action(
+        "UPDATE library_quality SET automation_status='duplicate_copy' "
+        "WHERE IssueID=? AND present=1 AND path!=?",
+        [str(issueid), str(destination)],
+    )
     database.action("UPDATE quality_upgrade_attempts SET state='completed',candidate_json=?,reason='replacement installed and re-audited',finished_at=? WHERE id=?", [json.dumps(candidate, default=str), _now(), attempt['id']])
     return True
 
@@ -637,7 +666,11 @@ def fail_replacement(issueid, reason, database=None):
     if not attempt:
         return False
     database.action("UPDATE quality_upgrade_attempts SET state='failed',reason=?,finished_at=? WHERE id=?", [str(reason), _now(), attempt['id']])
-    database.action("UPDATE library_quality SET automation_status='failed' WHERE path=?", [attempt['baseline_path']])
+    database.action(
+        "UPDATE library_quality SET automation_status='failed' "
+        "WHERE IssueID=? AND present=1",
+        [str(issueid)],
+    )
     _restore_downloaded(issueid, database)
     return True
 
@@ -686,6 +719,8 @@ def automatic_candidates(database=None, limit=3):
     return database.select(
         "SELECT q.IssueID FROM library_quality q "
         "WHERE q.present=1 AND q.available_count>0 AND q.automation_status='available' "
+        "AND q.path NOT LIKE '%/StoryArcs/%' "
+        "GROUP BY q.IssueID "
         "ORDER BY CASE q.upgrade_action WHEN 'upgrade_first' THEN 0 "
         "WHEN 'upgrade_likely' THEN 1 ELSE 2 END,q.median_short_edge ASC LIMIT ?",
         [max(1, int(limit))],
