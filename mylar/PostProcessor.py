@@ -72,6 +72,14 @@ def _cover_only_release(fl):
     return 'coveronly' in normalized or 'coversonly' in normalized
 
 
+def _quality_pack_extra_release(fl):
+    """Identify non-story pack extras that must not win an upgrade match."""
+    subdirectory = re.sub(
+        r'[\s_\.\-]+', '', str(fl.get('sub') or '')
+    ).casefold()
+    return _cover_only_release(fl) or 'variantcovers' in subdirectory
+
+
 def _manual_issue_lookup(myDB, issueid, comicid=None):
     """Resolve an embedded issue ID against regular issues, then annuals."""
     comic_filter = ''
@@ -983,12 +991,15 @@ class PostProcessor(object):
                     and quality.active_upgrade(self.issueid, myDB)
                 )
                 for fl in filelist['comiclist']:
-                    if _cover_only_release(fl) and (
-                        mylar.CONFIG.IGNORE_COVERS is True
-                        or active_quality_upgrade
+                    if (
+                        _cover_only_release(fl)
+                        and mylar.CONFIG.IGNORE_COVERS is True
+                    ) or (
+                        active_quality_upgrade
+                        and _quality_pack_extra_release(fl)
                     ):
                         logger.info(
-                            '[QUALITY-UPGRADE] Cover-only pack member ignored: %s',
+                            '[QUALITY-UPGRADE] Non-story pack extra ignored: %s',
                             fl.get('comicfilename'),
                         )
                         continue

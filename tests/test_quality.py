@@ -119,13 +119,18 @@ def test_startup_dbcheck_upgrades_existing_quality_settings(
     ).fetchone()[0] == 24
 
 
-def make_cbz(path: Path, dimensions=(1000, 1500), pages=5, issueid='123'):
+def make_cbz(
+    path: Path, dimensions=(1000, 1500), pages=5, issueid='123',
+    page_names=None,
+):
     image_path = path.parent / ('page-%s.jpg' % path.stem)
     Image.new('RGB', dimensions, 'white').save(image_path, quality=85)
     xml = '<ComicInfo><Series>Example</Series><Number>7</Number><Year>2024</Year><Web>https://comicvine.gamespot.com/issue/4000-%s/</Web></ComicInfo>' % issueid
     with zipfile.ZipFile(path, 'w') as archive:
-        for index in range(pages):
-            archive.write(image_path, '%03d.jpg' % index)
+        for index, page_name in enumerate(
+            page_names or ('%03d.jpg' % index for index in range(pages))
+        ):
+            archive.write(image_path, page_name)
         archive.writestr('ComicInfo.xml', xml)
     image_path.unlink()
 
@@ -191,6 +196,50 @@ def test_replacement_requires_matching_identity_and_real_gain(tmp_path):
     assert accepted['upgrade'] is True
     assert accepted['accepted'] is True
     assert database.selectone('SELECT state FROM quality_upgrade_attempts').fetchone()[0] == 'validating'
+
+
+def test_replacement_discounts_explicit_cover_variants_and_credits(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    baseline_path = tmp_path / 'old-with-extras.cbz'
+    candidate_path = tmp_path / 'digital.cbz'
+    baseline_names = [
+        '%03d.jpg' % index for index in range(31)
+    ] + [
+        '00b Blank Cover Variant.jpg',
+        '00c Skottie Young Variant.jpg',
+        '00d Steve Epting Variant.jpg',
+        '00e J Scott Campbell Variant.jpg',
+        '00f J Scott Campbell Sketch Variant.jpg',
+        'zz scanner credit.jpg',
+    ]
+    candidate_names = [
+        '%03d.jpg' % index for index in range(25)
+    ] + ['zz.jpg']
+    make_cbz(
+        baseline_path, dimensions=(1440, 2218), issueid='123',
+        page_names=baseline_names,
+    )
+    make_cbz(
+        candidate_path, dimensions=(1920, 2951), issueid='123',
+        page_names=candidate_names,
+    )
+    baseline = quality.audit_archive(baseline_path)
+    database.action(
+        "INSERT INTO quality_upgrade_attempts("
+        "IssueID,state,baseline_path,baseline_json,created_at) "
+        "VALUES('123','snatched',?,?,?)",
+        [str(baseline_path), json.dumps(baseline), quality._now()],
+    )
+
+    accepted = quality.validate_replacement(
+        '123', candidate_path, database
+    )
+
+    assert accepted['accepted'] is True
+    assert accepted['candidate']['page_count'] == 26
+    assert quality._archive_obvious_extra_pages(baseline_path) == 6
+    assert quality._archive_obvious_extra_pages(candidate_path) == 1
 
 
 def test_replacement_rejects_implausible_page_expansion(tmp_path):

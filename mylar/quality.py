@@ -206,6 +206,30 @@ def _archive_page_image(info):
     return path.suffix.lower() in IMAGE_EXTENSIONS
 
 
+def _obvious_extra_page(info):
+    """Recognize explicitly named cover variants and scanner credit pages."""
+    if not _archive_page_image(info):
+        return False
+    name = Path(str(info.filename).replace('\\', '/')).name.casefold()
+    normalized = ' '.join(re.findall(r'[a-z0-9]+', name))
+    return bool(
+        re.search(r'\b(?:variant|cover only|covers only)\b', normalized)
+        or re.match(r'^zz', name)
+    )
+
+
+def _archive_obvious_extra_pages(path):
+    """Count only filename-explicit extras; unknown pages stay protected."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return sum(
+                1 for info in archive.infolist()
+                if not info.is_dir() and _obvious_extra_page(info)
+            )
+    except (OSError, zipfile.BadZipFile):
+        return 0
+
+
 def audit_archive(path, root=None):
     path = Path(path)
     result = {
@@ -1412,7 +1436,15 @@ def validate_replacement(issueid, candidate_path, database=None):
     elif str(candidate['IssueID']) != str(issueid):
         reasons.append('ComicInfo IssueID does not match')
     baseline_pages = max(1, int(baseline.get('page_count') or 1))
-    if candidate['page_count'] < max(1, int(baseline_pages * 0.8)):
+    baseline_story_pages = max(
+        1,
+        baseline_pages - _archive_obvious_extra_pages(attempt['baseline_path']),
+    )
+    candidate_story_pages = max(
+        0,
+        candidate['page_count'] - _archive_obvious_extra_pages(candidate_path),
+    )
+    if candidate_story_pages < max(1, int(baseline_story_pages * 0.8)):
         reasons.append('candidate has materially fewer pages')
     if candidate['page_count'] > max(baseline_pages * 2, baseline_pages + 50):
         reasons.append('candidate has implausibly more pages than the issue')

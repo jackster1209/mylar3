@@ -67,3 +67,16 @@ def test_cover_only_release_checks_filename_and_subdirectory():
         'comicfilename': 'New Avengers 001 (Digital).cbr',
         'sub': None,
     })
+
+
+def test_quality_pack_extra_release_skips_variant_cover_directories():
+    assert PostProcessor._quality_pack_extra_release({
+        'series_name': 'New Avengers',
+        'comicfilename': 'New Avengers 001 (6 covers).cbr',
+        'sub': 'Variant Covers',
+    })
+    assert not PostProcessor._quality_pack_extra_release({
+        'series_name': 'New Avengers',
+        'comicfilename': 'New Avengers 001 (Digital).cbr',
+        'sub': None,
+    })
