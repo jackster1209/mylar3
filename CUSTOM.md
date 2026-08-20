@@ -241,6 +241,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   admitting only that active upgrade IssueID; an archive with no matching file
   now fails the attempt and cleans its scoped extraction instead of remaining
   indefinitely Snatched.
+  A completed pack extraction is reused serially by other eligible issues from
+  the same verified release page, avoiding repeated large downloads. The drain
+  removes that exact scoped cache directory once no eligible or active upgrade
+  still references its candidate URL.
 - TeraBox paths become native only when the pinned official TeraBox CLI and its
   persisted local authorization are present. CLI 1.1.0's advertised `--config`
   flag does not control its credential store, so Mylar isolates the vendor

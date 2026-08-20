@@ -355,6 +355,72 @@ def test_queue_upgrade_enables_only_a_matched_quality_pack(
     assert queued[0]['allow_packs'] is True
 
 
+def test_queue_upgrade_reuses_safe_completed_pack_extraction(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT,filename TEXT,mainlink TEXT,pack INTEGER,'
+        'status TEXT,updated_date TEXT)'
+    )
+    archive = tmp_path / 'uff-43.cbz'
+    archive.write_bytes(b'current archive')
+    extraction = tmp_path / 'cache' / 'UFF 1-60 [__old__]'
+    extraction.mkdir(parents=True)
+    (extraction / 'Ultimate Fantastic Four 043.cbz').write_bytes(b'candidate')
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Ultimate Fantastic Four','2004','Print')",
+        [str(tmp_path)],
+    )
+    candidate_url = (
+        'https://getcomics.org/marvel/ultimate-fantastic-four-1-60-extras/'
+    )
+    resolved_url = 'https://getcomics.info/?p=777'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '124', 'ComicID': '10',
+            'series': 'Ultimate Fantastic Four', 'issue_number': '43',
+            'year': '2006', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'upgrade_likely',
+            'candidate_provider': 'DDL(GetComics)',
+            'candidate_title': 'ultimate fantastic four 1 60 extras',
+            'candidate_url': candidate_url,
+        },
+        {'path': str(archive)},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        'candidate_resolved_url,baseline_path,created_at,finished_at) '
+        "VALUES('old','rejected',?,?,'/comics/old.cbz',?,?)",
+        [candidate_url, resolved_url, quality._now(), quality._now()],
+    )
+    database.action(
+        "INSERT INTO ddl_info VALUES('ddl-1',?,?,1,'Completed',?)",
+        [extraction.name + '.zip', resolved_url, quality._now()],
+    )
+    queued = []
+    monkeypatch.setattr(quality.mylar, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(tmp_path / 'cache'))
+    )
+    monkeypatch.setattr(
+        quality.mylar, 'PP_QUEUE', SimpleNamespace(put=queued.append)
+    )
+    monkeypatch.setattr(quality, '_rearm_exhausted_getcomics', lambda *a: 0)
+    monkeypatch.setattr(
+        search_queue, 'enqueue_search',
+        lambda item: pytest.fail('provider search should not run'),
+    )
+
+    result = quality.queue_upgrade('124', database)
+
+    assert result['reused_pack'] is True
+    assert queued[0]['nzb_folder'] == str(extraction)
+    assert queued[0]['issueid'] == '124'
+
+
 def test_search_matrix_propagates_upgrade_flag(monkeypatch):
     captured = {}
     monkeypatch.setattr(

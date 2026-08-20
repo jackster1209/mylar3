@@ -479,6 +479,95 @@ def _comic_version(database, comicid):
     return row['ComicVersion'] if row else None
 
 
+def _cached_pack_extraction(database, candidate_url):
+    """Return a safe completed extraction previously fetched for this page."""
+    if not candidate_url or not getattr(mylar.CONFIG, 'DDL_LOCATION', None):
+        return None
+    try:
+        attempts = database.select(
+            'SELECT candidate_resolved_url FROM quality_upgrade_attempts '
+            'WHERE RTRIM(candidate_url,\'/\')=? '
+            'AND candidate_resolved_url IS NOT NULL '
+            'ORDER BY id DESC',
+            [str(candidate_url).rstrip('/')],
+        )
+    except Exception:
+        return None
+    cache_root = os.path.realpath(mylar.CONFIG.DDL_LOCATION)
+    seen = set()
+    for attempt in attempts:
+        resolved = str(attempt['candidate_resolved_url'] or '').rstrip('/')
+        if not resolved or resolved in seen:
+            continue
+        seen.add(resolved)
+        try:
+            rows = database.select(
+                'SELECT ID,filename FROM ddl_info WHERE '
+                "RTRIM(mainlink,'/')=? AND pack=1 AND status='Completed' "
+                'ORDER BY updated_date DESC',
+                [resolved],
+            )
+        except Exception:
+            return None
+        for row in rows:
+            filename = os.path.basename(str(row['filename'] or ''))
+            extraction = os.path.realpath(os.path.join(
+                cache_root, os.path.splitext(filename)[0]
+            ))
+            try:
+                direct_child = os.path.dirname(extraction) == cache_root
+            except ValueError:
+                direct_child = False
+            if (
+                direct_child
+                and '[__' in os.path.basename(extraction)
+                and os.path.isdir(extraction)
+                and any(
+                    path.suffix.lower() in ('.cbr', '.cbz', '.cb7', '.pdf')
+                    for path in Path(extraction).rglob('*')
+                    if path.is_file()
+                )
+            ):
+                return {
+                    'path': extraction,
+                    'name': os.path.basename(extraction),
+                    'ddl_id': row['ID'],
+                    'resolved_url': resolved,
+                }
+    return None
+
+
+def prune_cached_pack_extractions(database=None, keep_urls=None):
+    """Remove quality pack extractions once no eligible issue needs them."""
+    database = ensure_schema(database)
+    keep = {str(url).rstrip('/') for url in (keep_urls or []) if url}
+    keep.update(
+        str(row['candidate_url']).rstrip('/')
+        for row in database.select(
+            'SELECT candidate_url FROM quality_upgrade_attempts WHERE state IN '
+            "('prepared','searching','snatched','validating') "
+            'AND candidate_url IS NOT NULL'
+        )
+    )
+    removed = set()
+    for row in database.select(
+        'SELECT DISTINCT candidate_url FROM quality_upgrade_attempts '
+        'WHERE candidate_url IS NOT NULL AND candidate_resolved_url IS NOT NULL'
+    ):
+        candidate_url = str(row['candidate_url']).rstrip('/')
+        if candidate_url in keep:
+            continue
+        cached = _cached_pack_extraction(database, candidate_url)
+        if cached and cached['path'] not in removed:
+            shutil.rmtree(cached['path'])
+            removed.add(cached['path'])
+            logger.info(
+                '[QUALITY-UPGRADE] Removed drained pack extraction: %s',
+                cached['path'],
+            )
+    return len(removed)
+
+
 def discover_candidates(database=None):
     database = ensure_schema(database)
     config = settings(database)
@@ -823,6 +912,39 @@ def queue_upgrade(issueid, database=None):
         row, row['candidate_title'], row['candidate_url'],
         _comic_version(database, row['ComicID']),
     )
+    cached_pack = (
+        _cached_pack_extraction(database, row['candidate_url'])
+        if allow_packs else None
+    )
+    if cached_pack:
+        database.action(
+            'UPDATE quality_upgrade_attempts SET state=?,candidate_resolved_url=? '
+            'WHERE id=?',
+            ['snatched', cached_pack['resolved_url'], attempt_id],
+        )
+        database.action(
+            "UPDATE library_quality SET automation_status='snatched',"
+            'last_attempt_at=? WHERE IssueID=? AND present=1',
+            [_now(), str(issueid)],
+        )
+        mylar.PP_QUEUE.put({
+            'nzb_name': cached_pack['name'],
+            'nzb_folder': cached_pack['path'],
+            'failed': False,
+            'issueid': str(issueid),
+            'comicid': row['ComicID'],
+            'apicall': True,
+            'ddl': True,
+            'download_info': None,
+        })
+        logger.info(
+            '[QUALITY-UPGRADE] Reusing cached pack extraction for IssueID %s: %s',
+            issueid, cached_pack['path'],
+        )
+        return {
+            'queued': True, 'attempt_id': attempt_id,
+            'backup_path': backup, 'reused_pack': True,
+        }
     item = {'comicname': row['ComicName'], 'seriesyear': row['ComicYear'], 'issuenumber': row['issue_number'], 'issueid': str(issueid), 'comicid': row['ComicID'], 'booktype': row['Type'], 'manual': False, 'upgrade_search': True, 'upgrade_attempt_id': attempt_id, 'allow_packs': allow_packs}
     if not enqueue_search(item):
         database.action("UPDATE quality_upgrade_attempts SET state='rejected',reason=?,finished_at=? WHERE id=?", ['search already queued', _now(), attempt_id])
@@ -1416,12 +1538,18 @@ def drain(database=None):
             queued.append(item)
             if item.get('queued'):
                 active += 1
-        return {
+        result = {
             'active': active,
             'capacity': capacity,
             'queued': queued,
             'remaining': max(0, len(candidates) - len(queued)),
         }
+        if active == 0:
+            result['pack_cache_pruned'] = prune_cached_pack_extractions(
+                database,
+                keep_urls=[row['candidate_url'] for row in candidates],
+            )
+        return result
 
 
 def enqueue_monitor(force_scan=False, discover=True, auto=None):
