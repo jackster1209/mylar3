@@ -186,6 +186,19 @@ def _resolved_share_url(wrapper_url, session=None):
                 target = urllib.parse.urljoin(
                     current, response.headers.get('Location') or ''
                 )
+                parsed_target = urllib.parse.urlparse(target)
+                if (
+                    parsed_target.scheme == 'http'
+                    and parsed_target.hostname in ALLOWED_HOSTS
+                    and not parsed_target.username
+                    and not parsed_target.password
+                ):
+                    # Some TeraBox redirectors still emit an HTTP URL for an
+                    # official host. Never transmit over that hop; upgrade the
+                    # exact allowlisted destination to HTTPS before fetching.
+                    target = urllib.parse.urlunparse(
+                        parsed_target._replace(scheme='https')
+                    )
                 current = _safe_redirect_url(target, redirect_hosts)
                 if current is None:
                     return None

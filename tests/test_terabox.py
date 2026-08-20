@@ -53,7 +53,11 @@ def test_safe_share_url_is_restricted_to_official_https_hosts():
 
 def test_share_resolver_follows_allowlisted_intermediate_to_official_host():
     class ChainedSession:
+        def __init__(self):
+            self.calls = []
+
         def get(self, url, **kwargs):
+            self.calls.append(url)
             host = terabox.urllib.parse.urlparse(url).hostname
             if host == 'getcomics.org':
                 return RedirectResponse(
@@ -61,13 +65,15 @@ def test_share_resolver_follows_allowlisted_intermediate_to_official_host():
                 )
             if host == 'teraboxapp.com':
                 return RedirectResponse(
-                    location='https://www.1024tera.com/s/final'
+                    location='http://www.1024tera.com/s/final'
                 )
             return RedirectResponse(status_code=200)
 
+    session = ChainedSession()
     assert terabox._resolved_share_url(
-        'https://getcomics.org/dls/wrapper', ChainedSession()
+        'https://getcomics.org/dls/wrapper', session
     ) == 'https://www.1024tera.com/s/final'
+    assert session.calls[-1] == 'https://www.1024tera.com/s/final'
 
 
 def test_share_resolver_rejects_untrusted_redirect_before_requesting_it():

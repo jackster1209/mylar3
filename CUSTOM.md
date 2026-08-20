@@ -222,6 +222,7 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   HTTPS TeraBox share domains, requires the share to contain one bounded comic
   archive, follows only a bounded allowlist of unauthenticated GetComics and
   TeraBox redirect hosts before giving the CLI the final official share URL,
+  upgrades a legacy HTTP hop only when its exact TeraBox host is allowlisted,
   saves that exact file ID into the CLI's isolated cloud folder, and
   downloads it as the logged-in free user. Existing exact saved files are
   reused. Mylar verifies the advertised byte count and archive integrity, then
