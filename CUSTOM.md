@@ -226,6 +226,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   8 MiB size bound and a total-time limit. A server that sends tiny keepalive
   fragments can no longer hold the full-library monitor at 90 percent forever;
   the path remains temporary and is eligible for a later retry.
+- A single-range legacy issue pack now retains every native mirror whose
+  advertised bounds contain the requested issue. The old fallback kept only
+  the first Download Now link, preventing the authorized quality-upgrade
+  TeraBox override from ever seeing a live TeraBox, Mega, or other sibling.
 - Implausibly expanded archives are treated as collected editions, rolled-back
   releases enter the normal retry cooldown, and StoryArc duplicates never
   become independent automatic-upgrade work.

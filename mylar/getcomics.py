@@ -5079,7 +5079,12 @@ class GC(object):
                 section.get('links') for section in valid_links.values()
             ):
                 legacy_links = _parse_legacy_issue_pack_links(
-                    soup, include_jd2=getattr(self, 'jd2', None) is not None
+                    soup,
+                    include_mirrors=True,
+                    include_jd2=getattr(self, 'jd2', None) is not None,
+                )
+                legacy_links = _matching_pack_downloads(
+                    legacy_links, requested_issue, requested_series
                 )
                 if legacy_links:
                     valid_links.setdefault('normal', {'series': series})

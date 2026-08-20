@@ -2537,6 +2537,41 @@ def test_legacy_split_pack_uses_supported_mirrors_when_main_is_absent():
 
 
 @pytest.mark.unit
+def test_single_range_legacy_pack_retains_native_terabox_mirror(monkeypatch):
+    monkeypatch.setattr(
+        getcomics, 'terabox_native_available', lambda: True
+    )
+    soup = BeautifulSoup(
+        '''
+        <h3>Guarding the Globe Regular Issues</h3>
+        <ul>
+          <li>Guarding the Globe #1 - 6 (2010-2011) (210 MB):
+            <a href="https://getcomics.org/dls/main">Download Now</a>
+            <a href="https://getcomics.org/dls/tera">TERABOX</a>
+            <a href="https://getcomics.org/dls/mega">Mega</a>
+          </li>
+        </ul>
+        ''',
+        'html.parser',
+    )
+
+    mirrors = getcomics._matching_pack_downloads(
+        getcomics._parse_legacy_issue_pack_links(
+            soup, include_mirrors=True
+        ),
+        '2',
+        'Guarding the Globe',
+    )
+
+    assert [link['site'] for link in mirrors] == [
+        'download now', 'terabox', 'mega'
+    ]
+    assert getcomics._native_terabox_quality_candidate(
+        mirrors, quality_upgrade=True
+    ) == mirrors[1]
+
+
+@pytest.mark.unit
 def test_failed_format_keeps_distinct_same_host_candidate_eligible():
     mirrors = [
         {
