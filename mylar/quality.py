@@ -661,7 +661,11 @@ def validate_replacement(issueid, candidate_path, database=None):
         reasons.append('candidate ComicInfo is missing a ComicVine IssueID')
     elif str(candidate['IssueID']) != str(issueid):
         reasons.append('ComicInfo IssueID does not match')
-    if candidate['page_count'] < max(1, int((baseline.get('page_count') or 1) * 0.8)): reasons.append('candidate has materially fewer pages')
+    baseline_pages = max(1, int(baseline.get('page_count') or 1))
+    if candidate['page_count'] < max(1, int(baseline_pages * 0.8)):
+        reasons.append('candidate has materially fewer pages')
+    if candidate['page_count'] > max(baseline_pages * 2, baseline_pages + 50):
+        reasons.append('candidate has implausibly more pages than the issue')
     old_short, old_long = baseline.get('median_short_edge') or 0, baseline.get('median_long_edge') or 0
     new_short, new_long = candidate.get('median_short_edge') or 0, candidate.get('median_long_edge') or 0
     tier_gain = TIERS.get(candidate['quality_tier'], -1) > TIERS.get(baseline.get('quality_tier'), -1)

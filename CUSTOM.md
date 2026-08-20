@@ -179,7 +179,7 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Every automatic upgrade checksum-verifies a private backup before search.
   Pack results are disabled, the existing library file is not mistaken for a
   new search result, and the downloaded candidate must pass archive, ComicVine
-  identity, page-count, and measurable image-dimension checks before Mylar's
+  identity, bounded page-count, and measurable image-dimension checks before Mylar's
   atomic file operation can replace the current copy. Rejected candidates
   leave the original in place and restore the issue's Downloaded status.
 - Successful replacements are re-audited in their final location. The Quality

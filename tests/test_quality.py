@@ -124,6 +124,23 @@ def test_replacement_requires_matching_identity_and_real_gain(tmp_path):
     assert database.selectone('SELECT state FROM quality_upgrade_attempts').fetchone()[0] == 'validating'
 
 
+def test_replacement_rejects_implausible_page_expansion(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    baseline_path = tmp_path / 'old.cbz'
+    candidate_path = tmp_path / 'collected-edition.cbz'
+    make_cbz(baseline_path, dimensions=(1000, 1500), pages=25, issueid='123')
+    make_cbz(candidate_path, dimensions=(1600, 2400), pages=131, issueid='123')
+    baseline = quality.audit_archive(baseline_path)
+    database.action("INSERT INTO quality_upgrade_attempts(IssueID,state,baseline_path,baseline_json,created_at) VALUES('123','snatched',?,?,?)", [str(baseline_path), json.dumps(baseline), quality._now()])
+
+    rejected = quality.validate_replacement('123', candidate_path, database)
+
+    assert rejected['accepted'] is False
+    assert 'implausibly more pages' in rejected['reason']
+    assert database.selectone('SELECT state FROM quality_upgrade_attempts').fetchone()[0] == 'rejected'
+
+
 def test_replacement_rejects_wrong_identity(tmp_path):
     database = Database()
     quality.ensure_schema(database)
