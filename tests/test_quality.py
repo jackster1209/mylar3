@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
+import mylar
 from mylar import quality, search
 from mylar.queues import search as search_queue
 
@@ -50,6 +51,27 @@ class Database:
                     table, ','.join(merged), ','.join('?' for _ in merged)
                 ), list(merged.values()),
             )
+
+
+def test_startup_backfill_separates_catalog_and_resolved_candidate_urls():
+    connection = sqlite3.connect(':memory:')
+    connection.execute(
+        'CREATE TABLE quality_upgrade_attempts('
+        'id INTEGER PRIMARY KEY, candidate_url TEXT, candidate_resolved_url TEXT, '
+        'baseline_json TEXT)'
+    )
+    catalog_url = 'https://getcomics.org/example/release/'
+    resolved_url = 'https://getcomics.info/?p=123'
+    connection.execute(
+        'INSERT INTO quality_upgrade_attempts VALUES(1,?,?,?)',
+        (resolved_url, None, json.dumps({'candidate_url': catalog_url})),
+    )
+
+    assert mylar._backfill_quality_candidate_urls(connection.cursor()) == 1
+    assert connection.execute(
+        'SELECT candidate_url,candidate_resolved_url '
+        'FROM quality_upgrade_attempts WHERE id=1'
+    ).fetchone() == (catalog_url, resolved_url)
 
 
 def make_cbz(path: Path, dimensions=(1000, 1500), pages=5, issueid='123'):

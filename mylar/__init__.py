@@ -1015,6 +1015,38 @@ def _reconcile_completed_snatched_history(cursor):
     return reconciled, cursor.rowcount
 
 
+def _backfill_quality_candidate_urls(cursor):
+    """Separate legacy provider redirects from their catalog identities."""
+    updated = 0
+    for (
+        attempt_id,
+        candidate_url,
+        candidate_resolved_url,
+        baseline_json,
+    ) in cursor.execute(
+        'SELECT id,candidate_url,candidate_resolved_url,baseline_json '
+        'FROM quality_upgrade_attempts WHERE baseline_json IS NOT NULL'
+    ).fetchall():
+        try:
+            original_candidate_url = json.loads(baseline_json).get('candidate_url')
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if (
+            original_candidate_url
+            and candidate_url
+            and str(original_candidate_url).rstrip('/')
+            != str(candidate_url).rstrip('/')
+            and not candidate_resolved_url
+        ):
+            cursor.execute(
+                'UPDATE quality_upgrade_attempts '
+                'SET candidate_url=?,candidate_resolved_url=? WHERE id=?',
+                (original_candidate_url, candidate_url, attempt_id),
+            )
+            updated += cursor.rowcount
+    return updated
+
+
 def dbcheck():
     conn = sql_db()
     c_error = 'sqlite3.OperationalError'
@@ -1115,27 +1147,7 @@ def dbcheck():
                     'ALTER TABLE %s ADD COLUMN %s %s'
                     % (quality_table, quality_column, quality_type)
                 )
-    for quality_attempt in c.execute(
-        'SELECT id,candidate_url,candidate_resolved_url,baseline_json '
-        'FROM quality_upgrade_attempts WHERE baseline_json IS NOT NULL'
-    ).fetchall():
-        try:
-            original_candidate_url = json.loads(
-                quality_attempt['baseline_json']
-            ).get('candidate_url')
-        except (TypeError, ValueError):
-            continue
-        if (
-            original_candidate_url
-            and quality_attempt['candidate_url']
-            and str(original_candidate_url).rstrip('/')
-            != str(quality_attempt['candidate_url']).rstrip('/')
-            and not quality_attempt['candidate_resolved_url']
-        ):
-            c.execute(
-                'UPDATE quality_upgrade_attempts SET candidate_url=?,candidate_resolved_url=? WHERE id=?',
-                (original_candidate_url, quality_attempt['candidate_url'], quality_attempt['id']),
-            )
+    _backfill_quality_candidate_urls(c)
     c.execute('CREATE TABLE IF NOT EXISTS route_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, route TEXT NOT NULL, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL, errors INTEGER DEFAULT 0)')
     c.execute('CREATE TABLE IF NOT EXISTS sql_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, query_key TEXT NOT NULL, query_sample TEXT, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL)')
     c.execute('CREATE TABLE IF NOT EXISTS maintenance_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL, result TEXT, error TEXT)')

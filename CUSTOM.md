@@ -196,7 +196,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   pre-variant attempt history receives one migration retry so an earlier SD
   fallback cannot hide a newly advertised HD source. Catalog identity remains
   separate from the provider's resolved download-page URL so `.org` to `.info`
-  redirects cannot bypass that cooldown.
+  redirects cannot bypass that cooldown, including for legacy attempts migrated
+  from the earlier single-URL schema.
 
 ## Notifications and operator signals
 
