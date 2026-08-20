@@ -201,9 +201,12 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   redirects cannot bypass that cooldown, including for legacy attempts migrated
   from the earlier single-URL schema.
 - Provider discovery and automatic queues deduplicate ComicVine IssueIDs and
-  exclude StoryArc mirror copies. Provider outcomes propagate across duplicate
-  inventory rows, preventing the same dead release from being retried
-  immediately while the tracked library copy remains the replacement target.
+  exclude StoryArc mirror copies. When legacy duplicate filenames map to the
+  same IssueID, discovery prefers the metadata-complete copy so a missing year
+  cannot match a modern issue with the same number. Provider outcomes propagate
+  across duplicate inventory rows, preventing the same dead release from being
+  retried immediately while the tracked library copy remains the replacement
+  target.
 
 ## Notifications and operator signals
 

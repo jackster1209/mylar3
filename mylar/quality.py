@@ -368,12 +368,21 @@ def discover_candidates(database=None):
     rows = database.select(
         "SELECT * FROM library_quality WHERE present=1 AND IssueID IS NOT NULL "
         "AND scan_status='ok' AND path NOT LIKE '%%/StoryArcs/%%' "
-        'AND upgrade_action IN (%s)' % marks,
+        "AND upgrade_action IN (%s) ORDER BY IssueID, "
+        "CASE WHEN year IS NULL OR TRIM(year)='' THEN 1 ELSE 0 END, "
+        "scanned_at DESC" % marks,
         actions,
     )
     available = 0
     checked = _now()
+    seen_issueids = set()
+    checked_count = 0
     for row in rows:
+        issueid = str(row['IssueID'])
+        if issueid in seen_issueids:
+            continue
+        seen_issueids.add(issueid)
+        checked_count += 1
         series = _normalize(row['series'])
         tokens = [token for token in series.split() if len(token) > 2][:3]
         candidates = []
@@ -408,7 +417,11 @@ def discover_candidates(database=None):
              status, row['path']],
         )
         available += int(bool(eligible))
-    return {'checked': len(rows), 'available': available, 'include_compare': bool(config['include_compare'])}
+    return {
+        'checked': checked_count,
+        'available': available,
+        'include_compare': bool(config['include_compare']),
+    }
 
 
 def _sha256(path):
@@ -461,6 +474,7 @@ def queue_upgrade(issueid, database=None):
         "SELECT q.*,c.ComicName,c.ComicYear,c.Type FROM library_quality q "
         "JOIN comics c ON c.ComicID=q.ComicID WHERE q.IssueID=? AND q.present=1 "
         "ORDER BY CASE WHEN q.path LIKE '%/StoryArcs/%' THEN 1 ELSE 0 END, "
+        "CASE WHEN q.year IS NULL OR TRIM(q.year)='' THEN 1 ELSE 0 END, "
         "q.scanned_at DESC LIMIT 1",
         [str(issueid)],
     ).fetchone()

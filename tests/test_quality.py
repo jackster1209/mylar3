@@ -312,6 +312,46 @@ def test_discovery_skips_storyarc_duplicate_of_tracked_issue():
     ).fetchone()[0] is None
 
 
+def test_discovery_uses_metadata_complete_copy_for_duplicate_issueid():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics','https://example/wrong',"
+        "'Example #1 (2025)','example 1 2025','2025-01-01')"
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics','https://example/right',"
+        "'Example #1 (2024)','example 1 2024','2024-01-01')"
+    )
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'series': 'Example', 'issue_number': '1',
+            'year': '', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'compare_release', 'scanned_at': quality._now(),
+        },
+        {'path': '/comics/Example/Example #1.cbz'},
+    )
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'series': 'Example', 'issue_number': '1',
+            'year': '2024', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'compare_release', 'scanned_at': quality._now(),
+        },
+        {'path': '/comics/Example/Example 1 (2024).cbz'},
+    )
+
+    result = quality.discover_candidates(database)
+
+    assert result['checked'] == 1
+    assert result['available'] == 1
+    row = database.selectone(
+        "SELECT candidate_url FROM library_quality WHERE year='2024'"
+    ).fetchone()
+    assert row['candidate_url'] == 'https://example/right'
+
+
 def test_discovery_rotates_to_another_release_during_variant_cooldown():
     database = Database()
     quality.ensure_schema(database)
