@@ -234,8 +234,10 @@ def recover_persisted_downloads(queue, pp_queue):
         "SELECT d.* FROM ddl_info d WHERE d.status='Completed' AND EXISTS ("
         "SELECT 1 FROM quality_upgrade_attempts q WHERE q.IssueID=d.issueid "
         "AND q.state IN ('searching','snatched','validating') "
-        "AND RTRIM(COALESCE(d.mainlink,''),'/')="
-        "RTRIM(COALESCE(q.candidate_url,''),'/'))"
+        "AND (RTRIM(COALESCE(d.mainlink,''),'/')="
+        "RTRIM(COALESCE(q.candidate_url,''),'/') OR "
+        "RTRIM(COALESCE(d.mainlink,''),'/')="
+        "RTRIM(COALESCE(q.candidate_resolved_url,''),'/')))"
     )
     seen_paths = set()
     for item in completed:

@@ -773,6 +773,9 @@ def test_startup_recovers_downloads_and_cached_postprocessing(
     assert "RTRIM(COALESCE(q.candidate_url,''),'/')" in (
         fake_db.completed_query
     )
+    assert "RTRIM(COALESCE(q.candidate_resolved_url,''),'/')" in (
+        fake_db.completed_query
+    )
     payload = download_queue.get_nowait()
     assert payload['id'] == '100-comic'
     assert payload['comicinfo'][0]['IssueNumber'] == '1'

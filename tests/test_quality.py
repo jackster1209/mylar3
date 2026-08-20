@@ -614,8 +614,9 @@ def test_queue_upgrade_reuses_safe_completed_pack_extraction(
     database = Database()
     quality.ensure_schema(database)
     database.action(
-        'CREATE TABLE ddl_info(ID TEXT,filename TEXT,mainlink TEXT,pack INTEGER,'
-        'status TEXT,updated_date TEXT,issues TEXT)'
+        'CREATE TABLE ddl_info(ID TEXT UNIQUE,filename TEXT,mainlink TEXT,'
+        'pack INTEGER,status TEXT,updated_date TEXT,issues TEXT,issueid TEXT,'
+        'comicid TEXT,series TEXT,year TEXT,site TEXT,link_type TEXT)'
     )
     archive = tmp_path / 'uff-43.cbz'
     archive.write_bytes(b'current archive')
@@ -655,7 +656,8 @@ def test_queue_upgrade_reuses_safe_completed_pack_extraction(
         ],
     )
     database.action(
-        "INSERT INTO ddl_info VALUES('ddl-1',?,?,1,'Completed',?,?)",
+        "INSERT INTO ddl_info(ID,filename,mainlink,pack,status,updated_date,issues) "
+        "VALUES('ddl-1',?,?,1,'Completed',?,?)",
         [
             extraction.name + '.zip', resolved_url, quality._now(), '#1 - 60'
         ],
@@ -686,6 +688,14 @@ def test_queue_upgrade_reuses_safe_completed_pack_extraction(
     assert attempt['candidate_variant'] == 'normal'
     assert attempt['candidate_bytes'] == 1234
     assert json.loads(attempt['candidate_options_json'])[0]['variant'] == 'normal'
+    cached_row = database.selectone(
+        "SELECT * FROM ddl_info WHERE ID LIKE 'quality-cache-%'"
+    ).fetchone()
+    assert cached_row['issueid'] == '124'
+    assert cached_row['comicid'] == '10'
+    assert cached_row['filename'] == extraction.name
+    assert cached_row['mainlink'] == resolved_url
+    assert cached_row['link_type'] == 'GC-CachedPack'
 
 
 def test_cached_pack_reuse_rejects_wrong_disjoint_subrange(

@@ -1065,6 +1065,28 @@ def queue_upgrade(issueid, database=None):
                 attempt_id,
             ],
         )
+        # Persist the issue-specific cache reuse before placing the in-memory
+        # post-processing job.  If Mylar stops after queueing it, startup
+        # recovery can reconstruct this exact issue from the shared pack.
+        database.upsert(
+            'ddl_info',
+            {
+                'series': row['ComicName'],
+                'year': row['year'],
+                'filename': cached_pack['name'],
+                'issueid': str(issueid),
+                'comicid': row['ComicID'],
+                'status': 'Completed',
+                'updated_date': datetime.datetime.now().strftime(
+                    '%Y-%m-%d %H:%M'
+                ),
+                'mainlink': cached_pack['resolved_url'],
+                'site': 'DDL(GetComics)',
+                'pack': 1,
+                'link_type': 'GC-CachedPack',
+            },
+            {'id': 'quality-cache-%s' % attempt_id},
+        )
         database.action(
             "UPDATE library_quality SET automation_status='snatched',"
             'last_attempt_at=? WHERE IssueID=? AND present=1',
