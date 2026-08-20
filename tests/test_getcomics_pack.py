@@ -122,6 +122,59 @@ def test_quality_upgrade_allows_unlabelled_but_refuses_sd_or_upscaled_only():
 
 
 @pytest.mark.unit
+def test_quality_upgrade_keeps_only_largest_repeated_release_group():
+    larger = [
+        {
+            'site_type': 'normal:datanodes', 'site': 'datanodes',
+            'size': '51 MB', 'release_group': 'normal',
+        },
+        {
+            'site_type': 'normal:vikingfile', 'site': 'vikingfile',
+            'size': '51 MB', 'release_group': 'normal',
+        },
+    ]
+    smaller = [
+        {
+            'site_type': 'normal:rootz', 'site': 'rootz',
+            'size': '20 MB', 'release_group': 'normal#2',
+        },
+    ]
+
+    selected, variant = getcomics._quality_upgrade_downloads(larger + smaller)
+
+    assert variant == 'normal'
+    assert selected == larger
+
+
+@pytest.mark.unit
+def test_repeated_release_sections_keep_canonical_variant_and_distinct_options(monkeypatch):
+    sections = {}
+    first = getcomics._new_release_section(sections, 'normal', 'Example #12')
+    second = getcomics._new_release_section(sections, 'normal', 'Example #12')
+    sections[first].update({
+        'size': '51 MB',
+        'links': [{'site': 'datanodes', 'size': '51 MB'}],
+    })
+    sections[second].update({
+        'size': '20 MB',
+        'links': [{'site': 'rootz', 'size': '20 MB'}],
+    })
+    recorded = {}
+    monkeypatch.setattr(
+        'mylar.quality.record_candidate_options',
+        lambda issueid, url, options: recorded.update(options=options),
+    )
+
+    getcomics._record_quality_options('123', 'https://example.test/12', sections)
+
+    assert list(sections) == ['normal', 'normal#2']
+    assert recorded['options'] == [
+        {'variant': 'normal', 'size': '51 MB', 'hosts': ['datanodes']},
+        {'variant': 'normal', 'size': '20 MB', 'hosts': ['rootz']},
+    ]
+
+
+@pytest.mark.unit
 def test_quality_candidate_url_is_prioritized_without_hiding_alternatives():
     candidates = [
         {'entry': {'link': 'https://example.test/new'}},

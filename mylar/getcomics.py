@@ -857,14 +857,68 @@ def _quality_upgrade_downloads(downloads):
         if str(item.get('site_type', '')).startswith('HD-Digital:')
     ]
     if hd:
-        return hd, 'HD-Digital'
+        return _largest_quality_release_group(hd), 'HD-Digital'
     normal = [
         item for item in downloads
         if str(item.get('site_type', '')).startswith('normal:')
     ]
     if normal:
-        return normal, 'normal'
+        return _largest_quality_release_group(normal), 'normal'
     return [], None
+
+
+def _release_size_bytes(value):
+    match = re.search(
+        r'(\d+(?:\.\d+)?)\s*(KB|MB|GB)', str(value or ''), re.I
+    )
+    if not match:
+        return None
+    scale = {'KB': 1024, 'MB': 1024 ** 2, 'GB': 1024 ** 3}
+    return round(float(match.group(1)) * scale[match.group(2).upper()])
+
+
+def _largest_quality_release_group(downloads):
+    """Keep mirrors from one release when a page repeats the same variant.
+
+    GetComics pages can advertise two unlabelled digital releases under the
+    same variant name.  Their mirrors are not interchangeable: a 51 MB Shan
+    release and a 20 MB Lil release may expose different hosts.  For an
+    upgrade attempt, retain the largest advertised release group instead of
+    mixing the smaller release's mirrors into the candidate.
+    """
+    grouped = {}
+    order = []
+    for item in downloads:
+        release_group = item.get('release_group')
+        if not release_group:
+            return downloads
+        if release_group not in grouped:
+            grouped[release_group] = []
+            order.append(release_group)
+        grouped[release_group].append(item)
+    if len(grouped) <= 1:
+        return downloads
+
+    def advertised_size(group):
+        sizes = [
+            _release_size_bytes(item.get('size'))
+            for item in grouped[group]
+        ]
+        return max((size for size in sizes if size is not None), default=-1)
+
+    selected = max(order, key=advertised_size)
+    return grouped[selected]
+
+
+def _new_release_section(valid_links, variant, series):
+    """Create a unique section key while retaining a canonical variant."""
+    key = variant
+    suffix = 2
+    while key in valid_links:
+        key = '%s#%s' % (variant, suffix)
+        suffix += 1
+    valid_links[key] = {'series': series, 'variant': variant}
+    return key
 
 
 def _prefer_release_url(candidates, preferred_url):
@@ -896,12 +950,12 @@ def _record_quality_options(issueid, mainlink, valid_links):
     try:
         from mylar import quality
         options = []
-        for variant, section in valid_links.items():
+        for section_key, section in valid_links.items():
             links = section.get('links') or []
             if not links:
                 continue
             options.append({
-                'variant': variant,
+                'variant': section.get('variant') or section_key.split('#', 1)[0],
                 'size': section.get('size') or links[0].get('size'),
                 'hosts': [link.get('site') for link in links if link.get('site')],
             })
@@ -4276,44 +4330,33 @@ class GC(object):
                             series = option_find
                             #logger.fdebug('series: %s' % series)
                             if 'upscaled' in series.lower():
-                                valid_links['HD-Upscaled'] = {'series': re.sub('(hd-upscaled)', '', series, re.IGNORECASE).strip()}
-                                multiple_links = 'HD-Upscaled'
+                                variant = 'HD-Upscaled'
+                                section_series = re.sub('(hd-upscaled)', '', series, re.IGNORECASE).strip()
                             elif 'sd-digital' in series.lower():
-                                valid_links['SD-Digital'] = {'series': re.sub('(sd-digital)', '', series, re.IGNORECASE).strip()}
-                                multiple_links = 'SD-Digital'
+                                variant = 'SD-Digital'
+                                section_series = re.sub('(sd-digital)', '', series, re.IGNORECASE).strip()
                             elif 'hd-digital' in series.lower():
-                                valid_links['HD-Digital'] = {'series': re.sub('(hd-digital)', '', series, re.IGNORECASE).strip()}
-                                multiple_links = 'HD-Digital'
+                                variant = 'HD-Digital'
+                                section_series = re.sub('(hd-digital)', '', series, re.IGNORECASE).strip()
                             else:
                                 # if no distinction btwn HD/SD and it's just one section...
-                                valid_links['normal'] = {'series': series}
-                                multiple_links = 'normal'
+                                variant = 'normal'
+                                section_series = series
+                            multiple_links = _new_release_section(
+                                valid_links, variant, section_series
+                            )
                             #logger.fdebug('valid_links : %s' % (valid_links))
                         elif 'Year' in option_find:
                             year = option_find.findNext(text=True)
                             year = re.sub(r'\|', '', year).strip()
-                            if any(
-                                    [
-                                        multiple_links == 'HD-Upscaled',
-                                        multiple_links == 'SD-Digital',
-                                        multiple_links == 'HD-Digital'
-                                    ]
-                            ):
-                                valid_links[multiple_links].update({'year': year})
-                                #logger.fdebug('valid_links [%s] : %s' % (multiple_links, valid_links))
+                            valid_links[multiple_links].update({'year': year})
+                            #logger.fdebug('valid_links [%s] : %s' % (multiple_links, valid_links))
                         else:
                             if 'Size' in prev_option:
                                 size = option_find  # .findNext(text=True)
                                 possible_more = f.next_sibling
-                                if any(
-                                        [
-                                            multiple_links == 'HD-Upscaled',
-                                            multiple_links == 'SD-Digital',
-                                            multiple_links == 'HD-Digital'
-                                        ]
-                                ):
-                                    valid_links[multiple_links].update({'size': size})
-                                    #logger.fdebug('valid_links [%s] : %s' % (multiple_links, valid_links))
+                                valid_links[multiple_links].update({'size': size})
+                                #logger.fdebug('valid_links [%s] : %s' % (multiple_links, valid_links))
 
                                 looped_thru_once = False
                                 break
@@ -4509,6 +4552,7 @@ class GC(object):
         link = None
 
         for k,y in valid_links.items():
+           section_variant = y.get('variant') or k.split('#', 1)[0]
            for a in y['links']:
                raw_site = a['site'].lower()
                link_type = link_type_for_site(raw_site)
@@ -4529,9 +4573,10 @@ class GC(object):
                    normalized_site = 'download now'
                else:
                    normalized_site = _jd2_priority_key(raw_site)
-               d_site = '%s:%s' % (k, normalized_site)
+               d_site = '%s:%s' % (section_variant, normalized_site)
                tmp_a = dict(a)
                tmp_a['site_type'] = d_site
+               tmp_a['release_group'] = k
                tmp_links.append(tmp_a)
                tmp_sites.append(d_site)
                site_position[d_site] = cntr

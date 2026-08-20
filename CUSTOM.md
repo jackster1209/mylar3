@@ -194,6 +194,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   Quality comparison view. When a page offers HD-Digital, mirror retries remain
   restricted to that source release and never fall through to SD-Digital or an
   upscaled file. Unlabelled releases can still pass the measured final gate.
+- Repeated unlabelled releases on one GetComics page remain separate candidate
+  groups, including their own sizes and mirrors. Automatic comparison chooses
+  the largest advertised group, so a smaller release's host cannot be
+  mislabeled or downloaded as the larger candidate.
 - Rejected, unavailable, and failed release pages use the configured scan
   interval as a retry cooldown instead of being excluded forever. Discovery
   advances to another exact indexed release when one is cooling down, while
