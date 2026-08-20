@@ -213,6 +213,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   member match no longer deletes the pack immediately and forces the next
   issue to download the same multi-gigabyte archive again; normal drain
   pruning removes it after the release has no eligible work left.
+- Startup post-processing recovery binds a completed DDL row to the active
+  quality attempt's exact candidate page. An older completed download for the
+  same IssueID can no longer race the interrupted active release, reject the
+  attempt, and leave its real download orphaned.
 - Implausibly expanded archives are treated as collected editions, rolled-back
   releases enter the normal retry cooldown, and StoryArc duplicates never
   become independent automatic-upgrade work.
