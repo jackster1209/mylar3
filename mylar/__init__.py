@@ -1122,7 +1122,6 @@ def dbcheck():
     c.execute('CREATE TABLE IF NOT EXISTS quality_upgrade_attempts(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, state TEXT NOT NULL, candidate_provider TEXT, candidate_url TEXT, candidate_title TEXT, candidate_resolved_url TEXT, candidate_variant TEXT, candidate_bytes INTEGER, candidate_release_key TEXT, candidate_options_json TEXT, baseline_path TEXT NOT NULL, backup_path TEXT, baseline_json TEXT, candidate_json TEXT, reason TEXT, created_at TEXT NOT NULL, finished_at TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS quality_candidate_paths(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, attempt_id INTEGER, candidate_url TEXT NOT NULL, wrapper_key TEXT NOT NULL, variant TEXT, advertised_size TEXT, candidate_bytes INTEGER, host TEXT, link_type TEXT, wrapper_url TEXT, target_url TEXT, target_host TEXT, native_supported INTEGER NOT NULL DEFAULT 0, availability_state TEXT NOT NULL DEFAULT \'advertised\', download_state TEXT NOT NULL DEFAULT \'untried\', reason TEXT, discovered_at TEXT NOT NULL, checked_at TEXT, attempted_at TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS quality_settings(id INTEGER PRIMARY KEY CHECK(id=1), monitor_enabled INTEGER NOT NULL DEFAULT 1, auto_upgrade INTEGER NOT NULL DEFAULT 0, include_compare INTEGER NOT NULL DEFAULT 1, scan_interval_hours INTEGER NOT NULL DEFAULT 168, candidate_retry_hours INTEGER NOT NULL DEFAULT 24, max_auto_upgrades INTEGER NOT NULL DEFAULT 3, backup_retention_days INTEGER NOT NULL DEFAULT 30)')
-    c.execute('INSERT OR IGNORE INTO quality_settings(id,monitor_enabled,auto_upgrade,include_compare,scan_interval_hours,candidate_retry_hours,max_auto_upgrades,backup_retention_days) VALUES(1,1,0,1,168,24,3,30)')
     for quality_table, quality_columns in (
         ('library_quality', (
             ('candidate_variant', 'TEXT'),
@@ -1151,6 +1150,7 @@ def dbcheck():
                     'ALTER TABLE %s ADD COLUMN %s %s'
                     % (quality_table, quality_column, quality_type)
                 )
+    c.execute('INSERT OR IGNORE INTO quality_settings(id,monitor_enabled,auto_upgrade,include_compare,scan_interval_hours,candidate_retry_hours,max_auto_upgrades,backup_retention_days) VALUES(1,1,0,1,168,24,3,30)')
     _backfill_quality_candidate_urls(c)
     c.execute('CREATE TABLE IF NOT EXISTS route_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, route TEXT NOT NULL, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL, errors INTEGER DEFAULT 0)')
     c.execute('CREATE TABLE IF NOT EXISTS sql_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, query_key TEXT NOT NULL, query_sample TEXT, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL)')

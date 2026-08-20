@@ -3,6 +3,7 @@ import os
 import sqlite3
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 from PIL import Image
 
@@ -73,6 +74,48 @@ def test_startup_backfill_separates_catalog_and_resolved_candidate_urls():
         'SELECT candidate_url,candidate_resolved_url '
         'FROM quality_upgrade_attempts WHERE id=1'
     ).fetchone() == (catalog_url, resolved_url)
+
+
+def test_startup_dbcheck_upgrades_existing_quality_settings(
+    monkeypatch, tmp_path
+):
+    database_path = tmp_path / 'startup.db'
+    connection = sqlite3.connect(database_path)
+    connection.execute(
+        'CREATE TABLE storyarcs('
+        'StoryArcID TEXT, StoryArc TEXT, ReleaseDate TEXT)'
+    )
+    connection.execute(
+        'CREATE TABLE quality_settings('
+        'id INTEGER PRIMARY KEY CHECK(id=1), monitor_enabled INTEGER NOT NULL, '
+        'auto_upgrade INTEGER NOT NULL, include_compare INTEGER NOT NULL, '
+        'scan_interval_hours INTEGER NOT NULL, max_auto_upgrades INTEGER NOT NULL, '
+        'backup_retention_days INTEGER NOT NULL)'
+    )
+    connection.execute(
+        'INSERT INTO quality_settings VALUES(1,1,0,1,168,3,30)'
+    )
+    connection.commit()
+    connection.close()
+    monkeypatch.setattr(
+        mylar, 'sql_db', lambda: sqlite3.connect(database_path)
+    )
+    monkeypatch.setattr(
+        mylar, 'CONFIG',
+        SimpleNamespace(DYNAMIC_UPDATE=3, OLDCONFIG_VERSION=None),
+    )
+    monkeypatch.setattr(mylar.helpers, 'upgrade_dynamic', lambda: None)
+
+    mylar.dbcheck()
+
+    connection = sqlite3.connect(database_path)
+    columns = {
+        row[1] for row in connection.execute('PRAGMA table_info(quality_settings)')
+    }
+    assert 'candidate_retry_hours' in columns
+    assert connection.execute(
+        'SELECT candidate_retry_hours FROM quality_settings WHERE id=1'
+    ).fetchone()[0] == 24
 
 
 def make_cbz(path: Path, dimensions=(1000, 1500), pages=5, issueid='123'):

@@ -177,7 +177,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   Compare-release candidates are included by default, and automatic upgrades
   are opt-in with a configurable per-run limit. Candidate retry cooldown is a
   separate setting (24 hours by default), so failed mirrors can be reconsidered
-  daily without rescanning ten thousand local archives.
+  daily without rescanning ten thousand local archives. Existing databases add
+  that setting before the startup default row is inserted, avoiding a partial
+  schema migration on first deployment.
 - Every automatic upgrade checksum-verifies a private backup before search.
   Pack results are disabled, the existing library file is not mistaken for a
   new search result, and the downloaded candidate must pass archive, ComicVine
