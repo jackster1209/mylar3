@@ -1016,6 +1016,22 @@ def test_continuous_drain_fills_only_open_concurrency_slots(monkeypatch):
     assert queued == ['1', '2', '3']
 
 
+def test_terminal_upgrade_requests_immediate_drain_refill(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    quality.update_settings({'auto_upgrade': True}, database)
+    calls = []
+    monkeypatch.setattr(
+        quality.job_manager, 'enqueue',
+        lambda *args, **kwargs: calls.append((args, kwargs)) or True,
+    )
+
+    assert quality._enqueue_drain_refill(database) is True
+    assert calls[0][0] == ('quality-drain:refill', 'quality_drain', {})
+    assert calls[0][1]['priority'] == 1
+    assert calls[0][1]['database'] is database
+
+
 def test_pre_variant_rejection_receives_one_migration_retry():
     database = Database()
     quality.ensure_schema(database)

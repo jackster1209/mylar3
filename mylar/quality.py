@@ -977,6 +977,7 @@ def queue_upgrade(issueid, database=None):
     if not enqueue_search(item):
         database.action("UPDATE quality_upgrade_attempts SET state='rejected',reason=?,finished_at=? WHERE id=?", ['search already queued', _now(), attempt_id])
         _discard_backup(backup)
+        _enqueue_drain_refill(database)
         return {'queued': False, 'reason': 'search already queued', 'attempt_id': attempt_id}
     database.action("UPDATE quality_upgrade_attempts SET state='searching' WHERE id=?", [attempt_id])
     database.action(
@@ -1028,6 +1029,7 @@ def search_finished(issueid, found, database=None):
         full_attempt = database.selectone('SELECT backup_path FROM quality_upgrade_attempts WHERE id=?', [attempt['id']]).fetchone()
         _discard_backup(full_attempt['backup_path'] if full_attempt else None)
         _restore_downloaded(issueid, database)
+        _enqueue_drain_refill(database)
 
 
 def active_upgrade(issueid, database=None):
@@ -1297,6 +1299,7 @@ def download_failed(issueid, reason, database=None):
     )
     _discard_backup(attempt['backup_path'])
     _restore_downloaded(issueid, database)
+    _enqueue_drain_refill(database)
     return True
 
 
@@ -1340,6 +1343,7 @@ def validate_replacement(issueid, candidate_path, database=None):
             [str(issueid)],
         )
         _discard_backup(attempt['backup_path'])
+        _enqueue_drain_refill(database)
     return {'upgrade': True, 'accepted': accepted, 'reason': '; '.join(reasons), 'attempt_id': attempt['id'], 'candidate': candidate}
 
 
@@ -1360,6 +1364,7 @@ def complete_replacement(issueid, destination, database=None):
         [str(issueid), str(destination)],
     )
     database.action("UPDATE quality_upgrade_attempts SET state='completed',candidate_json=?,reason='replacement installed and re-audited',finished_at=? WHERE id=?", [json.dumps(candidate, default=str), _now(), attempt['id']])
+    _enqueue_drain_refill(database)
     return True
 
 
@@ -1375,6 +1380,7 @@ def fail_replacement(issueid, reason, database=None):
         [str(issueid)],
     )
     _restore_downloaded(issueid, database)
+    _enqueue_drain_refill(database)
     return True
 
 
@@ -1615,6 +1621,22 @@ def enqueue_drain():
         'quality-drain:scheduled', 'quality_drain', {},
         lease_seconds=900, max_attempts=1,
     )
+
+
+def _enqueue_drain_refill(database):
+    """Refill a slot as soon as one upgrade reaches a terminal state."""
+    try:
+        if not settings(database)['auto_upgrade']:
+            return False
+        return job_manager.enqueue(
+            'quality-drain:refill', 'quality_drain', {},
+            lease_seconds=900, max_attempts=1, priority=1,
+            database=database,
+        )
+    except Exception:
+        # Minimal test/repair databases may not own the durable-jobs schema.
+        # The one-minute scheduled drain remains the runtime fallback.
+        return False
 
 
 def snapshot(database=None, limit=1000):

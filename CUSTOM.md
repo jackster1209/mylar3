@@ -223,7 +223,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   immediately rechecked once when persisted CLI authorization makes it native.
 - Automatic upgrading is a continuous bounded drain rather than a daily quota.
   A one-minute scheduler keeps the configured number of upgrades in flight and
-  refills open slots until no eligible candidate remains. Fresh failures may
+  refills open slots until no eligible candidate remains. A terminal success,
+  rejection, or provider failure also requests an immediate durable refill;
+  the minute schedule remains the missed-event fallback. Fresh failures may
   bypass their normal retry window only when a live, native, previously untried
   TeraBox path has since appeared; measured non-upgrades keep their longer
   rejection cooldown. Known SD/upscaled-only pages remain visible for manual
