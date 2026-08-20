@@ -669,7 +669,7 @@ def test_candidate_paths_remain_independent_after_native_route_failure():
     )
     assert quality.candidate_path_summary(
         '123', 'https://getcomics.org/example/', database
-    )['status'] == 'available'
+    )['status'] == 'live_unhandled'
 
     quality.record_candidate_path_outcome(
         '123', 'https://gc/pixel', 'failed', database=database

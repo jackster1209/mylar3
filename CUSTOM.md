@@ -202,6 +202,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   of collapsing into a single `not_available` result. A provider search cannot
   close an upgrade as unavailable while a native, temporary, or advertised
   external route remains, and vanished page links are retired on recheck.
+  Merely visible native buttons remain `advertised` until an actual selection
+  or download proves them; they are not presented as verified availability.
 - The daily quality monitor rotates through stale GetComics candidates and
   rechecks their route inventory without queueing downloads. The Quality page
   shows each path and its effective state, counts externally handled routes,

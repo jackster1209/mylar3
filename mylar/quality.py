@@ -317,7 +317,7 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
         "SELECT candidate_url,candidate_variant,state,finished_at "
         "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
         "('rejected','download_failed','not_available','completed','rolled_back',"
-        "'live_unhandled','temporary','paths_available') "
+        "'live_unhandled','temporary','paths_available','paths_advertised') "
         "ORDER BY id DESC",
         [str(issueid)],
     )
@@ -691,11 +691,12 @@ def search_finished(issueid, found, database=None):
         path_state = candidate_path_summary(
             issueid, attempt['candidate_url'], database
         )['status']
-        state = (
-            path_state
-            if path_state in ('live_unhandled', 'temporary', 'available')
-            else 'not_available'
-        )
+        state = {
+            'live_unhandled': 'live_unhandled',
+            'temporary': 'temporary',
+            'available': 'available',
+            'advertised': 'paths_advertised',
+        }.get(path_state, 'not_available')
         reason = (
             'provider search exhausted'
             if state == 'not_available'
@@ -836,18 +837,24 @@ def _candidate_path_effective_state(path):
         return 'completed'
     if availability == 'dead':
         return 'dead'
+    if availability == 'blocked':
+        return 'blocked'
     if availability == 'temporary' or download == 'temporary':
         return 'temporary'
     if not int(path.get('native_supported') or 0):
-        if availability in ('advertised', 'live'):
+        if availability == 'live':
             return 'live_unhandled'
+        if availability == 'advertised':
+            return 'external_advertised'
         return 'unhandled'
     if download == 'failed':
         return 'failed'
     if download == 'selected':
         return 'selected'
-    if availability in ('advertised', 'live'):
+    if availability == 'live':
         return 'available'
+    if availability == 'advertised':
+        return 'advertised'
     return 'unknown'
 
 
@@ -858,8 +865,12 @@ def candidate_path_summary(issueid, candidate_url=None, database=None):
         status = 'available'
     elif states['live_unhandled']:
         status = 'live_unhandled'
+    elif states['advertised'] or states['external_advertised']:
+        status = 'advertised'
     elif states['temporary']:
         status = 'temporary'
+    elif states['blocked']:
+        status = 'blocked'
     elif states['failed']:
         status = 'cooldown'
     elif rows and states['dead'] == len(rows):
@@ -952,6 +963,7 @@ def download_failed(issueid, reason, database=None):
         'live_unhandled': 'live_unhandled',
         'temporary': 'temporary',
         'available': 'paths_available',
+        'advertised': 'paths_advertised',
     }.get(path_state, 'download_failed')
     final_reason = str(reason)
     if state == 'live_unhandled':
@@ -960,6 +972,8 @@ def download_failed(issueid, reason, database=None):
         final_reason += '; a GetComics path remains temporarily unavailable'
     elif state == 'paths_available':
         final_reason += '; another native GetComics path remains available'
+    elif state == 'paths_advertised':
+        final_reason += '; another GetComics path remains advertised but unverified'
     database.action(
         'UPDATE quality_upgrade_attempts SET state=?,reason=?,finished_at=? WHERE id=?',
         [state, final_reason, _now(), attempt['id']],
