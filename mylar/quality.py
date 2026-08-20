@@ -676,15 +676,26 @@ def discover_candidates(database=None):
             if _pack_release_matches(
                 row, item['title'], item['source_url'], version
             )
-        ] if not exact_matches else []
-        matches = exact_matches or pack_matches
+        ]
         suppressed = _recent_candidate_attempts(
             database, row['IssueID'], config['candidate_retry_hours']
         )
-        eligible = [
-            item for item in matches
+        eligible_exact = [
+            item for item in exact_matches
             if str(item['source_url']).rstrip('/') not in suppressed
         ]
+        eligible_packs = [
+            item for item in pack_matches
+            if str(item['source_url']).rstrip('/') not in suppressed
+        ]
+        # Prefer exact issue pages while any remain usable, but do not let an
+        # exhausted exact page permanently mask a bounded run pack containing
+        # the same issue. Both sets remain in the availability count so the UI
+        # reflects the full search scope.
+        matches = exact_matches + [
+            item for item in pack_matches if item not in exact_matches
+        ]
+        eligible = eligible_exact or eligible_packs
         best = (eligible or matches or [None])[0]
         prior = None
         if best:
@@ -1601,6 +1612,14 @@ def drain(database=None):
         capacity = max(1, int(config['max_auto_upgrades']))
         slots = max(0, capacity - active)
         candidates = automatic_candidates(database, 2000)
+        rediscovered = None
+        if active == 0 and not candidates:
+            # A library row stores only its currently selected release page.
+            # Rotate discovery at the end of each wave so alternative exact
+            # pages and bounded packs are drained now instead of waiting for
+            # the next daily monitor.
+            rediscovered = discover_candidates(database)
+            candidates = automatic_candidates(database, 2000)
         queued = []
         for row in candidates[:slots]:
             item = queue_upgrade(row['IssueID'], database)
@@ -1613,6 +1632,8 @@ def drain(database=None):
             'queued': queued,
             'remaining': max(0, len(candidates) - len(queued)),
         }
+        if rediscovered is not None:
+            result['rediscovered'] = rediscovered
         if active == 0:
             result['pack_cache_pruned'] = prune_cached_pack_extractions(
                 database,

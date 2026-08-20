@@ -242,6 +242,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   one issue at a time. The pack path admits only the requested Downloaded issue
   and retains the existing exact-member, watched-range, ComicVine identity,
   page-count, and measured-resolution gates before replacement.
+  Once every exact issue page is cooling down, discovery falls through to a
+  matching bounded pack instead of allowing the exhausted exact page to hide
+  it. When an automatic drain wave reaches zero active candidates, it
+  immediately reruns catalog discovery and queues the next alternative release
+  wave rather than waiting for the next daily monitor.
 - Quality upgrade searches consume their already-validated GetComics candidate
   page before any year-scoped catalog lookup or provider search. This keeps
   later-published complete runs from being missed by the issue year and avoids

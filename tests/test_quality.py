@@ -802,6 +802,55 @@ def test_discovery_rotates_to_another_release_during_variant_cooldown():
     assert row['automation_status'] == 'available'
 
 
+def test_discovery_falls_back_to_pack_after_exact_release_is_exhausted():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'ALTER TABLE comics ADD COLUMN ComicVersion TEXT'
+    )
+    database.action(
+        "INSERT INTO comics VALUES('10','/comics','Example','2024','Print','v1')"
+    )
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'ComicID': '10', 'series': 'Example',
+            'issue_number': '7', 'year': '2024', 'present': 1,
+            'scan_status': 'ok', 'upgrade_action': 'upgrade_first',
+        },
+        {'path': '/comics/example.cbz'},
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics',"
+        "'https://example/exact','Example #7 (2024)',"
+        "'example 7 2024','2024-03-02')"
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics',"
+        "'https://example/example-1-10/','Example #1-10 (2024)',"
+        "'example 1 10 2024','2024-03-01')"
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_variant,baseline_path,reason,created_at,finished_at) VALUES("
+        "'123','rejected','https://example/exact','HD-Digital',"
+        "'/comics/example.cbz','candidate is not measurably higher resolution',"
+        "?,?)",
+        [quality._now(), quality._now()],
+    )
+
+    result = quality.discover_candidates(database)
+    row = database.selectone(
+        'SELECT candidate_url,available_count,automation_status '
+        'FROM library_quality'
+    ).fetchone()
+
+    assert result['available'] == 1
+    assert row['candidate_url'] == 'https://example/example-1-10/'
+    assert row['available_count'] == 2
+    assert row['automation_status'] == 'available'
+
+
 def test_measured_non_upgrade_uses_monthly_retry_window():
     database = Database()
     quality.ensure_schema(database)
@@ -1028,6 +1077,47 @@ def test_continuous_drain_fills_only_open_concurrency_slots(monkeypatch):
     assert len(result['queued']) == 3
     assert result['remaining'] == 3
     assert queued == ['1', '2', '3']
+
+
+def test_empty_drain_rotates_discovery_and_queues_next_release(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'UPDATE quality_settings SET auto_upgrade=1,max_auto_upgrades=4 '
+        'WHERE id=1'
+    )
+    calls = []
+
+    def discover(database=None):
+        calls.append('discover')
+        database.upsert(
+            'library_quality',
+            {
+                'IssueID': '123', 'present': 1, 'scan_status': 'ok',
+                'upgrade_action': 'upgrade_first', 'available_count': 1,
+                'candidate_url': 'https://example/next',
+                'automation_status': 'available',
+            },
+            {'path': '/comics/123.cbz'},
+        )
+        return {'checked': 1, 'available': 1, 'include_compare': True}
+
+    queued = []
+    monkeypatch.setattr(quality, 'discover_candidates', discover)
+    monkeypatch.setattr(
+        quality, 'queue_upgrade',
+        lambda issueid, database=None: queued.append(str(issueid)) or {
+            'queued': True, 'attempt_id': 1,
+        },
+    )
+
+    result = quality.drain(database)
+
+    assert calls == ['discover']
+    assert queued == ['123']
+    assert result['active'] == 1
+    assert result['remaining'] == 0
+    assert result['rediscovered']['available'] == 1
 
 
 def test_terminal_upgrade_requests_immediate_drain_refill(monkeypatch):
