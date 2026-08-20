@@ -194,7 +194,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   interval as a retry cooldown instead of being excluded forever. Discovery
   advances to another exact indexed release when one is cooling down, while
   pre-variant attempt history receives one migration retry so an earlier SD
-  fallback cannot hide a newly advertised HD source.
+  fallback cannot hide a newly advertised HD source. Catalog identity remains
+  separate from the provider's resolved download-page URL so `.org` to `.info`
+  redirects cannot bypass that cooldown.
 
 ## Notifications and operator signals
 

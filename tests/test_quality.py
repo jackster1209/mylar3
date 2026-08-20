@@ -306,6 +306,8 @@ def test_candidate_variant_observation_is_persisted():
     assert attempt['candidate_variant'] == 'HD-Digital'
     assert attempt['candidate_bytes'] == 56 * 1024 * 1024
     assert attempt['candidate_release_key']
+    assert attempt['candidate_url'] == 'https://example/release'
+    assert attempt['candidate_resolved_url'] == 'https://example/release'
     assert [item['variant'] for item in options] == ['HD-Digital', 'SD-Digital']
 
     assert not quality.record_candidate_selection(

@@ -69,6 +69,7 @@ def ensure_schema(database=None):
         'CREATE TABLE IF NOT EXISTS quality_upgrade_attempts('
         'id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, state TEXT NOT NULL, '
         'candidate_provider TEXT, candidate_url TEXT, candidate_title TEXT, '
+        'candidate_resolved_url TEXT, '
         'candidate_variant TEXT, candidate_bytes INTEGER, '
         'candidate_release_key TEXT, candidate_options_json TEXT, '
         'baseline_path TEXT NOT NULL, backup_path TEXT, baseline_json TEXT, '
@@ -89,6 +90,7 @@ def ensure_schema(database=None):
             ('candidate_options_json', 'TEXT'),
         )),
         ('quality_upgrade_attempts', (
+            ('candidate_resolved_url', 'TEXT'),
             ('candidate_variant', 'TEXT'),
             ('candidate_bytes', 'INTEGER'),
             ('candidate_release_key', 'TEXT'),
@@ -543,12 +545,12 @@ def record_candidate_selection(
         )).encode('utf-8')
     ).hexdigest()
     database.action(
-        'UPDATE quality_upgrade_attempts SET candidate_url=?,candidate_variant=?,candidate_bytes=?,candidate_release_key=? WHERE id=?',
+        'UPDATE quality_upgrade_attempts SET candidate_resolved_url=?,candidate_variant=?,candidate_bytes=?,candidate_release_key=? WHERE id=?',
         [candidate_url, variant, candidate_bytes, release_key, attempt['id']],
     )
     database.action(
-        'UPDATE library_quality SET candidate_url=?,candidate_variant=?,candidate_bytes=? WHERE path=?',
-        [candidate_url, variant, candidate_bytes, attempt['baseline_path']],
+        'UPDATE library_quality SET candidate_variant=?,candidate_bytes=? WHERE path=?',
+        [variant, candidate_bytes, attempt['baseline_path']],
     )
     logger.info(
         '[QUALITY-UPGRADE] Selected %s candidate (%s) for IssueID %s via %s.',
