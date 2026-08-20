@@ -1272,6 +1272,42 @@ def test_empty_drain_rotates_discovery_and_queues_next_release(monkeypatch):
     assert result['rediscovered']['available'] == 1
 
 
+def test_drain_marks_untracked_archive_for_repair_without_aborting(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'UPDATE quality_settings SET auto_upgrade=1,max_auto_upgrades=4 '
+        'WHERE id=1'
+    )
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': 'orphan', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'compare_release', 'available_count': 1,
+            'candidate_url': 'https://example/orphan-pack',
+            'automation_status': 'available',
+        },
+        {'path': '/comics/Fan-Made Collection.cbz'},
+    )
+    monkeypatch.setattr(
+        quality, 'queue_upgrade',
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            ValueError('IssueID is not a scanned, tracked library issue')
+        ),
+    )
+
+    result = quality.drain(database)
+    row = database.selectone(
+        'SELECT upgrade_action,automation_status,available_count '
+        'FROM library_quality'
+    ).fetchone()
+
+    assert result['active'] == 0
+    assert result['remaining'] == 0
+    assert result['queued'][0]['queued'] is False
+    assert tuple(row) == ('repair_first', 'not_tracked', 0)
+
+
 def test_terminal_upgrade_requests_immediate_drain_refill(monkeypatch):
     database = Database()
     quality.ensure_schema(database)

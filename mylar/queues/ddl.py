@@ -889,17 +889,25 @@ def _ddl_worker(queue, link_type_failure):
                 and item['site'] == 'DDL(GetComics)'
                 and not ddzstat.get('shared_cooldown', True)
             ):
+                if ddzstat.get('resume') is not None:
+                    item['resume'] = int(ddzstat['resume'])
                 try:
                     retry_count = int(item.get('host_retry_count') or 0) + 1
                 except (TypeError, ValueError):
                     retry_count = 1
+                try:
+                    retry_limit = max(
+                        1, int(ddzstat.get('host_retry_limit') or 1)
+                    )
+                except (TypeError, ValueError):
+                    retry_limit = 1
                 item['host_retry_count'] = retry_count
                 myDB.upsert(
                     'ddl_info',
                     {'host_retry_count': retry_count},
                     {'id': item['id']},
                 )
-                if retry_count > 1:
+                if retry_count > retry_limit:
                     ddzstat.pop('transient', None)
                     logger.warn(
                         '[DDL-HOST-LIMIT] Exhausted bounded retry for %s; '

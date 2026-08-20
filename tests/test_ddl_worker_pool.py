@@ -366,12 +366,14 @@ def test_host_limited_download_does_not_pause_other_workers(monkeypatch):
     monkeypatch.setattr(ddl.mega, 'MegaNZ', lambda: SimpleNamespace(ddl_download=lambda *args: {
         'success': False, 'filename': None, 'path': None,
         'transient': True, 'retry_after': 300, 'shared_cooldown': False,
+        'host_retry_limit': 3, 'resume': 12345,
     }))
 
     ddl._ddl_worker(work_queue, {})
 
     assert scheduled == [(item, 300)]
     assert item['host_retry_count'] == 1
+    assert item['resume'] == 12345
     assert any(
         values == {'host_retry_count': 1}
         for _, values, _ in fake_db.upserts

@@ -105,6 +105,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   host truncates one segment, Mylar preserves the verified prefix and retries
   from the exact next byte with a bounded attempt limit; returned
   `Content-Range` offsets must match before any resumed bytes are appended.
+  Exhausted immediate reconnects become delayed host-only retries with the
+  actual partial-file size, rather than terminal mirror failures or duplicate
+  appended bytes.
 - GetComics retry failures identify the exact download candidate rather than
   excluding every file on that host. A broken preferred HD MediaFire or
   PixelDrain link therefore cannot hide a distinct working SD mirror on the
@@ -183,6 +186,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   compression density are shown as context but do not determine the tier.
   macOS `__MACOSX` and `._` resource-fork entries are excluded from page counts
   and samples even when they carry an image extension.
+  Archives whose embedded IssueID is not mapped to a tracked Downloaded issue
+  remain visible as repair work but cannot abort or enter the automatic drain.
 - A durable daily monitor refreshes provider-catalog availability and performs
   a full collection rescan on the configured cadence (weekly by default).
   Compare-release candidates are included by default, and automatic upgrades

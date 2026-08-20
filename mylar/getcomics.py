@@ -51,6 +51,10 @@ _GETCOMICS_DASHES = str.maketrans({
 _DIRECT_DOWNLOAD_SEGMENT_SIZE = 128 * 1024 * 1024
 _DIRECT_DOWNLOAD_SEGMENT_ATTEMPTS = 4
 
+
+class BoundedRangeRetry(Exception):
+    """A resumable direct download exhausted its immediate reconnects."""
+
 GETCOMICS_LINK_TYPES = (
     'GC-Main',
     'GC-Mirror',
@@ -217,6 +221,11 @@ def _write_bounded_range(
             ) as segment:
                 if segment.status_code == 429:
                     segment.raise_for_status()
+                if 500 <= segment.status_code <= 599:
+                    raise requests.exceptions.ConnectionError(
+                        'Server returned HTTP %s for bounded range %s-%s'
+                        % (segment.status_code, cursor, range_end)
+                    )
                 if segment.status_code != 206:
                     raise IOError(
                         'Server ignored bounded range %s-%s (HTTP %s)'
@@ -250,7 +259,7 @@ def _write_bounded_range(
             cursor += written
             failures += 1
             if failures >= max(1, int(max_attempts)):
-                raise IOError(
+                raise BoundedRangeRetry(
                     'Bounded range %s-%s failed after %s attempts: %s'
                     % (range_start, range_end, failures, error)
                 )
@@ -274,7 +283,7 @@ def _write_bounded_range(
         cursor += written
         failures += 1
         if failures >= max(1, int(max_attempts)) or written == 0:
-            raise IOError(
+            raise BoundedRangeRetry(
                 'Incomplete bounded range %s-%s after %s attempts: '
                 'received through byte %s'
                 % (range_start, range_end, failures, cursor - 1)
@@ -6004,6 +6013,29 @@ class GC(object):
                         for chunk in t.iter_content(chunk_size=1024 * 1024):
                             if chunk:
                                 f.write(chunk)
+
+        except BoundedRangeRetry as e:
+            resume_at = 0
+            try:
+                resume_at = os.path.getsize(dst_path)
+            except (OSError, TypeError):
+                pass
+            logger.warn(
+                '[DDL-RESUME] %s; preserving %s bytes for a delayed retry.',
+                e, resume_at,
+            )
+            mylar.DDL_LOCK = False
+            return {
+                'success': False,
+                'filename': filename,
+                'path': None,
+                'link_type': link_type,
+                'transient': True,
+                'retry_after': 30,
+                'shared_cooldown': False,
+                'host_retry_limit': 12,
+                'resume': resume_at,
+            }
 
         except requests.exceptions.HTTPError as e:
             status_code = getattr(e.response, 'status_code', None)

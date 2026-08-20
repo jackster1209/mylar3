@@ -296,6 +296,11 @@ def scan_library(root=None, workers=6, context=None, database=None):
                     row['IssueID'], row['ComicID'] = mapped
                 else:
                     row['ComicID'] = None
+                    if row['IssueID']:
+                        row['upgrade_action'] = 'repair_first'
+                        row['error'] = (
+                            'archive is not mapped to a tracked Downloaded issue'
+                        )
                 row['present'] = 1
                 row['scanned_at'] = _now()
                 candidates += int(row['upgrade_action'] in ('upgrade_first', 'upgrade_likely', 'compare_release'))
@@ -1698,7 +1703,30 @@ def drain(database=None):
             candidates = automatic_candidates(database, 2000)
         queued = []
         for row in candidates[:slots]:
-            item = queue_upgrade(row['IssueID'], database)
+            try:
+                item = queue_upgrade(row['IssueID'], database)
+            except ValueError as error:
+                # A standalone archive can carry a ComicVine IssueID without
+                # being mapped to a tracked Mylar issue. Keep it visible for
+                # repair, but never let it abort every scheduled drain pass.
+                database.action(
+                    "UPDATE library_quality SET upgrade_action='repair_first',"
+                    "automation_status='not_tracked',available_count=0,"
+                    "candidate_title=NULL,candidate_url=NULL,"
+                    "candidate_provider=NULL,candidate_variant=NULL,"
+                    "candidate_bytes=NULL,candidate_options_json=NULL "
+                    "WHERE IssueID=? AND present=1",
+                    [str(row['IssueID'])],
+                )
+                item = {
+                    'queued': False,
+                    'reason': str(error),
+                    'IssueID': str(row['IssueID']),
+                }
+                logger.warn(
+                    '[QUALITY-UPGRADE] Skipping untracked archive identity '
+                    'IssueID %s: %s', row['IssueID'], error,
+                )
             queued.append(item)
             if item.get('queued'):
                 active += 1

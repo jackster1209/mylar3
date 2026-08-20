@@ -3280,6 +3280,34 @@ def test_bounded_range_rejects_wrong_resume_offset():
         )
 
 
+def test_bounded_range_requests_delayed_retry_after_server_errors():
+    class Response:
+        status_code = 502
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class Session:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, _link, **_kwargs):
+            self.calls += 1
+            return Response()
+
+    session = Session()
+    with pytest.raises(getcomics.BoundedRangeRetry):
+        getcomics._write_bounded_range(
+            session, 'https://example/archive', {}, io.BytesIO(), 0, 9,
+            max_attempts=3,
+        )
+    assert session.calls == 3
+
+
 def test_resume_at_remote_eof_recognizes_complete_local_file(tmp_path):
     path = tmp_path / 'Aquaman 029.zip'
     path.write_bytes(b'x' * 20)
