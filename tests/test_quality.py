@@ -910,6 +910,36 @@ def test_automatic_candidates_excludes_known_upscaled_only_release():
     assert quality.automatic_candidates(database, 10) == []
 
 
+def test_automatic_candidates_share_upscaled_only_pack_observation():
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://example/upscaled-pack'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': 'next-member', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'compare_release', 'available_count': 1,
+            'candidate_url': candidate_url,
+            'automation_status': 'available',
+        },
+        {'path': '/comics/next.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_options_json,baseline_path,created_at,finished_at) "
+        "VALUES('prior-member','rejected',?,?,'/comics/prior.cbz',?,?)",
+        [
+            candidate_url,
+            json.dumps([
+                {'variant': 'HD-Upscaled'}, {'variant': 'SD-Digital'},
+            ]),
+            quality._now(), quality._now(),
+        ],
+    )
+
+    assert quality.automatic_candidates(database, 10) == []
+
+
 def test_automatic_candidates_serialize_shared_pack_url():
     database = Database()
     quality.ensure_schema(database)

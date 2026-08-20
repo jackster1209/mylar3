@@ -1448,6 +1448,27 @@ def automatic_candidates(database=None, limit=3):
     retry_hours = settings(database)['candidate_retry_hours']
     eligible = []
     selected_urls = set()
+    observed_variants = {}
+    for attempt in database.select(
+        'SELECT candidate_url,candidate_variant,candidate_options_json '
+        'FROM quality_upgrade_attempts WHERE candidate_url IS NOT NULL '
+        'AND (candidate_variant IS NOT NULL '
+        'OR candidate_options_json IS NOT NULL)'
+    ):
+        candidate_url = str(attempt['candidate_url']).rstrip('/')
+        variants = observed_variants.setdefault(candidate_url, set())
+        if attempt['candidate_variant']:
+            variants.add(str(attempt['candidate_variant']))
+        try:
+            variants.update(
+                str(option.get('variant') or '')
+                for option in json.loads(
+                    attempt['candidate_options_json'] or '[]'
+                )
+                if option.get('variant')
+            )
+        except (TypeError, ValueError, AttributeError):
+            pass
     active_urls = {
         str(row['candidate_url'] or '').rstrip('/')
         for row in database.select(
@@ -1457,9 +1478,11 @@ def automatic_candidates(database=None, limit=3):
         if row['candidate_url']
     }
     for row in rows:
-        if not _known_source_upgrade(row):
-            continue
         candidate_url = str(row['candidate_url']).rstrip('/')
+        if not _known_source_upgrade(
+            row, observed_variants.get(candidate_url)
+        ):
+            continue
         if candidate_url and (
             candidate_url in active_urls or candidate_url in selected_urls
         ):
@@ -1495,7 +1518,7 @@ def automatic_candidates(database=None, limit=3):
     return eligible
 
 
-def _known_source_upgrade(row):
+def _known_source_upgrade(row, observed_variants=None):
     """Exclude a catalog page once it is known to offer only SD/upscaled files.
 
     Discovery keeps these pages visible for manual comparison, but the
@@ -1510,6 +1533,8 @@ def _known_source_upgrade(row):
         pass
     if not variants and row['candidate_variant']:
         variants = [str(row['candidate_variant'])]
+    if not variants and observed_variants:
+        variants = [str(variant) for variant in observed_variants if variant]
     variants = [variant for variant in variants if variant]
     if not variants:
         return True

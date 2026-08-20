@@ -227,8 +227,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   bypass their normal retry window only when a live, native, previously untried
   TeraBox path has since appeared; measured non-upgrades keep their longer
   rejection cooldown. Known SD/upscaled-only pages remain visible for manual
-  comparison but do not consume automatic drain slots, and terminal searches
-  with paths still advertised or available enter the normal retry cooldown.
+  comparison but do not consume automatic drain slots. Once one member proves
+  a shared pack is SD/upscaled-only, uninspected sibling rows inherit that
+  source classification instead of downloading the same unsuitable release.
+  Terminal searches with paths still advertised or available enter the normal
+  retry cooldown.
 - Quality discovery also considers bounded issue-run packs when no exact issue
   page exists. It ignores TPBs, omnibuses, collections, books, ambiguous
   ranges, mismatched years, and mismatched volumes; shared packs are processed
