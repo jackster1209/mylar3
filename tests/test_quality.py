@@ -306,6 +306,29 @@ def test_replacement_discounts_explicit_cover_variants_and_credits(tmp_path):
     assert quality._archive_obvious_extra_pages(candidate_path) == 1
 
 
+def test_replacement_rejects_explicit_ai_upscale_filename(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    baseline_path = tmp_path / 'Example 1.cbz'
+    candidate_path = tmp_path / 'Example 001 (AI-4320p upscaled).cbz'
+    make_cbz(baseline_path, dimensions=(1000, 1500), issueid='123')
+    make_cbz(candidate_path, dimensions=(2880, 4320), issueid='123')
+    baseline = quality.audit_archive(baseline_path)
+    database.action(
+        "INSERT INTO quality_upgrade_attempts("
+        "IssueID,state,baseline_path,baseline_json,created_at) "
+        "VALUES('123','snatched',?,?,?)",
+        [str(baseline_path), json.dumps(baseline), quality._now()],
+    )
+
+    accepted = quality.validate_replacement(
+        '123', candidate_path, database
+    )
+
+    assert accepted['accepted'] is False
+    assert accepted['reason'] == 'candidate is explicitly AI-upscaled'
+
+
 def test_replacement_rejects_implausible_page_expansion(tmp_path):
     database = Database()
     quality.ensure_schema(database)

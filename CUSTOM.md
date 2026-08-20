@@ -240,6 +240,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - A fresh native-path probe can also rearm legacy `available` terminal
   outcomes, allowing releases discovered before the current path-state model
   to use newly verified exact-member or TeraBox routes without waiting a day.
+- Replacement validation rejects archives explicitly labeled `upscaled` or
+  `AI-####p` in their filenames, matching the source-quality policy even when
+  a provider page incorrectly categorizes the release as a normal variant.
 - Implausibly expanded archives are treated as collected editions, rolled-back
   releases enter the normal retry cooldown, and StoryArc duplicates never
   become independent automatic-upgrade work.

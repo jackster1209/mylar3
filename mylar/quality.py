@@ -1430,6 +1430,9 @@ def validate_replacement(issueid, candidate_path, database=None):
     baseline = json.loads(attempt['baseline_json'])
     candidate = audit_archive(candidate_path)
     reasons = []
+    candidate_label = Path(candidate_path).name.casefold()
+    if re.search(r'\bupscaled\b|\bai[- _]?\d{3,4}p\b', candidate_label):
+        reasons.append('candidate is explicitly AI-upscaled')
     if candidate['scan_status'] != 'ok': reasons.append(candidate['error'] or 'archive scan failed')
     if not candidate['IssueID']:
         reasons.append('candidate ComicInfo is missing a ComicVine IssueID')
