@@ -630,6 +630,108 @@ def test_measured_non_upgrade_uses_monthly_retry_window():
     assert row['automation_status'] == 'cooldown'
 
 
+def test_new_native_terabox_path_bypasses_fresh_download_failure():
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://example/release'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'series': 'Example', 'issue_number': '7',
+            'year': '2024', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'upgrade_first', 'available_count': 1,
+            'candidate_url': candidate_url, 'automation_status': 'cooldown',
+        },
+        {'path': '/comics/example.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_variant,baseline_path,reason,created_at,finished_at) "
+        "VALUES('123','download_failed',?,'HD-Digital',"
+        "'/comics/example.cbz','all download mirrors failed',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+    quality.record_candidate_paths('123', candidate_url, [{
+        'variant': 'HD-Digital', 'host': 'terabox',
+        'link_type': 'GC-Terabox', 'wrapper_url': 'https://gc/tera',
+        'native_supported': True, 'availability_state': 'live',
+    }], database)
+
+    assert [row['IssueID'] for row in quality.automatic_candidates(
+        database, 10
+    )] == ['123']
+
+
+def test_measured_rejection_does_not_bypass_via_untried_terabox():
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://example/release'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'series': 'Example', 'issue_number': '7',
+            'year': '2024', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'upgrade_first', 'available_count': 1,
+            'candidate_url': candidate_url, 'automation_status': 'cooldown',
+        },
+        {'path': '/comics/example.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_variant,baseline_path,reason,created_at,finished_at) "
+        "VALUES('123','rejected',?,'normal','/comics/example.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+    quality.record_candidate_paths('123', candidate_url, [{
+        'variant': 'normal', 'host': 'terabox',
+        'link_type': 'GC-Terabox', 'wrapper_url': 'https://gc/tera',
+        'native_supported': True, 'availability_state': 'live',
+    }], database)
+
+    assert quality.automatic_candidates(database, 10) == []
+
+
+def test_continuous_drain_fills_only_open_concurrency_slots(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'UPDATE quality_settings SET auto_upgrade=1,max_auto_upgrades=4 '
+        'WHERE id=1'
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,baseline_path,"
+        "created_at) VALUES('active','searching','/comics/active.cbz',?)",
+        [quality._now()],
+    )
+    for issueid in range(1, 7):
+        database.upsert(
+            'library_quality',
+            {
+                'IssueID': str(issueid), 'present': 1, 'scan_status': 'ok',
+                'upgrade_action': 'upgrade_first', 'available_count': 1,
+                'candidate_url': 'https://example/%s' % issueid,
+                'automation_status': 'available',
+            },
+            {'path': '/comics/%s.cbz' % issueid},
+        )
+    queued = []
+
+    def queue(issueid, database=None):
+        queued.append(str(issueid))
+        return {'queued': True, 'attempt_id': len(queued)}
+
+    monkeypatch.setattr(quality, 'queue_upgrade', queue)
+
+    result = quality.drain(database)
+
+    assert result['capacity'] == 4
+    assert result['active'] == 4
+    assert len(result['queued']) == 3
+    assert result['remaining'] == 3
+    assert queued == ['1', '2', '3']
+
+
 def test_pre_variant_rejection_receives_one_migration_retry():
     database = Database()
     quality.ensure_schema(database)

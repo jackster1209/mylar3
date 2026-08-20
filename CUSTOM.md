@@ -216,6 +216,12 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   HD/identity/archive replacement gates. Route refresh uses the configured
   candidate retry interval, while a recently checked TeraBox route is
   immediately rechecked once when persisted CLI authorization makes it native.
+- Automatic upgrading is a continuous bounded drain rather than a daily quota.
+  A one-minute scheduler keeps the configured number of upgrades in flight and
+  refills open slots until no eligible candidate remains. Fresh failures may
+  bypass their normal retry window only when a live, native, previously untried
+  TeraBox path has since appeared; measured non-upgrades keep their longer
+  rejection cooldown.
 - TeraBox paths become native only when the pinned official TeraBox CLI and its
   persisted local authorization are present. CLI 1.1.0's advertised `--config`
   flag does not control its credential store, so Mylar isolates the vendor

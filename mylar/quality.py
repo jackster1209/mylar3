@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import statistics
+import threading
 import warnings
 import zipfile
 from collections import Counter
@@ -22,6 +23,7 @@ from mylar import db, job_manager, logger
 
 IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.tif', '.tiff'}
 TIERS = {'very_low': 0, 'low': 1, 'standard': 2, 'high': 3, 'very_high': 4, 'unknown': -1}
+_DRAIN_LOCK = threading.Lock()
 ACTIONS = {
     'very_low': 'upgrade_first', 'low': 'upgrade_likely',
     'standard': 'compare_release', 'high': 'probably_keep',
@@ -1170,12 +1172,11 @@ def monitor(force_scan=False, discover=True, auto=None, context=None, database=N
             context=context,
         )
     should_auto = config['auto_upgrade'] if auto is None else bool(auto)
-    queued = []
+    drain_result = {'active': 0, 'capacity': 0, 'queued': [], 'remaining': 0}
     if should_auto:
-        rows = automatic_candidates(database, config['max_auto_upgrades'])
-        for row in rows:
-            queued.append(queue_upgrade(row['IssueID'], database))
-    result['queued'] = queued
+        drain_result = drain(database)
+    result['drain'] = drain_result
+    result['queued'] = drain_result['queued']
     try:
         from mylar.downloaders import terabox
         if terabox.configured():
@@ -1193,21 +1194,116 @@ def monitor(force_scan=False, discover=True, auto=None, context=None, database=N
 
 def automatic_candidates(database=None, limit=3):
     database = ensure_schema(database)
-    return database.select(
-        "SELECT q.IssueID FROM library_quality q "
-        "WHERE q.present=1 AND q.available_count>0 AND q.automation_status='available' "
+    rows = database.select(
+        "SELECT q.IssueID,q.candidate_url,q.automation_status FROM library_quality q "
+        "WHERE q.present=1 AND q.available_count>0 "
         "AND q.upgrade_action IN ('upgrade_first','upgrade_likely','compare_release') "
         "AND q.path NOT LIKE '%/StoryArcs/%' "
         "GROUP BY q.IssueID "
         "ORDER BY CASE q.upgrade_action WHEN 'upgrade_first' THEN 0 "
-        "WHEN 'upgrade_likely' THEN 1 ELSE 2 END,q.median_short_edge ASC LIMIT ?",
-        [max(1, int(limit))],
+        "WHEN 'upgrade_likely' THEN 1 ELSE 2 END,q.median_short_edge ASC"
     )
+    retry_hours = settings(database)['candidate_retry_hours']
+    eligible = []
+    for row in rows:
+        candidate_url = str(row['candidate_url']).rstrip('/')
+        if not candidate_url:
+            if row['automation_status'] == 'available':
+                eligible.append(row)
+            if len(eligible) >= max(1, int(limit)):
+                break
+            continue
+        suppressed = _recent_candidate_attempts(
+            database, row['IssueID'], retry_hours
+        )
+        recovery = _native_recovery_available(
+            database, row['IssueID'], candidate_url
+        )
+        if candidate_url in suppressed:
+            if not recovery:
+                continue
+        elif row['automation_status'] == 'cooldown':
+            prior = database.selectone(
+                'SELECT 1 FROM quality_upgrade_attempts WHERE IssueID=? '
+                'AND candidate_url=? LIMIT 1',
+                [str(row['IssueID']), candidate_url],
+            ).fetchone()
+            if not prior:
+                continue
+        eligible.append(row)
+        if len(eligible) >= max(1, int(limit)):
+            break
+    return eligible
+
+
+def _native_recovery_available(database, issueid, candidate_url):
+    """Bypass a stale failure only for a newly usable native TeraBox path."""
+    latest = database.selectone(
+        'SELECT state,reason FROM quality_upgrade_attempts WHERE IssueID=? '
+        'AND candidate_url=? ORDER BY id DESC LIMIT 1',
+        [str(issueid), str(candidate_url).rstrip('/')],
+    ).fetchone()
+    if not latest or latest['state'] not in (
+        'download_failed', 'not_available', 'paths_available',
+        'paths_advertised', 'live_unhandled', 'temporary',
+    ):
+        return False
+    row = database.selectone(
+        'SELECT 1 FROM quality_candidate_paths WHERE IssueID=? '
+        'AND candidate_url=? AND link_type=? AND native_supported=1 '
+        "AND availability_state='live' AND download_state='untried' LIMIT 1",
+        [str(issueid), str(candidate_url).rstrip('/'), 'GC-Terabox'],
+    ).fetchone()
+    return bool(row)
+
+
+def active_upgrade_count(database=None):
+    database = ensure_schema(database)
+    row = database.selectone(
+        "SELECT COUNT(DISTINCT IssueID) count FROM quality_upgrade_attempts "
+        "WHERE state IN ('prepared','searching','snatched','validating')"
+    ).fetchone()
+    return int(row['count'] if row else 0)
+
+
+def drain(database=None):
+    """Continuously fill open upgrade slots without imposing a daily quota."""
+    database = ensure_schema(database)
+    config = settings(database)
+    if not config['monitor_enabled'] or not config['auto_upgrade']:
+        return {
+            'status': 'disabled', 'active': 0, 'capacity': 0,
+            'queued': [], 'remaining': 0,
+        }
+    with _DRAIN_LOCK:
+        active = active_upgrade_count(database)
+        capacity = max(1, int(config['max_auto_upgrades']))
+        slots = max(0, capacity - active)
+        candidates = automatic_candidates(database, 2000)
+        queued = []
+        for row in candidates[:slots]:
+            item = queue_upgrade(row['IssueID'], database)
+            queued.append(item)
+            if item.get('queued'):
+                active += 1
+        return {
+            'active': active,
+            'capacity': capacity,
+            'queued': queued,
+            'remaining': max(0, len(candidates) - len(queued)),
+        }
 
 
 def enqueue_monitor(force_scan=False, discover=True, auto=None):
     suffix = datetime.datetime.now().strftime('%Y%m%d%H%M') if force_scan else 'scheduled'
     return job_manager.enqueue('quality-monitor:%s' % suffix, 'quality_monitor', {'force_scan': bool(force_scan), 'discover': bool(discover), 'auto': auto}, lease_seconds=43200, max_attempts=1)
+
+
+def enqueue_drain():
+    return job_manager.enqueue(
+        'quality-drain:scheduled', 'quality_drain', {},
+        lease_seconds=900, max_attempts=1,
+    )
 
 
 def snapshot(database=None, limit=1000):

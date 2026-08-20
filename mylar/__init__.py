@@ -640,6 +640,16 @@ def start():
                 max_instances=1,
                 coalesce=True,
             )
+            SCHED.add_job(
+                func=lambda: __import__('mylar.quality', fromlist=['quality']).enqueue_drain(),
+                id='quality_drain',
+                name='Continuous Quality Upgrade Drain',
+                next_run_time=datetime.datetime.utcnow() + timedelta(minutes=1),
+                trigger=IntervalTrigger(minutes=1, timezone='UTC'),
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
 
             #load up the previous runs from the job sql table so we know stuff...
             monitors = helpers.job_management(startup=True)

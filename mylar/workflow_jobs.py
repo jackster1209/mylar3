@@ -79,6 +79,13 @@ def quality_monitor(payload, context):
     )
 
 
+def quality_drain(payload, context):
+    from mylar import quality
+
+    context.heartbeat(progress=10)
+    return quality.drain()
+
+
 def series_rescan(payload, context):
     from mylar import updater
 
