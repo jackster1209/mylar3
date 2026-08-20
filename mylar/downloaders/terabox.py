@@ -324,6 +324,30 @@ class TeraBox(object):
         )
         return True
 
+    def _cleanup_failed_staging(self, saved, issueid, record_id):
+        """Durably remove a share-save copy when local transfer fails."""
+        try:
+            success, reason = self._delete_cloud_file(saved)
+            if success:
+                logger.info(
+                    '[TERABOX] Removed failed-transfer staging copy %s.',
+                    saved.get('name'),
+                )
+                return
+            database = db.DBConnection()
+            if self._record_cleanup(saved, '', issueid, record_id, database):
+                logger.warn(
+                    '[TERABOX] Deferred failed-transfer staging cleanup for '
+                    '%s: %s', saved.get('name'), reason,
+                )
+        except Exception as error:
+            # The durable cleanup table is best-effort here.  Preserve the
+            # original transfer error so the queue can try another mirror.
+            logger.warn(
+                '[TERABOX] Could not queue failed-transfer cleanup for %s: %s',
+                saved.get('name'), error,
+            )
+
     def _delete_cloud_file(self, saved):
         """Delete one verified staging file through TeraBox's official API."""
         remote_path = self._safe_cloud_path(saved.get('path'))
@@ -505,6 +529,7 @@ class TeraBox(object):
             )
             if download.returncode != 0:
                 reason = (download.stderr or download.stdout).strip()
+                self._cleanup_failed_staging(saved, issueid, record_id)
                 return self._failure(
                     'TeraBox download failed: %s'
                     % (reason[:240] or 'unknown CLI error'),

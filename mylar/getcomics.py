@@ -1301,6 +1301,14 @@ def _quality_upgrade_downloads(downloads):
     but a page that advertises only SD/upscaled variants is not downloaded as
     an automatic upgrade.
     """
+    # Path probing is issue-scoped and verifies the actual release section.
+    # Once it has found native paths, do not mix in links scraped from nearby
+    # or related sections on the same page.  Those can be a different volume
+    # with the same title (for example a current Wonder Man issue next to the
+    # 1991 series pack).
+    probed = [item for item in downloads if item.get('quality_probed')]
+    if probed:
+        downloads = probed
     hd = [
         item for item in downloads
         if str(item.get('site_type', '')).startswith('HD-Digital:')
@@ -1492,6 +1500,7 @@ def _known_quality_candidate_links(issueid, mainlink, series):
                 path.get('variant') or 'normal', site
             ),
             'release_group': path.get('variant') or 'normal',
+            'quality_probed': True,
         })
     return links
 

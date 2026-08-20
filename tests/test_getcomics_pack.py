@@ -191,6 +191,7 @@ def test_quality_selection_merges_probed_native_paths(monkeypatch):
 
     assert [link['site'] for link in links] == ['terabox']
     assert links[0]['links'] == 'https://gc/tera'
+    assert links[0]['quality_probed'] is True
 
 
 def test_pack_download_year_filter_rejects_explicit_wrong_volume_year():
@@ -264,6 +265,33 @@ def test_quality_upgrade_keeps_only_largest_repeated_release_group():
 
     assert variant == 'normal'
     assert selected == larger
+
+
+@pytest.mark.unit
+def test_quality_upgrade_does_not_fall_through_to_unrelated_page_section():
+    verified_issue = [
+        {
+            'site_type': 'normal:terabox', 'site': 'terabox',
+            'size': '55 MB', 'release_group': 'normal',
+            'quality_probed': True,
+        },
+        {
+            'site_type': 'normal:pixeldrain', 'site': 'pixeldrain',
+            'size': '55 MB', 'release_group': 'normal',
+            'quality_probed': True,
+        },
+    ]
+    unrelated_old_pack = [{
+        'site_type': 'normal:pixeldrain', 'site': 'pixeldrain',
+        'size': '1.2 GB', 'release_group': 'normal#2',
+    }]
+
+    selected, variant = getcomics._quality_upgrade_downloads(
+        verified_issue + unrelated_old_pack
+    )
+
+    assert variant == 'normal'
+    assert selected == verified_issue
 
 
 @pytest.mark.unit
