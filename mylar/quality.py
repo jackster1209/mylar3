@@ -32,6 +32,7 @@ DEFAULT_SETTINGS = {
     'auto_upgrade': 0,
     'include_compare': 1,
     'scan_interval_hours': 168,
+    'candidate_retry_hours': 24,
     'max_auto_upgrades': 3,
     'backup_retention_days': 30,
 }
@@ -91,6 +92,7 @@ def ensure_schema(database=None):
         'id INTEGER PRIMARY KEY CHECK(id=1), monitor_enabled INTEGER NOT NULL DEFAULT 1, '
         'auto_upgrade INTEGER NOT NULL DEFAULT 0, include_compare INTEGER NOT NULL DEFAULT 1, '
         'scan_interval_hours INTEGER NOT NULL DEFAULT 168, '
+        'candidate_retry_hours INTEGER NOT NULL DEFAULT 24, '
         'max_auto_upgrades INTEGER NOT NULL DEFAULT 3, '
         'backup_retention_days INTEGER NOT NULL DEFAULT 30)'
     )
@@ -107,6 +109,9 @@ def ensure_schema(database=None):
             ('candidate_release_key', 'TEXT'),
             ('candidate_options_json', 'TEXT'),
         )),
+        ('quality_settings', (
+            ('candidate_retry_hours', 'INTEGER NOT NULL DEFAULT 24'),
+        )),
     ):
         existing = {
             row['name'] if hasattr(row, 'keys') else row[1]
@@ -121,7 +126,8 @@ def ensure_schema(database=None):
     database.action(
         'INSERT OR IGNORE INTO quality_settings('
         'id,monitor_enabled,auto_upgrade,include_compare,scan_interval_hours,'
-        'max_auto_upgrades,backup_retention_days) VALUES(1,1,0,1,168,3,30)'
+        'candidate_retry_hours,max_auto_upgrades,backup_retention_days) '
+        'VALUES(1,1,0,1,168,24,3,30)'
     )
     database.action('CREATE INDEX IF NOT EXISTS library_quality_action ON library_quality(present,upgrade_action,available_count)')
     database.action('CREATE INDEX IF NOT EXISTS library_quality_issue ON library_quality(IssueID)')
@@ -150,7 +156,9 @@ def update_settings(values, database=None):
         if key in values:
             clean[key] = int(str(values[key]).lower() in ('1', 'true', 'yes', 'on'))
     for key, minimum, maximum in (
-        ('scan_interval_hours', 24, 720), ('max_auto_upgrades', 1, 20),
+        ('scan_interval_hours', 24, 720),
+        ('candidate_retry_hours', 24, 168),
+        ('max_auto_upgrades', 1, 20),
         ('backup_retention_days', 1, 365),
     ):
         if key in values:
@@ -452,7 +460,7 @@ def discover_candidates(database=None):
             candidates = database.select(query, ['%%%s%%' % token for token in tokens])
         matches = [item for item in candidates if _release_matches(row, item['title'])]
         suppressed = _recent_candidate_attempts(
-            database, row['IssueID'], config['scan_interval_hours']
+            database, row['IssueID'], config['candidate_retry_hours']
         )
         eligible = [
             item for item in matches

@@ -107,6 +107,17 @@ def test_scan_persists_tracked_quality_and_compare_candidate(tmp_path):
     assert database.selectone('SELECT available_count FROM library_quality').fetchone()[0] == 1
 
 
+def test_candidate_retry_interval_is_independent_from_full_scan_interval():
+    database = Database()
+    settings = quality.update_settings({
+        'scan_interval_hours': 168,
+        'candidate_retry_hours': 24,
+    }, database)
+
+    assert settings['scan_interval_hours'] == 168
+    assert settings['candidate_retry_hours'] == 24
+
+
 def test_replacement_requires_matching_identity_and_real_gain(tmp_path):
     database = Database()
     quality.ensure_schema(database)

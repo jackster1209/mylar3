@@ -100,6 +100,13 @@ def test_jdownloader_only_mirrors_are_not_sent_to_native_ddl():
     assert getcomics.jdownloader_fallback('MediaFire', 'GC-Pixel') is True
     assert getcomics.jdownloader_fallback('Mega', 'GC-Media') is True
     assert getcomics.jdownloader_fallback('PixelDrain', 'GC-Media') is False
+
+
+def test_authenticated_official_cli_makes_terabox_native(monkeypatch):
+    monkeypatch.setattr(getcomics, 'terabox_native_available', lambda: True)
+
+    assert getcomics.queueable_link_type('TeraBox') is True
+    assert getcomics.jdownloader_required('TeraBox') is False
     assert getcomics._jd2_priority_key('DataNodes') == 'datanodes'
 
 

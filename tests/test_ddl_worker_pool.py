@@ -75,6 +75,7 @@ def test_getcomics_alternate_hosts_have_a_dispatch_path(monkeypatch):
     mega_download = mock.Mock(return_value={'success': True, 'host': 'mega'})
     media_download = mock.Mock(return_value={'success': True, 'host': 'media'})
     pixel_download = mock.Mock(return_value={'success': True, 'host': 'pixel'})
+    terabox_download = mock.Mock(return_value={'success': True, 'host': 'terabox'})
     monkeypatch.setattr(
         ddl.mega,
         'MegaNZ',
@@ -90,6 +91,11 @@ def test_getcomics_alternate_hosts_have_a_dispatch_path(monkeypatch):
         'PixelDrain',
         lambda: SimpleNamespace(ddl_download=pixel_download),
     )
+    monkeypatch.setattr(
+        ddl.terabox,
+        'TeraBox',
+        lambda: SimpleNamespace(ddl_download=terabox_download),
+    )
 
     assert ddl._download_getcomics_item(
         _getcomics_dispatch_item('GC-Mega')
@@ -100,6 +106,9 @@ def test_getcomics_alternate_hosts_have_a_dispatch_path(monkeypatch):
     assert ddl._download_getcomics_item(
         _getcomics_dispatch_item('GC-Pixel')
     )['host'] == 'pixel'
+    assert ddl._download_getcomics_item(
+        _getcomics_dispatch_item('GC-Terabox')
+    )['host'] == 'terabox'
 
     mega_download.assert_called_once_with(
         'download-link', None, 'release-comic', 'issue', 'GC-Mega'
@@ -108,6 +117,9 @@ def test_getcomics_alternate_hosts_have_a_dispatch_path(monkeypatch):
         'download-link', 'release-comic', 'issue'
     )
     pixel_download.assert_called_once_with(
+        'download-link', 'release-comic', 'issue'
+    )
+    terabox_download.assert_called_once_with(
         'download-link', 'release-comic', 'issue'
     )
 

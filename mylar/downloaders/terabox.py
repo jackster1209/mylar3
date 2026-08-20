@@ -1,0 +1,351 @@
+"""Authenticated downloads from public TeraBox shares via the official CLI."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import urllib.parse
+from pathlib import Path
+
+import requests
+
+import mylar
+from mylar import db, helpers, logger
+
+
+CLI_NAME = 'terabox'
+CONFIG_HOME_ENV = 'MYLAR_TERABOX_CONFIG_HOME'
+DEFAULT_CONFIG_HOME_NAME = 'terabox-cli-home'
+MAX_COMIC_BYTES = 512 * 1024 * 1024
+COMIC_EXTENSIONS = {'.cbz', '.cbr', '.cb7', '.pdf'}
+ALLOWED_HOSTS = {
+    'terabox.app', 'www.terabox.app',
+    'terabox.com', 'www.terabox.com',
+    '1024tera.com', 'www.1024tera.com',
+    '1024terabox.com', 'www.1024terabox.com',
+    'teraboxshare.com', 'www.teraboxshare.com',
+    'teraboxlink.com', 'www.teraboxlink.com',
+    'terasharefile.com', 'www.terasharefile.com',
+    'terafileshare.com', 'www.terafileshare.com',
+    'terasharelink.com', 'www.terasharelink.com',
+}
+
+
+def config_home():
+    return os.environ.get(CONFIG_HOME_ENV) or os.path.join(
+        mylar.DATA_DIR, DEFAULT_CONFIG_HOME_NAME
+    )
+
+
+def config_path():
+    # CLI 1.1.0 advertises --config but still loads and refreshes credentials
+    # through its XDG config directory. Keep the vendor layout isolated below
+    # Mylar's data directory and set both HOME and XDG_CONFIG_HOME per process.
+    return os.path.join(config_home(), 'terabox', 'config.json')
+
+
+def cli_path():
+    return shutil.which(CLI_NAME)
+
+
+def configured():
+    """Return whether the official CLI and a persisted login are present."""
+    return bool(cli_path() and os.path.isfile(config_path()))
+
+
+def _safe_share_url(url):
+    try:
+        parsed = urllib.parse.urlparse(str(url))
+    except (TypeError, ValueError):
+        return None
+    if (
+        parsed.scheme != 'https'
+        or parsed.hostname not in ALLOWED_HOSTS
+        or parsed.username
+        or parsed.password
+    ):
+        return None
+    return parsed.geturl()
+
+
+def _parse_json_output(output):
+    text = (output or '').strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        pass
+
+    # CLI 1.1.0 writes provider debug records to stdout even with --json and
+    # then appends a pretty-printed JSON result. Decode the final complete JSON
+    # value without trusting or logging the preceding signed-link diagnostics.
+    decoder = json.JSONDecoder()
+    for index, character in enumerate(text):
+        if character not in '{[':
+            continue
+        try:
+            value, end = decoder.raw_decode(text[index:])
+        except (TypeError, ValueError):
+            continue
+        if not text[index + end:].strip():
+            return value
+    return None
+
+
+def _find_file_entries(value):
+    """Find CLI JSON objects that describe downloadable files."""
+    entries = []
+    if isinstance(value, dict):
+        fsid = value.get('fs_id', value.get('fsid'))
+        filename = value.get('server_filename', value.get('name'))
+        if fsid is not None and filename:
+            entries.append({
+                'fsid': str(fsid),
+                'name': str(filename),
+                'size': value.get('size'),
+                'isdir': value.get('isdir', value.get('is_dir', 0)),
+            })
+        for child in value.values():
+            entries.extend(_find_file_entries(child))
+    elif isinstance(value, list):
+        for child in value:
+            entries.extend(_find_file_entries(child))
+    return entries
+
+
+def _select_file(entries):
+    valid = []
+    seen = set()
+    for entry in entries:
+        if str(entry.get('isdir', 0)).lower() in ('1', 'true'):
+            continue
+        filename = entry['name']
+        extension = Path(filename).suffix.lower()
+        try:
+            size = int(entry.get('size'))
+        except (TypeError, ValueError):
+            continue
+        key = (entry['fsid'], entry['name'], size)
+        if (
+            key in seen
+            or extension not in COMIC_EXTENSIONS
+            or filename != Path(filename).name
+            or '/' in filename
+            or '\\' in filename
+            or size <= 0
+            or size > MAX_COMIC_BYTES
+        ):
+            continue
+        seen.add(key)
+        valid.append(dict(entry, size=size))
+    return valid[0] if len(valid) == 1 else None
+
+
+def _resolved_share_url(wrapper_url, session=None):
+    request_session = session or requests.Session()
+    response = request_session.get(
+        wrapper_url,
+        allow_redirects=False,
+        headers={'User-Agent': 'mylar3-terabox/1.0'},
+        timeout=(30, 30),
+    )
+    try:
+        if response.status_code not in (301, 302, 303, 307, 308):
+            return None
+        return _safe_share_url(response.headers.get('Location'))
+    finally:
+        response.close()
+
+
+class TeraBox(object):
+    def __init__(self, runner=None, session=None):
+        self.runner = runner or subprocess.run
+        self.session = session or requests.Session()
+        if mylar.CONFIG.ENABLE_PROXY:
+            self.session.proxies.update({
+                'http': mylar.CONFIG.HTTP_PROXY,
+                'https': mylar.CONFIG.HTTPS_PROXY,
+            })
+
+    def _command(self, *args, timeout=60):
+        executable = cli_path()
+        if not executable:
+            raise RuntimeError('official TeraBox CLI is not installed')
+        environment = os.environ.copy()
+        environment['HOME'] = config_home()
+        environment['XDG_CONFIG_HOME'] = config_home()
+        return self.runner(
+            [executable, '--no-check-update', '--json'] + list(args),
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+
+    def _failure(self, reason, filename=None):
+        logger.warn('[TERABOX] %s', reason)
+        return {
+            'success': False,
+            'filename': filename,
+            'path': None,
+            'link_type_failure': 'GC-Terabox',
+            'reason': reason,
+        }
+
+    def _cloud_file(self, selected):
+        listing = self._command('ls', '/', timeout=30)
+        if listing.returncode != 0:
+            return None, (
+                'TeraBox could not list its dedicated cloud folder: %s'
+                % ((listing.stderr or listing.stdout).strip()[:240]
+                   or 'unknown CLI error')
+            )
+        entries = _find_file_entries(_parse_json_output(listing.stdout))
+        matches = [
+            entry for entry in entries
+            if entry['name'] == selected['name']
+            and str(entry.get('isdir', 0)).lower() not in ('1', 'true')
+            and str(entry.get('size')) == str(selected['size'])
+        ]
+        if len(matches) > 1:
+            return None, 'TeraBox cloud folder contains ambiguous saved copies'
+        return (matches[0], None) if matches else (None, None)
+
+    def ddl_download(self, wrapper_url, record_id, issueid):
+        if not configured():
+            return self._failure(
+                'official TeraBox CLI login is not configured'
+            )
+        share_url = _resolved_share_url(wrapper_url, self.session)
+        if share_url is None:
+            return self._failure(
+                'GetComics did not resolve to a trusted TeraBox share'
+            )
+
+        identity = self._command('whoami', timeout=20)
+        if identity.returncode != 0:
+            return self._failure(
+                'TeraBox authorization is missing or expired'
+            )
+
+        listing = self._command('share-list', share_url, timeout=45)
+        if listing.returncode != 0:
+            reason = (listing.stderr or listing.stdout).strip()
+            return self._failure(
+                'TeraBox could not list the public share: %s'
+                % (reason[:240] or 'unknown CLI error')
+            )
+        selected = _select_file(_find_file_entries(
+            _parse_json_output(listing.stdout)
+        ))
+        if selected is None:
+            return self._failure(
+                'TeraBox share did not contain one exact bounded comic archive'
+            )
+
+        saved, reason = self._cloud_file(selected)
+        if reason:
+            return self._failure(reason, selected['name'])
+        if saved is None:
+            transfer = self._command(
+                'share-save', share_url, '--fsid', selected['fsid'],
+                '--path', '/', timeout=90,
+            )
+            if transfer.returncode != 0:
+                reason = (transfer.stderr or transfer.stdout).strip()
+                return self._failure(
+                    'TeraBox could not save the public share into its '
+                    'dedicated cloud folder: %s'
+                    % (reason[:240] or 'unknown CLI error'),
+                    selected['name'],
+                )
+            saved, reason = self._cloud_file(selected)
+            if reason:
+                return self._failure(reason, selected['name'])
+            if saved is None:
+                return self._failure(
+                    'TeraBox did not expose the exact saved cloud file',
+                    selected['name'],
+                )
+
+        download_root = os.path.abspath(mylar.CONFIG.DDL_LOCATION)
+        Path(download_root).mkdir(parents=True, exist_ok=True)
+        workdir = tempfile.mkdtemp(
+            prefix='terabox-%s-' % re.sub(r'[^A-Za-z0-9_-]', '_', str(record_id)),
+            dir=download_root,
+        )
+        try:
+            source = Path(workdir, selected['name'])
+            download = self._command(
+                'download', '/%s' % selected['name'], str(source),
+                timeout=60 * 60,
+            )
+            if download.returncode != 0:
+                reason = (download.stderr or download.stdout).strip()
+                return self._failure(
+                    'TeraBox download failed: %s'
+                    % (reason[:240] or 'unknown CLI error'),
+                    selected['name'],
+                )
+
+            if (
+                not source.is_file()
+                or source.is_symlink()
+                or source.stat().st_size != selected['size']
+            ):
+                return self._failure(
+                    'TeraBox did not produce the exact advertised file and size',
+                    selected['name'],
+                )
+            condition = helpers.check_file_condition(str(source))
+            if not condition['status']:
+                return self._failure(
+                    'TeraBox archive failed integrity validation: %s'
+                    % condition.get('quality', 'invalid archive'),
+                    selected['name'],
+                )
+
+            stem, extension = os.path.splitext(selected['name'])
+            target_name = '%s[__%s__]%s' % (stem, issueid, extension)
+            target = Path(download_root, target_name)
+            if target.exists():
+                if (
+                    target.stat().st_size == selected['size']
+                    and helpers.check_file_condition(str(target))['status']
+                ):
+                    source.unlink()
+                else:
+                    return self._failure(
+                        'refusing to overwrite a different existing TeraBox file',
+                        target_name,
+                    )
+            else:
+                os.replace(str(source), str(target))
+
+            db.DBConnection().upsert(
+                'ddl_info',
+                {
+                    'filename': target_name,
+                    'tmp_filename': target_name,
+                    'remote_filesize': selected['size'],
+                    'size': helpers.human_size(selected['size']),
+                },
+                {'id': record_id},
+            )
+            logger.info(
+                '[TERABOX] Downloaded and validated %s (%s bytes).',
+                target_name, selected['size'],
+            )
+            return {
+                'success': True,
+                'filename': target_name,
+                'path': str(target),
+            }
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)

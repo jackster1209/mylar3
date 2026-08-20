@@ -1,5 +1,24 @@
 FROM lscr.io/linuxserver/mylar3@sha256:1f76b1881ffcb6d7bd409ee0fd36113246ed68a935b249b43779e638f5a2ea95
 
+# TeraBox's official CLI is the supported authenticated route for public
+# share downloads. Pin both the release and archive checksum so image builds
+# cannot silently consume a changed vendor binary.
+ARG TARGETARCH
+ARG TERABOX_CLI_VERSION=1.1.0
+RUN case "${TARGETARCH}" in \
+      amd64) TERABOX_SHA256=0fa2cd305710f4dc7307062bf22f64c3ed1fa3cd2c8a34d436ad28e338510739 ;; \
+      arm64) TERABOX_SHA256=62785b5fd9ff2163e9abe55a99c161a8f67a22af9f0f9021b68183a15a57817b ;; \
+      *) echo "Unsupported TeraBox CLI architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL --retry 3 \
+      -o /tmp/terabox-cli.tar.gz \
+      "https://s5.teraboxcdn.com/ai-terabox/terabox-cli/${TERABOX_CLI_VERSION}/terabox-${TERABOX_CLI_VERSION}-linux-${TARGETARCH}.tar.gz" \
+    && echo "${TERABOX_SHA256}  /tmp/terabox-cli.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/terabox-cli.tar.gz -C /tmp \
+    && install -m 0755 /tmp/terabox/terabox /usr/local/bin/terabox \
+    && rm -rf /tmp/terabox /tmp/terabox-cli.tar.gz \
+    && terabox --no-check-update --version
+
 # The custom exact-member fallback reads one comic from a provider ZIP over
 # HTTP byte ranges instead of downloading multi-gigabyte aggregate archives.
 RUN pip install --no-cache-dir remotezip==0.12.3

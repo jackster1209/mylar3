@@ -26,6 +26,7 @@ import time
 import datetime
 import unicodedata
 import hashlib
+import shutil
 from bs4 import BeautifulSoup
 import requests
 import zipfile
@@ -105,9 +106,28 @@ def link_type_for_site(site):
 def queueable_link_type(site, jd2_available=False):
     """Return whether a recognized host has a downloader in this process."""
     link_type = link_type_for_site(site)
-    if link_type in GETCOMICS_NATIVE_LINK_TYPES:
+    if native_link_type_available(link_type):
         return True
     return bool(jd2_available and link_type in GETCOMICS_JD2_LINK_TYPES)
+
+
+def terabox_native_available():
+    """Return whether the official CLI and persisted login are installed."""
+    data_dir = getattr(mylar, 'DATA_DIR', None)
+    config_home = os.environ.get('MYLAR_TERABOX_CONFIG_HOME')
+    if not config_home and data_dir:
+        config_home = os.path.join(data_dir, 'terabox-cli-home')
+    if not config_home:
+        return False
+    config = os.path.join(config_home, 'terabox', 'config.json')
+    return bool(shutil.which('terabox') and os.path.isfile(config))
+
+
+def native_link_type_available(link_type):
+    return bool(
+        link_type in GETCOMICS_NATIVE_LINK_TYPES
+        or (link_type == 'GC-Terabox' and terabox_native_available())
+    )
 
 
 def jdownloader_required(site):
@@ -1035,7 +1055,7 @@ def inspect_release_paths(candidate_url, session=None, headers=None, timeout=20)
             )
             host = site or ('unrecognized: %s' % marker.strip().casefold())
             link_type = link_type_for_site(site) if site else None
-            native_supported = link_type in GETCOMICS_NATIVE_LINK_TYPES
+            native_supported = native_link_type_available(link_type)
             path = {
                 'variant': variant,
                 'size': advertised_size,
@@ -1211,11 +1231,11 @@ def _record_quality_options(issueid, mainlink, valid_links):
                     'host': link.get('site'),
                     'link_type': link_type,
                     'wrapper_url': link.get('links'),
-                    'native_supported': link_type in GETCOMICS_NATIVE_LINK_TYPES,
+                    'native_supported': native_link_type_available(link_type),
                     'availability_state': 'advertised',
                     'reason': (
                         'advertised by GetComics'
-                        if link_type in GETCOMICS_NATIVE_LINK_TYPES
+                        if native_link_type_available(link_type)
                         else 'advertised but no native Mylar downloader is configured'
                     ),
                 })

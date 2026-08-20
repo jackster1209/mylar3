@@ -12,7 +12,7 @@ import mylar
 from remotezip import RemoteZip
 from .. import logger, helpers
 from mylar import db, getcomics, notifiers
-from mylar.downloaders import mediafire, mega, pixeldrain
+from mylar.downloaders import mediafire, mega, pixeldrain, terabox
 
 
 _DOWNLOAD_LOCKS = {}
@@ -714,6 +714,10 @@ def _download_getcomics_item(item, remote_filesize=0):
             if exact_list_item and result.get('success'):
                 result['exact_collection_item'] = True
             return result
+        if link_type == 'GC-Terabox':
+            return terabox.TeraBox().ddl_download(
+                item['link'], item['id'], item['issueid']
+            )
     except Exception as error:
         # A host resolver performs network I/O before every downloader reaches
         # its own streaming error handler.  Never let a transient DNS, TLS, or
@@ -1042,7 +1046,10 @@ def _ddl_worker(queue, link_type_failure):
                     _record_quality_path(
                         item,
                         'failed',
-                        reason='download attempt failed for this exact route',
+                        reason=ddzstat.get(
+                            'reason',
+                            'download attempt failed for this exact route',
+                        ),
                         database=myDB,
                     )
                     try:

@@ -175,7 +175,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - A durable daily monitor refreshes provider-catalog availability and performs
   a full collection rescan on the configured cadence (weekly by default).
   Compare-release candidates are included by default, and automatic upgrades
-  are opt-in with a configurable per-run limit.
+  are opt-in with a configurable per-run limit. Candidate retry cooldown is a
+  separate setting (24 hours by default), so failed mirrors can be reconsidered
+  daily without rescanning ten thousand local archives.
 - Every automatic upgrade checksum-verifies a private backup before search.
   Pack results are disabled, the existing library file is not mistaken for a
   new search result, and the downloaded candidate must pass archive, ComicVine
@@ -210,13 +212,25 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   filters them separately, and provides an issue-scoped **Check paths** action.
   Automatic upgrades remain limited to native paths and the existing verified
   HD/identity/archive replacement gates.
+- TeraBox paths become native only when the pinned official TeraBox CLI and its
+  persisted local authorization are present. CLI 1.1.0's advertised `--config`
+  flag does not control its credential store, so Mylar isolates the vendor
+  `terabox/config.json` layout by setting a private `HOME` and
+  `XDG_CONFIG_HOME` for every subprocess. Mylar resolves only allowlisted
+  HTTPS TeraBox share domains, requires the share to contain one bounded comic
+  archive, saves that exact file ID into the CLI's isolated cloud folder, and
+  downloads it as the logged-in free user. Existing exact saved files are
+  reused. Mylar verifies the advertised byte count and archive integrity, then
+  feeds the normal ComicVine and measured-quality replacement gates. Missing
+  or expired authorization fails closed and leaves the route available for
+  diagnosis rather than using a third-party resolver.
 - Repeated unlabelled releases on one GetComics page remain separate candidate
   groups, including their own sizes and mirrors. Automatic comparison chooses
   the largest advertised group, so a smaller release's host cannot be
   mislabeled or downloaded as the larger candidate. Provider capitalization
   of the `Read Online` section boundary does not merge adjacent releases.
-- Rejected, unavailable, and failed release pages use the configured scan
-  interval as a retry cooldown instead of being excluded forever. Discovery
+- Rejected, unavailable, and failed release pages use the configured candidate
+  retry interval instead of being excluded forever. Discovery
   advances to another exact indexed release when one is cooling down, while
   pre-variant attempt history receives one migration retry so an earlier SD
   fallback cannot hide a newly advertised HD source; that exception is capped
@@ -393,9 +407,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   page before considering a multi-title publisher pack. Pack range inspection
   remains the fail-closed fallback when no exact issue page is advertised.
 - TeraBox, Rootz, VikingFile, DataNodes, and FileQ mirrors are recognized and
-  passed to JDownloader when JD2 is configured. They are skipped when JD2 is
-  unavailable instead of creating DDL jobs with no downloader path; existing
-  Main, Mirror, Mega, MediaFire, PixelDrain, and remote-ZIP routes are unchanged.
+  passed to JDownloader when JD2 is configured. TeraBox uses its native official
+  CLI route instead once local authorization is present; the remaining external
+  hosts are skipped when JD2 is unavailable instead of creating DDL jobs with no
+  downloader path. Existing Main, Mirror, Mega, MediaFire, PixelDrain, and
+  remote-ZIP routes are unchanged.
 - JDownloader submissions send every release mirror in one deep-decrypt job so
   JD2 can deduplicate and fail over internally. Its REST queries use numeric job
   UUIDs and the API's `queryParams` contract, expose finished downloads to the
