@@ -234,6 +234,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   results into RSS-derived download options. Failed or dead routes remain
   excluded, while a live native TeraBox or advertised native mirror can be
   selected even when the provider RSS entry exposes only Download Now.
+- A verified quality replacement whose normalized filename differs from its
+  baseline now removes the superseded archive only after confirming the new
+  file is installed beside it and the rollback backup still matches exactly.
 - Implausibly expanded archives are treated as collected editions, rolled-back
   releases enter the normal retry cooldown, and StoryArc duplicates never
   become independent automatic-upgrade work.

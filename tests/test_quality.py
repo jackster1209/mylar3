@@ -198,6 +198,70 @@ def test_replacement_requires_matching_identity_and_real_gain(tmp_path):
     assert database.selectone('SELECT state FROM quality_upgrade_attempts').fetchone()[0] == 'validating'
 
 
+def test_completed_replacement_removes_renamed_baseline_with_verified_backup(
+    tmp_path,
+):
+    database = Database()
+    quality.ensure_schema(database)
+    baseline_path = tmp_path / 'Example 007.cbz'
+    backup_path = tmp_path / 'backup.cbz'
+    candidate_path = tmp_path / 'Example 7.cbz'
+    make_cbz(baseline_path, dimensions=(1000, 1500), issueid='123')
+    make_cbz(candidate_path, dimensions=(1600, 2400), issueid='123')
+    import shutil
+    shutil.copy2(baseline_path, backup_path)
+    baseline = quality.audit_archive(baseline_path)
+    database.action(
+        "INSERT INTO quality_upgrade_attempts("
+        "IssueID,state,baseline_path,backup_path,baseline_json,created_at) "
+        "VALUES('123','snatched',?,?,?,?)",
+        [str(baseline_path), str(backup_path), json.dumps(baseline), quality._now()],
+    )
+    assert quality.validate_replacement(
+        '123', candidate_path, database
+    )['accepted'] is True
+
+    assert quality.complete_replacement('123', candidate_path, database) is True
+
+    assert not baseline_path.exists()
+    assert backup_path.exists()
+    attempt = database.selectone(
+        'SELECT state,reason FROM quality_upgrade_attempts'
+    ).fetchone()
+    assert attempt['state'] == 'completed'
+    assert 'superseded baseline removed' in attempt['reason']
+
+
+def test_completed_replacement_retains_baseline_without_verified_backup(
+    tmp_path,
+):
+    database = Database()
+    quality.ensure_schema(database)
+    baseline_path = tmp_path / 'Example 007.cbz'
+    candidate_path = tmp_path / 'Example 7.cbz'
+    make_cbz(baseline_path, dimensions=(1000, 1500), issueid='123')
+    make_cbz(candidate_path, dimensions=(1600, 2400), issueid='123')
+    baseline = quality.audit_archive(baseline_path)
+    database.action(
+        "INSERT INTO quality_upgrade_attempts("
+        "IssueID,state,baseline_path,baseline_json,created_at) "
+        "VALUES('123','snatched',?,?,?)",
+        [str(baseline_path), json.dumps(baseline), quality._now()],
+    )
+    assert quality.validate_replacement(
+        '123', candidate_path, database
+    )['accepted'] is True
+
+    assert quality.complete_replacement('123', candidate_path, database) is True
+
+    assert baseline_path.exists()
+    attempt = database.selectone(
+        'SELECT state,reason FROM quality_upgrade_attempts'
+    ).fetchone()
+    assert attempt['state'] == 'completed'
+    assert 'retained for safety' in attempt['reason']
+
+
 def test_replacement_discounts_explicit_cover_variants_and_credits(tmp_path):
     database = Database()
     quality.ensure_schema(database)

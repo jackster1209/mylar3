@@ -1485,9 +1485,51 @@ def complete_replacement(issueid, destination, database=None):
         "WHERE IssueID=? AND present=1 AND path!=?",
         [str(issueid), str(destination)],
     )
-    database.action("UPDATE quality_upgrade_attempts SET state='completed',candidate_json=?,reason='replacement installed and re-audited',finished_at=? WHERE id=?", [json.dumps(candidate, default=str), _now(), attempt['id']])
+    cleanup_reason = _remove_replaced_baseline(attempt, destination)
+    reason = 'replacement installed and re-audited'
+    if cleanup_reason:
+        reason += '; %s' % cleanup_reason
+    database.action("UPDATE quality_upgrade_attempts SET state='completed',candidate_json=?,reason=?,finished_at=? WHERE id=?", [json.dumps(candidate, default=str), reason, _now(), attempt['id']])
     _enqueue_drain_refill(database)
     return True
+
+
+def _remove_replaced_baseline(attempt, destination):
+    """Remove the superseded archive only when its verified backup is intact."""
+    baseline = Path(attempt['baseline_path'])
+    replacement = Path(destination)
+    if os.path.normpath(str(baseline)) == os.path.normpath(str(replacement)):
+        return None
+    if not baseline.exists():
+        return None
+    backup_path = attempt['backup_path']
+    backup = Path(backup_path) if backup_path else None
+    try:
+        same_directory = baseline.resolve().parent == replacement.resolve().parent
+        backup_verified = (
+            backup is not None and backup.is_file()
+            and baseline.stat().st_size == backup.stat().st_size
+            and _sha256(baseline) == _sha256(backup)
+        )
+        if not replacement.is_file() or not same_directory or not backup_verified:
+            logger.warn(
+                '[QUALITY-UPGRADE] Retaining superseded baseline %s because '
+                'the replacement location or rollback copy could not be verified.',
+                baseline,
+            )
+            return 'superseded baseline retained for safety'
+        baseline.unlink()
+        logger.info(
+            '[QUALITY-UPGRADE] Removed superseded baseline after verified '
+            'replacement: %s', baseline,
+        )
+        return 'superseded baseline removed'
+    except OSError as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Could not remove superseded baseline %s: %s',
+            baseline, error,
+        )
+        return 'superseded baseline cleanup failed'
 
 
 def fail_replacement(issueid, reason, database=None):
