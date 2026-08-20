@@ -568,7 +568,10 @@ def refresh_candidate_paths(
         ):
             database.action(
                 'UPDATE library_quality SET automation_status=? '
-                'WHERE IssueID=? AND present=1',
+                "WHERE IssueID=? AND present=1 AND path NOT LIKE '%/StoryArcs/%' "
+                "AND COALESCE(automation_status,'') NOT IN ("
+                "'cooldown','searching','snatched','validating',"
+                "'local_duplicate','duplicate_copy')",
                 [observed_status, str(row['IssueID'])],
             )
         live_unhandled += int(observed_status == 'live_unhandled')

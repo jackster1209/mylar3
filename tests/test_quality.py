@@ -662,3 +662,35 @@ def test_exhausted_search_preserves_live_unhandled_path_state(tmp_path, monkeypa
     ).fetchone()[0] == 'live_unhandled'
     assert database.selectone('SELECT Status FROM issues').fetchone()[0] == 'Downloaded'
     assert not backup.exists()
+
+
+def test_path_refresh_does_not_override_release_cooldown(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO library_quality(path,IssueID,present,upgrade_action,"
+        "candidate_url,candidate_provider,automation_status) VALUES("
+        "'/comics/example.cbz','123',1,'upgrade_first',"
+        "'https://getcomics.org/example/','DDL(GetComics)','cooldown')"
+    )
+    monkeypatch.setattr(
+        'mylar.getcomics.inspect_release_paths',
+        lambda url: {
+            'success': True,
+            'status': 'available',
+            'paths': [{
+                'variant': 'HD-Digital', 'host': 'pixeldrain',
+                'link_type': 'GC-Pixel', 'wrapper_url': 'https://gc/pixel',
+                'native_supported': True, 'availability_state': 'advertised',
+            }],
+        },
+    )
+
+    result = quality.refresh_candidate_paths(
+        database=database, force=True, limit=1
+    )
+
+    assert result['paths_recorded'] == 1
+    assert database.selectone(
+        'SELECT automation_status FROM library_quality'
+    ).fetchone()[0] == 'cooldown'
