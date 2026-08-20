@@ -6,7 +6,6 @@
 import json
 import os
 import datetime
-import time
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -44,46 +43,65 @@ class JDownloader2(object):
 
     def submit(self, links: dict, package_name: str, record_id: Optional[str] = None) -> Dict[str, Any]:
         """Submit a link to JD2 and return the assigned job id (if any)."""
+        if not links:
+            return {'status': False, 'jobid': None, 'error': 'No links supplied'}
+
+        priority_rank = {
+            'HIGHEST': 0,
+            'HIGH': 1,
+            'DEFAULT': 2,
+            'LOW': 3,
+            'LOWEST': 4,
+        }
+        ordered_links = sorted(
+            links.items(),
+            key=lambda item: priority_rank.get(str(item[1]).upper(), 2),
+        )
         query = {
             'assignJobID': True,
             'autostart': True,
+            'deepDecrypt': True,
             'packageName': package_name,
-           
+            # One addLinks call gives all mirrors the same job UUID.  The
+            # queue can then monitor the release as a unit while JD2 handles
+            # mirror selection internally.
+            'links': '\n'.join(url for url, _priority in ordered_links),
+            'priority': str(ordered_links[0][1]).upper(),
         }
         if self.destination_folder:
             query['destinationFolder'] = self.destination_folder
         endpoint = self._url(self.LINKGRABBER_ENDPOINT)
-        payload = None
+        params = {'query': json.dumps(query)}
+        try:
+            resp = self.session.get(
+                endpoint,
+                params=params,
+                timeout=self.timeout,
+            )
+            resp.raise_for_status()
+        except Exception as err:
+            logger.error('[JD2] Failed to submit %s (url=%s): %s', package_name, endpoint, err)
+            return {'status': False, 'jobid': None, 'error': str(err)}
+
+        try:
+            payload = resp.json() or None
+        except Exception as json_err:
+            logger.warn('[JD2] Unable to decode submit response JSON: %s', json_err)
+            return {'status': False, 'jobid': None, 'error': str(json_err)}
+
         job_id = None
-        
-        for url, priority in links.items():
-            query['priority'] = priority
-            query['links'] = url
-            params = {'query': json.dumps(query)}
-            try:
-                resp = self.session.get(
-                    endpoint,
-                    params=params,
-                    timeout=self.timeout,
-                )
-                resp.raise_for_status()
-            except Exception as err:
-                logger.error('[JD2] Failed to submit %s (url=%s params=%s): %s', package_name, endpoint, params, err)
-                continue
-            if payload is None or job_id is None:
-                try:
-                    payload = resp.json() or None
-                    if isinstance(payload, dict):
-                        data = payload.get('data', payload)
-                        if isinstance(data, dict):
-                            job_id = data.get('id') or data.get('jobID')
-                            time.sleep(1)
-                except Exception as json_err:
-                    logger.warn('[JD2] Unable to decode submit response JSON: %s', json_err)
-                    
+        if isinstance(payload, dict):
+            data = payload.get('data', payload)
+            if isinstance(data, dict):
+                job_id = data.get('id') or data.get('jobID')
+
         if job_id is None:
             logger.error('[JD2] No job id returned for %s', package_name)
-            return {'status': False, 'jobid': None, 'error': err}
+            return {
+                'status': False,
+                'jobid': None,
+                'error': 'JD2 response did not include a job id',
+            }
 
         if record_id:
             try:
@@ -103,40 +121,71 @@ class JDownloader2(object):
     
         return {'status': True, 'jobid': str(job_id), 'payload': payload}
 
-    def query_links(self, id: str) -> Dict[str, Any]:
-
-        query = {
-            "jobUUIDs": list(id),
-        }
-
-        endpoint = self._url(self.LINKGRABBER_QUERY_ENDPOINT)
+    def query_links(self, id: str) -> List[Dict[str, Any]]:
         try:
-            response = requests.get(endpoint, params=json.dumps(query), timeout=self.timeout)
+            job_id = int(id)
+        except (TypeError, ValueError):
+            logger.warn('[JD2] Refusing to query invalid job id: %s', id)
+            return []
+        query = {
+            'availability': True,
+            'bytesTotal': True,
+            'host': True,
+            'jobUUID': True,
+            'jobUUIDs': [job_id],
+            'maxResults': 1000,
+            'startAt': 0,
+            'status': True,
+            'url': True,
+        }
+        endpoint = self._url(self.LINKGRABBER_QUERY_ENDPOINT)
+        params = {'queryParams': json.dumps(query)}
+        try:
+            response = self.session.get(
+                endpoint,
+                params=params,
+                timeout=self.timeout,
+            )
             response.raise_for_status()
         except Exception as err:
             logger.error(
-                "[JD2] Failed to query links (url=%s id=%s): %s",
+                '[JD2] Failed to query links (url=%s id=%s): %s',
                 endpoint,
                 id,
                 err,
             )
-            
+            return []
+
         try:
             payload = response.json() or {}
         except Exception as json_err:
-            logger.warning("[JD2] Unable to decode links JSON: %s", json_err)
-            payload = {}
+            logger.warn('[JD2] Unable to decode links JSON: %s', json_err)
+            return []
 
-        data = payload.get("data", payload if isinstance(payload, list) else [])
-        result = data if isinstance(data, list) else []
-        return result
+        data = payload.get('data', payload if isinstance(payload, list) else [])
+        return data if isinstance(data, list) else []
 
     def query(self, job_ids: List[str]) -> List[Dict[str, Any]]:
         if not job_ids:
             return []
+        normalized_job_ids = []
+        for job_id in job_ids:
+            try:
+                normalized_job_ids.append(int(job_id))
+            except (TypeError, ValueError):
+                logger.warn('[JD2] Ignoring invalid job id: %s', job_id)
+        if not normalized_job_ids:
+            return []
+
         query = {
+            'advancedStatus': True,
+            'bytesLoaded': True,
+            'bytesTotal': True,
+            'finished': True,
+            'host': True,
             'jobUUID': True,
-            'jobUUIDs': job_ids,
+            'jobUUIDs': normalized_job_ids,
+            'running': True,
             'status': True,
             'maxResults': 1000,
             'startAt': 0,
@@ -173,4 +222,6 @@ class JDownloader2(object):
             return {'found': False, 'status': None, 'data': None}
         package = packages[0]
         status = package.get('status') if isinstance(package, dict) else None
+        if isinstance(package, dict) and package.get('finished') is True and not status:
+            status = 'FINISHED'
         return {'found': True, 'status': status, 'data': package}

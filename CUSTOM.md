@@ -371,6 +371,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   passed to JDownloader when JD2 is configured. They are skipped when JD2 is
   unavailable instead of creating DDL jobs with no downloader path; existing
   Main, Mirror, Mega, MediaFire, PixelDrain, and remote-ZIP routes are unchanged.
+- JDownloader submissions send every release mirror in one deep-decrypt job so
+  JD2 can deduplicate and fail over internally. Its REST queries use numeric job
+  UUIDs and the API's `queryParams` contract, expose finished downloads to the
+  queue, and reject malformed job IDs without issuing a remote request.
 - Search, pull, maintenance, series-rescan, and acquisition batch work use a
   persistent SQLite worker queue with registered handlers, owner-scoped leases,
   periodic heartbeats, bounded retry delays, priorities, attempt limits, and an
