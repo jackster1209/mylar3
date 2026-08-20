@@ -197,7 +197,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Repeated unlabelled releases on one GetComics page remain separate candidate
   groups, including their own sizes and mirrors. Automatic comparison chooses
   the largest advertised group, so a smaller release's host cannot be
-  mislabeled or downloaded as the larger candidate.
+  mislabeled or downloaded as the larger candidate. Provider capitalization
+  of the `Read Online` section boundary does not merge adjacent releases.
 - Rejected, unavailable, and failed release pages use the configured scan
   interval as a retry cooldown instead of being excluded forever. Discovery
   advances to another exact indexed release when one is cooling down, while

@@ -80,6 +80,15 @@ def test_getcomics_release_labels_use_canonical_queue_link_types():
 
 
 @pytest.mark.unit
+def test_read_online_section_boundary_is_case_insensitive():
+    soup = BeautifulSoup(
+        '<a title="READ ONLINE">READ ONLINE</a>', 'html.parser'
+    )
+
+    assert getcomics._is_read_online_anchor(soup.a) is True
+
+
+@pytest.mark.unit
 def test_jdownloader_only_mirrors_are_not_sent_to_native_ddl():
     assert getcomics.queueable_link_type('PixelDrain') is True
     assert getcomics.queueable_link_type('TeraBox') is False

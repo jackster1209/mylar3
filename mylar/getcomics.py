@@ -830,6 +830,11 @@ def _getcomics_anchor_site(anchor):
     return None
 
 
+def _is_read_online_anchor(anchor):
+    """Match the section terminator independent of provider capitalization."""
+    return str(anchor.get('title', '')).strip().casefold() == 'read online'
+
+
 def _without_failed_getcomics_links(downloads, link_type_failure):
     """Remove exact mirrors already tried by the current DDL queue item.
 
@@ -4366,7 +4371,7 @@ class GC(object):
                 lk = f.find('a')
                 #logger.fdebug('lk: %s' % lk)
                 #logger.fdebug('looped_thru_once: %s / lk[title]: %s' % (looped_thru_once, lk['title']))
-                if looped_thru_once is False and lk['title'] == 'Read Online':
+                if looped_thru_once is False and _is_read_online_anchor(lk):
                     #logger.fdebug('read online section discovered...bypassing and ignoring...')
                     valid_links[multiple_links].update({'links': gather_links})
                     looped_thru_once = True
