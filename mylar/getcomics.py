@@ -2996,7 +2996,26 @@ def _select_remote_zip_issue_member(
             if not expected_years.intersection(filename_years):
                 continue
         matches.append(member)
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        # Event packs can contain the numbered issue and a separately named
+        # digital companion such as ``Avengers vs. X-Men 006 Infinite``.
+        # Both parse to the watched series/number, but only the regular issue
+        # is a valid replacement candidate. Keep ambiguity fail-closed unless
+        # removing explicit companion/cover-only labels leaves exactly one.
+        primary = [
+            member for member in matches
+            if not re.search(
+                r'\b0*\d+(?:\.\d+)?\s+(?:infinite|program|preview|'
+                r'covers?\s+only)\b',
+                os.path.basename(getattr(member, 'filename', '')),
+                re.IGNORECASE,
+            )
+        ]
+        if len(primary) == 1:
+            return primary[0]
+    return None
 
 
 def _pixeldrain_pack_issue_member(

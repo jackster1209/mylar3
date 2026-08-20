@@ -2188,6 +2188,46 @@ def test_remote_pack_member_requires_unique_exact_series_issue_and_year(
 
 
 @pytest.mark.unit
+def test_remote_pack_member_prefers_regular_issue_over_infinite_companion(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(
+            IGNORE_SEARCH_WORDS=[],
+            CUSTOM_ISSUE_EXCEPTIONS=[],
+            ZERO_LEVEL_N='0',
+        ),
+    )
+    companion = SimpleNamespace(
+        filename='Avengers vs. X-Men 006 Infinite (2012) (Digital).cbr',
+        file_size=35_250_493,
+        CRC=1_276_899_904,
+        is_dir=lambda: False,
+    )
+    regular = SimpleNamespace(
+        filename=(
+            'Avengers vs. X-Men 06 (of 12) (2012) (6 Covers) '
+            '(2048px).cbr'
+        ),
+        file_size=80_558_555,
+        CRC=2_267_546_840,
+        is_dir=lambda: False,
+    )
+
+    selected = getcomics._select_remote_zip_issue_member(
+        [companion, regular],
+        'Avengers Vs. X-Men',
+        '6',
+        {'2012'},
+        128 * 1024 * 1024,
+    )
+
+    assert selected is regular
+
+
+@pytest.mark.unit
 def test_remote_pack_member_decodes_provider_fraction_escape(monkeypatch):
     monkeypatch.setattr(
         mylar,

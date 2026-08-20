@@ -226,6 +226,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   bounded ranges concurrently. Each range is verified in a private temporary
   file and only complete batches are appended in order, so faster transfers do
   not turn the target into a sparse or falsely complete archive after failure.
+- Exact-member inspection distinguishes a regular numbered event issue from a
+  separately labeled `Infinite`, preview, program, or covers-only companion.
+  It can therefore fetch the one bounded story archive instead of downloading
+  a multi-gigabyte pack whose unrelated member may be corrupt.
 - Read-only GetComics path inspection also streams the release page under an
   8 MiB size bound and a total-time limit. A server that sends tiny keepalive
   fragments can no longer hold the full-library monitor at 90 percent forever;
