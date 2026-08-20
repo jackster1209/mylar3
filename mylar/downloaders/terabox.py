@@ -171,6 +171,9 @@ def _select_file(entries):
 
 
 def _resolved_share_url(wrapper_url, session=None):
+    direct_share = _safe_share_url(wrapper_url)
+    if direct_share is not None:
+        return direct_share
     request_session = session or requests.Session()
     current = _safe_redirect_url(wrapper_url, GETCOMICS_WRAPPER_HOSTS)
     if current is None:

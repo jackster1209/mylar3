@@ -243,6 +243,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Replacement validation rejects archives explicitly labeled `upscaled` or
   `AI-####p` in their filenames, matching the source-quality policy even when
   a provider page incorrectly categorizes the release as a normal variant.
+- The TeraBox downloader accepts already-probed direct HTTPS share URLs on its
+  strict official-host allowlist as well as GetComics redirect wrappers. This
+  lets issue-scoped path probes hand a verified native route to acquisition.
 - Implausibly expanded archives are treated as collected editions, rolled-back
   releases enter the normal retry cooldown, and StoryArc duplicates never
   become independent automatic-upgrade work.

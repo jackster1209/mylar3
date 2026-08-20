@@ -116,6 +116,16 @@ def test_share_resolver_follows_allowlisted_intermediate_to_official_host():
     assert session.calls[-1] == 'https://www.1024tera.com/s/final'
 
 
+def test_share_resolver_accepts_probed_direct_official_share_without_request():
+    class NoRequestSession:
+        def get(self, url, **kwargs):
+            raise AssertionError('direct official shares need no redirect probe')
+
+    assert terabox._resolved_share_url(
+        'https://1024terabox.com/s/direct', NoRequestSession()
+    ) == 'https://1024terabox.com/s/direct'
+
+
 def test_share_resolver_rejects_untrusted_redirect_before_requesting_it():
     class EvilSession:
         def __init__(self):
