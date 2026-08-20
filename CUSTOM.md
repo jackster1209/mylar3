@@ -185,7 +185,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Successful replacements are re-audited in their final location. The Quality
   page keeps the candidate, attempt, rejection reason, backup, and completion
   history visible; expired upgrade backups are pruned on the configured
-  retention period.
+  retention period measured from rollback-copy creation, not the original
+  comic's older filesystem timestamp.
 - GetComics upgrade searches persist every advertised variant and size for the
   Quality comparison view. When a page offers HD-Digital, mirror retries remain
   restricted to that source release and never fall through to SD-Digital or an

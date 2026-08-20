@@ -419,6 +419,10 @@ def _backup(path, issueid):
     if source.stat().st_size != destination.stat().st_size or _sha256(source) != _sha256(destination):
         destination.unlink(missing_ok=True)
         raise IOError('quality-upgrade backup verification failed')
+    # copy2 intentionally preserves the source archive's mtime, but retention
+    # is based on when this rollback copy was created. Give the verified backup
+    # its own creation timestamp so an older comic is not pruned immediately.
+    destination.touch()
     return str(destination)
 
 

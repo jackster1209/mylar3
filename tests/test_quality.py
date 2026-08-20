@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import zipfile
 from pathlib import Path
@@ -214,6 +215,25 @@ def test_download_failure_restores_issue_and_discards_backup(tmp_path, monkeypat
     assert database.selectone('SELECT Status FROM issues').fetchone()[0] == 'Downloaded'
     assert database.selectone('SELECT state FROM quality_upgrade_attempts').fetchone()[0] == 'download_failed'
     assert not backup.exists()
+
+
+def test_new_backup_of_old_archive_survives_retention_prune(tmp_path, monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    source = tmp_path / 'old.cbz'
+    source.write_bytes(b'original archive')
+    old_timestamp = (
+        quality.datetime.datetime.now(quality.datetime.timezone.utc)
+        - quality.datetime.timedelta(days=90)
+    ).timestamp()
+    os.utime(source, (old_timestamp, old_timestamp))
+    monkeypatch.setattr(quality.mylar, 'DATA_DIR', str(tmp_path))
+
+    backup = Path(quality._backup(source, '123'))
+
+    assert backup.stat().st_mtime > old_timestamp
+    assert quality.prune_backups(database) == 0
+    assert backup.exists()
 
 
 def test_automatic_candidates_skip_candidate_on_discovery_cooldown():
