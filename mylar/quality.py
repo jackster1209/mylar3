@@ -555,7 +555,7 @@ def _issue_match_years(database, issueid, fallback=None):
     }
 
 
-def _cached_pack_extraction(database, candidate_url):
+def _cached_pack_extraction(database, candidate_url, issue_number=None):
     """Return a safe completed extraction previously fetched for this page."""
     if not candidate_url or not getattr(mylar.CONFIG, 'DDL_LOCATION', None):
         return None
@@ -578,7 +578,7 @@ def _cached_pack_extraction(database, candidate_url):
         seen.add(resolved)
         try:
             rows = database.select(
-                'SELECT ID,filename FROM ddl_info WHERE '
+                'SELECT ID,filename,issues FROM ddl_info WHERE '
                 "RTRIM(mainlink,'/')=? AND pack=1 AND status='Completed' "
                 'ORDER BY updated_date DESC',
                 [resolved],
@@ -586,6 +586,14 @@ def _cached_pack_extraction(database, candidate_url):
         except Exception:
             return None
         for row in rows:
+            if issue_number is not None:
+                requested = str(issue_number).strip()
+                if not re.fullmatch(r'0*\d+', requested):
+                    continue
+                from mylar import getcomics
+                ranges = getcomics._issue_ranges_from_release(row['issues'])
+                if not any(int(requested) in issue_range for issue_range in ranges):
+                    continue
             filename = os.path.basename(str(row['filename'] or ''))
             extraction = os.path.realpath(os.path.join(
                 cache_root, os.path.splitext(filename)[0]
@@ -1002,7 +1010,9 @@ def queue_upgrade(issueid, database=None):
         _comic_version(database, row['ComicID']),
     )
     cached_pack = (
-        _cached_pack_extraction(database, row['candidate_url'])
+        _cached_pack_extraction(
+            database, row['candidate_url'], row['issue_number']
+        )
         if allow_packs else None
     )
     if cached_pack:

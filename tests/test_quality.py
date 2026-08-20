@@ -456,7 +456,7 @@ def test_queue_upgrade_reuses_safe_completed_pack_extraction(
     quality.ensure_schema(database)
     database.action(
         'CREATE TABLE ddl_info(ID TEXT,filename TEXT,mainlink TEXT,pack INTEGER,'
-        'status TEXT,updated_date TEXT)'
+        'status TEXT,updated_date TEXT,issues TEXT)'
     )
     archive = tmp_path / 'uff-43.cbz'
     archive.write_bytes(b'current archive')
@@ -496,8 +496,10 @@ def test_queue_upgrade_reuses_safe_completed_pack_extraction(
         ],
     )
     database.action(
-        "INSERT INTO ddl_info VALUES('ddl-1',?,?,1,'Completed',?)",
-        [extraction.name + '.zip', resolved_url, quality._now()],
+        "INSERT INTO ddl_info VALUES('ddl-1',?,?,1,'Completed',?,?)",
+        [
+            extraction.name + '.zip', resolved_url, quality._now(), '#1 - 60'
+        ],
     )
     queued = []
     monkeypatch.setattr(quality.mylar, 'DATA_DIR', str(tmp_path))
@@ -525,6 +527,46 @@ def test_queue_upgrade_reuses_safe_completed_pack_extraction(
     assert attempt['candidate_variant'] == 'normal'
     assert attempt['candidate_bytes'] == 1234
     assert json.loads(attempt['candidate_options_json'])[0]['variant'] == 'normal'
+
+
+def test_cached_pack_reuse_rejects_wrong_disjoint_subrange(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT,filename TEXT,mainlink TEXT,pack INTEGER,'
+        'status TEXT,updated_date TEXT,issues TEXT)'
+    )
+    extraction = tmp_path / 'cache' / 'Fantastic Four 600-611 [__old__]'
+    extraction.mkdir(parents=True)
+    (extraction / 'Fantastic Four 601.cbz').write_bytes(b'candidate')
+    candidate_url = 'https://getcomics.org/marvel/fantastic-four-full-run/'
+    resolved_url = 'https://getcomics.info/?p=777'
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_resolved_url,baseline_path,created_at) VALUES("
+        "'old','rejected',?,?,'/comics/old.cbz',?)",
+        [candidate_url, resolved_url, quality._now()],
+    )
+    database.action(
+        "INSERT INTO ddl_info VALUES('ddl-1',?,?,1,'Completed',?,?)",
+        [
+            extraction.name + '.zip', resolved_url, quality._now(),
+            '#600 - 611',
+        ],
+    )
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path / 'cache')),
+    )
+
+    assert quality._cached_pack_extraction(
+        database, candidate_url, '57'
+    ) is None
+    assert quality._cached_pack_extraction(
+        database, candidate_url, '601'
+    )['path'] == str(extraction)
 
 
 def test_search_matrix_propagates_upgrade_flag(monkeypatch):
