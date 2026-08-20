@@ -110,6 +110,14 @@ def queueable_link_type(site, jd2_available=False):
     return bool(jd2_available and link_type in GETCOMICS_JD2_LINK_TYPES)
 
 
+def jdownloader_required(site):
+    """Return whether a recognized release label has no native DDL route."""
+    return (
+        not queueable_link_type(site, jd2_available=False)
+        and queueable_link_type(site, jd2_available=True)
+    )
+
+
 def _jd2_priority_key(site):
     link_type = link_type_for_site(site)
     if link_type in ('GC-Main', 'GC-Mirror'):
@@ -5191,7 +5199,7 @@ class GC(object):
                 'resume': None,
             }
 
-            if self.jd2 is not None:
+            if self.jd2 is not None and jdownloader_required(x['site']):
                 
                 jd2_priority_links = {}
                 jd2_priority_list = ["HIGHEST", "HIGH", "DEFAULT", "LOWEST"]
