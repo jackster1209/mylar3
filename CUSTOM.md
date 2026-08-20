@@ -247,6 +247,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   it. When an automatic drain wave reaches zero active candidates, it
   immediately reruns catalog discovery and queues the next alternative release
   wave rather than waiting for the next daily monitor.
+  Popular-series searches inspect a deep bounded catalog window so older exact
+  issues are not hidden behind hundreds of newer similarly named posts.
+  Sitemap slugs preserve explicit volume numbers while restoring issue ranges,
+  including mixed regular-issue-plus-annual run packs; the normal volume, year,
+  exact-member, and ComicVine checks still gate every replacement.
 - Quality upgrade searches consume their already-validated GetComics candidate
   page before any year-scoped catalog lookup or provider search. This keeps
   later-published complete runs from being missed by the issue year and avoids

@@ -445,11 +445,22 @@ def _pack_title_labels(title, source_url):
     except (TypeError, ValueError):
         slug = ''
     if slug:
+        # A raw slug such as ``vol-3-1-70`` contains both a volume boundary
+        # and an issue range. Protect the volume pair before restoring range
+        # punctuation, otherwise it becomes the nonsensical ``vol #3-1`` and
+        # an otherwise exact older run is invisible to discovery.
+        slug = re.sub(
+            r'\bvol(?:ume)?-(\d{1,3})(?=-)',
+            r'volQQ\1QQ',
+            slug,
+            flags=re.IGNORECASE,
+        )
         slug = re.sub(
             r'(?<!\d)(\d{1,3})-(\d{1,3})(?!\d)',
             r'#\1–\2',
             slug,
         ).replace('-', ' ')
+        slug = re.sub(r'\bvolQQ(\d{1,3})QQ\b', r'vol \1', slug)
         labels.append(slug)
     return labels
 
@@ -472,7 +483,7 @@ def _pack_release_matches(row, title, source_url, comic_version=None):
         ):
             continue
         pack = getcomics._parse_issue_pack_title(label)
-        if pack is None or pack['annuals'] or pack['gc_booktype'] != 'issue':
+        if pack is None or pack['gc_booktype'] != 'issue':
             continue
         if getcomics._pack_series_key(pack['series']) != expected_series:
             continue
@@ -665,7 +676,7 @@ def discover_candidates(database=None):
         ][:3]
         candidates = []
         if tokens:
-            query = 'SELECT provider,source_url,title,published_date FROM provider_catalog WHERE ' + ' AND '.join('normalized_title LIKE ?' for _ in tokens) + ' ORDER BY published_date DESC LIMIT 250'
+            query = 'SELECT provider,source_url,title,published_date FROM provider_catalog WHERE ' + ' AND '.join('normalized_title LIKE ?' for _ in tokens) + ' ORDER BY published_date DESC LIMIT 1250'
             candidates = database.select(query, ['%%%s%%' % token for token in tokens])
         exact_matches = [
             item for item in candidates if _release_matches(row, item['title'])

@@ -297,6 +297,25 @@ def test_quality_pack_match_requires_exact_bounded_issue_run():
         'https://getcomics.org/marvel/fantastic-four-vol-3-1-70-500-611-extras/',
         'v2',
     )
+    assert quality._pack_release_matches(
+        {'series': 'Fantastic Four', 'issue_number': '611', 'year': '2012'},
+        'fantastic four vol 3 1 70 500 611 annuals #1998 (2012)',
+        'https://getcomics.org/marvel/'
+        'fantastic-four-vol-3-1-70-500-611-annuals-1998-2012/',
+        'v3',
+    )
+
+
+def test_pack_slug_preserves_volume_before_restoring_issue_ranges():
+    labels = quality._pack_title_labels(
+        'fantastic four vol 3 1 70 500 611 annuals #1998 (2012)',
+        'https://getcomics.org/marvel/'
+        'fantastic-four-vol-3-1-70-500-611-annuals-1998-2012/',
+    )
+
+    assert labels[1] == (
+        'fantastic four vol 3 #1–70 #500–611 annuals 1998 2012'
+    )
 
 
 def test_discovery_uses_bounded_pack_when_exact_issue_is_absent():
