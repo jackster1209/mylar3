@@ -1044,6 +1044,36 @@ def test_new_native_terabox_path_bypasses_fresh_download_failure():
     )] == ['123']
 
 
+def test_stale_untried_terabox_sibling_does_not_loop_failed_release():
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://example/release/'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'series': 'Example', 'issue_number': '7',
+            'year': '2024', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'upgrade_first', 'available_count': 1,
+            'candidate_url': candidate_url.rstrip('/'),
+        },
+        {'path': '/comics/example.cbz'},
+    )
+    quality.record_candidate_paths('123', candidate_url, [{
+        'variant': 'HD-Digital', 'host': 'terabox',
+        'link_type': 'GC-Terabox', 'wrapper_url': 'https://gc/old-tera',
+        'native_supported': True, 'availability_state': 'live',
+    }], database)
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_variant,baseline_path,reason,created_at,finished_at) "
+        "VALUES('123','paths_available',?,'HD-Digital',"
+        "'/comics/example.cbz','all download mirrors failed',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+
+    assert quality.automatic_candidates(database, 10) == []
+
+
 def test_measured_rejection_does_not_bypass_via_untried_terabox():
     database = Database()
     quality.ensure_schema(database)

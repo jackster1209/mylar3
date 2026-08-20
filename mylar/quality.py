@@ -1635,7 +1635,7 @@ def _known_source_upgrade(row, observed_variants=None):
 def _native_recovery_available(database, issueid, candidate_url):
     """Bypass a stale failure only for a newly usable native TeraBox path."""
     latest = database.selectone(
-        'SELECT state,reason FROM quality_upgrade_attempts WHERE IssueID=? '
+        'SELECT state,reason,finished_at FROM quality_upgrade_attempts WHERE IssueID=? '
         "AND RTRIM(candidate_url,'/')=? ORDER BY id DESC LIMIT 1",
         [str(issueid), str(candidate_url).rstrip('/')],
     ).fetchone()
@@ -1644,13 +1644,25 @@ def _native_recovery_available(database, issueid, candidate_url):
         'paths_advertised', 'live_unhandled', 'temporary',
     ):
         return False
-    row = database.selectone(
-        'SELECT 1 FROM quality_candidate_paths WHERE IssueID=? '
+    failed_at = _parse_timestamp(latest['finished_at'])
+    rows = database.select(
+        'SELECT checked_at FROM quality_candidate_paths WHERE IssueID=? '
         'AND candidate_url=? AND link_type=? AND native_supported=1 '
-        "AND availability_state='live' AND download_state='untried' LIMIT 1",
+        "AND availability_state='live' AND download_state='untried'",
         [str(issueid), str(candidate_url).rstrip('/'), 'GC-Terabox'],
-    ).fetchone()
-    return bool(row)
+    )
+    # Sibling mirrors already known when an attempt exhausted are not new
+    # recovery evidence.  Without this timestamp gate the same release can be
+    # requeued on every refill while its stale untried sibling remains in the
+    # path table.  A genuinely new/native path is recorded by a later probe.
+    return any(
+        failed_at is None
+        or (
+            _parse_timestamp(row['checked_at']) is not None
+            and _parse_timestamp(row['checked_at']) > failed_at
+        )
+        for row in rows
+    )
 
 
 def active_upgrade_count(database=None):

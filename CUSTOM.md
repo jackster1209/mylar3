@@ -235,7 +235,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   a shared pack is SD/upscaled-only, uninspected sibling rows inherit that
   source classification instead of downloading the same unsuitable release.
   Terminal searches with paths still advertised or available enter the normal
-  retry cooldown.
+  retry cooldown. A stale untried sibling mirror cannot bypass that cooldown;
+  only a native path observed after the failed attempt is recovery evidence,
+  preventing the same release key from looping on every drain refill.
 - Quality discovery also considers bounded issue-run packs when no exact issue
   page exists. It ignores TPBs, omnibuses, collections, books, ambiguous
   ranges, mismatched years, and mismatched volumes; shared packs are processed
