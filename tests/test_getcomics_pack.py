@@ -1,3 +1,4 @@
+import io
 import queue
 
 import pytest
@@ -3213,6 +3214,70 @@ def test_response_total_size_uses_length_for_full_response():
         headers = {'Content-Length': '44386383'}
 
     assert getcomics._response_total_size(Response()) == 44386383
+
+
+def test_bounded_range_resumes_truncated_response_from_written_offset():
+    class Response:
+        status_code = 206
+
+        def __init__(self, start, end, payload):
+            self.headers = {
+                'Content-Range': 'bytes %s-%s/10' % (start, end),
+            }
+            self.payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_content(self, chunk_size=None):
+            yield self.payload
+
+    class Session:
+        def __init__(self):
+            self.ranges = []
+
+        def get(self, _link, **kwargs):
+            requested = kwargs['headers']['Range']
+            self.ranges.append(requested)
+            if len(self.ranges) == 1:
+                return Response(0, 9, b'0123')
+            return Response(4, 9, b'456789')
+
+    session = Session()
+    destination = io.BytesIO()
+
+    assert getcomics._write_bounded_range(
+        session, 'https://example/archive', {}, destination, 0, 9
+    ) == 10
+    assert destination.getvalue() == b'0123456789'
+    assert session.ranges == ['bytes=0-9', 'bytes=4-9']
+
+
+def test_bounded_range_rejects_wrong_resume_offset():
+    class Response:
+        status_code = 206
+        headers = {'Content-Range': 'bytes 0-9/10'}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_content(self, chunk_size=None):
+            yield b'0123456789'
+
+    class Session:
+        def get(self, _link, **_kwargs):
+            return Response()
+
+    with pytest.raises(IOError, match='unexpected Content-Range'):
+        getcomics._write_bounded_range(
+            Session(), 'https://example/archive', {}, io.BytesIO(), 4, 9
+        )
 
 
 def test_resume_at_remote_eof_recognizes_complete_local_file(tmp_path):

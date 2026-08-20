@@ -49,6 +49,7 @@ _GETCOMICS_DASHES = str.maketrans({
 })
 
 _DIRECT_DOWNLOAD_SEGMENT_SIZE = 128 * 1024 * 1024
+_DIRECT_DOWNLOAD_SEGMENT_ATTEMPTS = 4
 
 GETCOMICS_LINK_TYPES = (
     'GC-Main',
@@ -192,6 +193,99 @@ def _iter_byte_ranges(start, total, segment_size=_DIRECT_DOWNLOAD_SEGMENT_SIZE):
         end = min(offset + segment_size, total) - 1
         yield offset, end
         offset = end + 1
+
+
+def _write_bounded_range(
+    session, link, headers, destination, range_start, range_end,
+    max_attempts=_DIRECT_DOWNLOAD_SEGMENT_ATTEMPTS,
+):
+    """Write one HTTP byte range, resuming a truncated response in place."""
+    cursor = int(range_start)
+    failures = 0
+    while cursor <= range_end:
+        request_headers = dict(headers)
+        request_headers['Range'] = 'bytes=%s-%s' % (cursor, range_end)
+        written = 0
+        advertised_end = range_end
+        try:
+            with session.get(
+                link,
+                verify=True,
+                headers=request_headers,
+                stream=True,
+                timeout=(30, 30),
+            ) as segment:
+                if segment.status_code == 429:
+                    segment.raise_for_status()
+                if segment.status_code != 206:
+                    raise IOError(
+                        'Server ignored bounded range %s-%s (HTTP %s)'
+                        % (cursor, range_end, segment.status_code)
+                    )
+                content_range = segment.headers.get('Content-Range', '')
+                match = re.match(
+                    r'bytes\s+(\d+)-(\d+)/(?:\d+|\*)',
+                    content_range,
+                    re.I,
+                )
+                if match:
+                    response_start = int(match.group(1))
+                    advertised_end = int(match.group(2))
+                    if (
+                        response_start != cursor
+                        or advertised_end < cursor
+                        or advertised_end > range_end
+                    ):
+                        raise IOError(
+                            'Server returned unexpected Content-Range %s for %s-%s'
+                            % (content_range, cursor, range_end)
+                        )
+                for chunk in segment.iter_content(chunk_size=1024 * 1024):
+                    if chunk:
+                        destination.write(chunk)
+                        written += len(chunk)
+        except requests.exceptions.HTTPError:
+            raise
+        except requests.exceptions.RequestException as error:
+            cursor += written
+            failures += 1
+            if failures >= max(1, int(max_attempts)):
+                raise IOError(
+                    'Bounded range %s-%s failed after %s attempts: %s'
+                    % (range_start, range_end, failures, error)
+                )
+            logger.warn(
+                '[DDL-RESUME] Range %s-%s was interrupted after %s bytes; '
+                'retrying at byte %s (%s/%s).',
+                range_start, range_end, written, cursor,
+                failures + 1, max_attempts,
+            )
+            continue
+
+        expected = advertised_end - cursor + 1
+        if written == expected:
+            cursor += written
+            continue
+        if written > expected:
+            raise IOError(
+                'Bounded range %s-%s exceeded advertised length: received %s bytes'
+                % (cursor, advertised_end, written)
+            )
+        cursor += written
+        failures += 1
+        if failures >= max(1, int(max_attempts)) or written == 0:
+            raise IOError(
+                'Incomplete bounded range %s-%s after %s attempts: '
+                'received through byte %s'
+                % (range_start, range_end, failures, cursor - 1)
+            )
+        logger.warn(
+            '[DDL-RESUME] Range %s-%s ended early after %s bytes; '
+            'retrying at byte %s (%s/%s).',
+            range_start, range_end, written, cursor,
+            failures + 1, max_attempts,
+        )
+    return cursor - int(range_start)
 
 
 def _response_content_length(response):
@@ -5897,38 +5991,14 @@ class GC(object):
                     t.close()
                     with open(dst_path, mode) as f:
                         for range_start, range_end in _iter_byte_ranges(start, total):
-                            range_headers = dict(self.headers)
-                            range_headers['Range'] = 'bytes=%s-%s' % (
+                            _write_bounded_range(
+                                self.session,
+                                link,
+                                self.headers,
+                                f,
                                 range_start,
                                 range_end,
                             )
-                            with self.session.get(
-                                link,
-                                verify=True,
-                                headers=range_headers,
-                                stream=True,
-                                timeout=(30, 30),
-                            ) as segment:
-                                if segment.status_code == 429:
-                                    segment.raise_for_status()
-                                if segment.status_code != 206:
-                                    raise IOError(
-                                        'Server ignored bounded range %s-%s (HTTP %s)'
-                                        % (range_start, range_end, segment.status_code)
-                                    )
-                                written = 0
-                                for chunk in segment.iter_content(
-                                    chunk_size=1024 * 1024
-                                ):
-                                    if chunk:
-                                        f.write(chunk)
-                                        written += len(chunk)
-                                expected = range_end - range_start + 1
-                                if written != expected:
-                                    raise IOError(
-                                        'Incomplete bounded range %s-%s: received %s bytes'
-                                        % (range_start, range_end, written)
-                                    )
                 else:
                     with open(dst_path, mode) as f:
                         for chunk in t.iter_content(chunk_size=1024 * 1024):

@@ -101,6 +101,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Resolver-stage host failures such as DNS, TLS, redirect, and initial read
   timeouts are converted into ordinary mirror failures. They rotate to the
   next available host instead of terminating a long-lived DDL worker.
+- Range-capable Main and Mirror downloads reconnect in bounded segments. If a
+  host truncates one segment, Mylar preserves the verified prefix and retries
+  from the exact next byte with a bounded attempt limit; returned
+  `Content-Range` offsets must match before any resumed bytes are appended.
 - GetComics retry failures identify the exact download candidate rather than
   excluding every file on that host. A broken preferred HD MediaFire or
   PixelDrain link therefore cannot hide a distinct working SD mirror on the
