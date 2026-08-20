@@ -39,6 +39,20 @@ def _explicit_issueid_for_file(parsed_issueid, supplied_issueid, comiccount):
     return parsed_issueid
 
 
+def _quality_upgrade_allows_downloaded_issue(myDB, issue, supplied_issueid):
+    """Allow only the requested Downloaded issue during an active upgrade."""
+    if issue is None or supplied_issueid is None:
+        return False
+    try:
+        issueid = str(issue['IssueID'])
+    except (KeyError, IndexError, TypeError):
+        return False
+    return bool(
+        issueid == str(supplied_issueid)
+        and quality.active_upgrade(supplied_issueid, myDB)
+    )
+
+
 def _nested_comic_file(fl):
     """Return the real file inside an extracted pack's optional subdirectory."""
     if fl['sub'] is None:
@@ -1318,7 +1332,13 @@ class PostProcessor(object):
                             if not dbcheck and mylar.CONFIG.ANNUALS_ON:
                                 dbcheck = myDB.selectone('SELECT Status FROM annuals WHERE ComicID=? and Int_IssueNumber=?', [wv['ComicID'], tmp_iss]).fetchone()
                             if dbcheck:
-                                if any([dbcheck['Status'] == 'Wanted', dbcheck['Status'] == 'Snatched']):
+                                if any([
+                                    dbcheck['Status'] == 'Wanted',
+                                    dbcheck['Status'] == 'Snatched',
+                                    _quality_upgrade_allows_downloaded_issue(
+                                        myDB, dbcheck, self.issueid
+                                    ),
+                                ]):
                                     logger.fdebug('Series is 100%s complete, but specific issue %s matched up to a %s status. Let\'s Go!' % ('%', tmp_iss, dbcheck['Status']))
                                 else:
                                     logger.fdebug('Series is 100%s complete, however status is not Wanted (or Snatched), but %s. Set to Wanted for this to post-process on the next run.' % ('%', dbcheck['Status']))
@@ -2731,6 +2751,20 @@ class PostProcessor(object):
                         logger.info('%s No matches for Manual Run ... exiting.' % module)
                     if mylar.APILOCK is True:
                         mylar.APILOCK = False
+                    if (
+                        self.issueid is not None
+                        and quality.active_upgrade(self.issueid, myDB)
+                    ):
+                        quality.download_failed(
+                            self.issueid,
+                            'post-processing found no matching issue in the '
+                            'downloaded archive',
+                            myDB,
+                        )
+                        if self.ddl is True:
+                            _cleanup_completed_ddl_pack(
+                                self.nzb_folder, mylar.CONFIG.DDL_LOCATION
+                            )
                     self.valreturn.append({"self.log": self.log,
                                            "mode": 'stop'})
                     return self.queue.put(self.valreturn)

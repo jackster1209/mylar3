@@ -237,6 +237,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   The quality-upgrade context is preserved through both RSS and API verifier
   paths so the one requested Downloaded issue remains eligible inside the
   otherwise read-only pack membership set.
+  Post-processing applies the same exception to an ended, complete series,
+  admitting only that active upgrade IssueID; an archive with no matching file
+  now fails the attempt and cleans its scoped extraction instead of remaining
+  indefinitely Snatched.
 - TeraBox paths become native only when the pinned official TeraBox CLI and its
   persisted local authorization are present. CLI 1.1.0's advertised `--config`
   flag does not control its credential store, so Mylar isolates the vendor

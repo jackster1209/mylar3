@@ -7,6 +7,23 @@ def test_explicit_issueid_is_only_applied_to_single_file_download():
     assert PostProcessor._explicit_issueid_for_file('parsed-2', 'trigger-1', 12) == 'parsed-2'
 
 
+def test_complete_series_allows_only_requested_active_quality_issue(monkeypatch):
+    monkeypatch.setattr(
+        PostProcessor.quality, 'active_upgrade',
+        lambda issueid, database: {'id': 7} if issueid == 'requested' else None,
+    )
+
+    assert PostProcessor._quality_upgrade_allows_downloaded_issue(
+        object(), {'IssueID': 'requested', 'Status': 'Downloaded'}, 'requested'
+    )
+    assert not PostProcessor._quality_upgrade_allows_downloaded_issue(
+        object(), {'IssueID': 'other', 'Status': 'Downloaded'}, 'requested'
+    )
+    assert not PostProcessor._quality_upgrade_allows_downloaded_issue(
+        object(), {'IssueID': 'requested', 'Status': 'Downloaded'}, 'other'
+    )
+
+
 def test_nested_comic_file_preserves_extracted_subdirectory(tmp_path):
     pack = tmp_path / 'Pack [__trigger-1__]'
     nested = pack / 'Pack Name'
