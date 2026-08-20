@@ -1430,6 +1430,48 @@ def _record_quality_selection(issueid, mainlink, link, only_if_empty=False):
         )
 
 
+def _known_quality_candidate_links(issueid, mainlink, series):
+    """Return issue-scoped native paths learned by the quality path probe."""
+    try:
+        from mylar import quality
+        attempt = quality.active_upgrade(issueid)
+        candidate_url = attempt['candidate_url'] if attempt else mainlink
+        rows = quality.candidate_paths(issueid, candidate_url)
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Unable to load probed candidate paths: %s',
+            error,
+        )
+        return []
+    links = []
+    for path in rows:
+        if not path.get('wrapper_url') or not int(
+            path.get('native_supported') or 0
+        ):
+            continue
+        if path.get('availability_state') not in ('advertised', 'live'):
+            continue
+        if path.get('download_state') not in (None, 'untried'):
+            continue
+        site = str(path.get('host') or '').strip().casefold()
+        if link_type_for_site(site) != path.get('link_type'):
+            continue
+        links.append({
+            'series': series,
+            'site': site,
+            'year': None,
+            'issues': None,
+            'size': path.get('advertised_size'),
+            'links': path['wrapper_url'],
+            'pack': True,
+            'site_type': '%s:%s' % (
+                path.get('variant') or 'normal', site
+            ),
+            'release_group': path.get('variant') or 'normal',
+        })
+    return links
+
+
 def getcomics_candidate_failure(link_type, link):
     """Return a log-safe identity for one failed GetComics mirror."""
     candidate_key = None
@@ -5092,6 +5134,24 @@ class GC(object):
 
         quality_upgrade = _active_quality_candidate(self.issueid)
         if quality_upgrade:
+            known_links = _known_quality_candidate_links(
+                self.issueid, mainlink, series
+            )
+            existing_urls = {
+                str(link.get('links'))
+                for section in valid_links.values()
+                for link in section.get('links', [])
+            }
+            for known_link in known_links:
+                if str(known_link['links']) in existing_urls:
+                    continue
+                variant = known_link.get('release_group') or 'normal'
+                section = valid_links.setdefault(
+                    variant,
+                    {'series': known_link['series'], 'links': []},
+                )
+                section.setdefault('links', []).append(known_link)
+                existing_urls.add(str(known_link['links']))
             _record_quality_options(self.issueid, mainlink, valid_links)
 
         tmp_links = []

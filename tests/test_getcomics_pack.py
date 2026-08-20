@@ -157,6 +157,42 @@ def test_quality_upgrade_prefers_authorized_native_terabox(monkeypatch):
     ) == links[1]
 
 
+def test_quality_selection_merges_probed_native_paths(monkeypatch):
+    from mylar import quality
+
+    monkeypatch.setattr(
+        quality, 'active_upgrade',
+        lambda issueid: {'candidate_url': 'https://getcomics.org/release/'},
+    )
+    monkeypatch.setattr(
+        quality, 'candidate_paths',
+        lambda issueid, candidate_url: [
+            {
+                'host': 'download now', 'link_type': 'GC-Main',
+                'wrapper_url': 'https://gc/main', 'native_supported': 1,
+                'availability_state': 'advertised',
+                'download_state': 'failed', 'variant': 'normal',
+                'advertised_size': '210 MB',
+            },
+            {
+                'host': 'terabox', 'link_type': 'GC-Terabox',
+                'wrapper_url': 'https://gc/tera', 'native_supported': 1,
+                'availability_state': 'live',
+                'download_state': 'untried', 'variant': 'normal',
+                'advertised_size': '210 MB',
+            },
+        ],
+    )
+
+    links = getcomics._known_quality_candidate_links(
+        '231663', 'https://getcomics.info/?p=343499',
+        'Guarding the Globe #1 - 6',
+    )
+
+    assert [link['site'] for link in links] == ['terabox']
+    assert links[0]['links'] == 'https://gc/tera'
+
+
 def test_normal_download_does_not_override_host_priority_with_terabox(
     monkeypatch,
 ):

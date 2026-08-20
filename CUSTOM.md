@@ -230,6 +230,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   advertised bounds contain the requested issue. The old fallback kept only
   the first Download Now link, preventing the authorized quality-upgrade
   TeraBox override from ever seeing a live TeraBox, Mega, or other sibling.
+- Active quality searches merge their issue-scoped, read-only path-probe
+  results into RSS-derived download options. Failed or dead routes remain
+  excluded, while a live native TeraBox or advertised native mirror can be
+  selected even when the provider RSS entry exposes only Download Now.
 - Implausibly expanded archives are treated as collected editions, rolled-back
   releases enter the normal retry cooldown, and StoryArc duplicates never
   become independent automatic-upgrade work.
