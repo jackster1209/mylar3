@@ -2991,6 +2991,34 @@ class GC(object):
                     )
                 )
 
+            # Quality discovery has already selected and validated one
+            # canonical GetComics release page. Reuse that exact page before
+            # any year-scoped catalog lookup or WordPress search. Issue-run
+            # packs are commonly published years after the individual issue,
+            # so looking them up by the issue year can otherwise miss the
+            # known release and needlessly trip provider throttling.
+            quality_matches = search_filer.search_check().check_for_results(
+                self.quality_candidate_results(is_info, quality_candidate),
+                is_info,
+                prefer_pack=prefer_pack,
+                deprioritize_keys=failed_releases,
+            )
+            quality_matches = _prioritize_release_candidates(
+                quality_matches,
+                failed_releases,
+                prefer_pack=prefer_pack,
+            )
+            if quality_matches and not _release_candidate_is_failed(
+                quality_matches[0], failed_releases
+            ):
+                logger.info(
+                    '[QUALITY-UPGRADE] Reusing the verified candidate page '
+                    'for %s #%s.',
+                    self.query.get('comicname'),
+                    self.query.get('issue'),
+                )
+                return quality_matches
+
             # A series-level backfill explicitly sets allow_packs.  In that
             # mode, try the provider's exact indexed run before probing one
             # predictable issue URL; otherwise a 50-issue verified archive
@@ -3384,6 +3412,63 @@ class GC(object):
                     'six-hour exhausted-release cooldown.'
                 )
             return fresh
+
+    def quality_candidate_results(self, is_info, quality_candidate):
+        """Yield the exact release selected by the quality catalog scan."""
+        if not quality_candidate or not quality_candidate['candidate_url']:
+            return
+
+        from mylar import quality
+
+        title = quality_candidate['candidate_title'] or ''
+        url = str(quality_candidate['candidate_url'])
+        expected_host = urllib.parse.urlparse(self.url).netloc.lower()
+        if urllib.parse.urlparse(url).netloc.lower() != expected_host:
+            logger.warn(
+                '[QUALITY-UPGRADE] Refusing candidate outside the configured '
+                'GetComics host: %s', url,
+            )
+            return
+
+        pack_info = None
+        for label in quality._pack_title_labels(title, url):
+            parsed = self.check_for_pack(
+                label, issue_in_pack=self.query.get('issue')
+            )
+            if parsed is None:
+                continue
+            if pack_info is None or parsed['pack']:
+                pack_info = parsed
+            if parsed['pack']:
+                break
+        if pack_info is None:
+            return
+
+        created = str(quality_candidate['created_at'] or '')[:10]
+        try:
+            pubdate = datetime.datetime.strptime(
+                created, '%Y-%m-%d'
+            ).strftime('%a, %d %b %Y %H:%M:%S')
+        except ValueError:
+            pubdate = 'Wed, 01 Jan %s 00:00:00' % self.query.get('year')
+        yield {
+            'title': pack_info['title'],
+            'pubdate': pubdate,
+            'filename': pack_info['filename'],
+            'size': '0M',
+            'pack': pack_info['pack'],
+            'series': pack_info['series'],
+            'volume': pack_info['volume'] if pack_info['pack'] else None,
+            'gc_booktype': pack_info['gc_booktype'],
+            'issues': pack_info['issues'],
+            'link': url,
+            'year': pack_info['year'],
+            'id': 'quality-%s' % hashlib.sha256(
+                url.encode('utf-8')
+            ).hexdigest()[:16],
+            'site': 'DDL(GetComics)',
+            'quality_candidate': True,
+        }
 
     def catalog_results(self, is_info):
         """Yield exact candidates from the persistent provider catalog."""

@@ -325,6 +325,46 @@ def test_quality_candidate_url_is_prioritized_without_hiding_alternatives():
 
 
 @pytest.mark.unit
+def test_quality_candidate_pack_reuses_exact_page_without_provider_search():
+    provider = object.__new__(getcomics.GC)
+    provider.query = {
+        'comicname': 'Gotham Central', 'issue': '31', 'year': '2005'
+    }
+    provider.url = 'https://getcomics.org'
+    provider.pack_receipts = []
+    candidate = {
+        'candidate_title': 'gotham central 1 40 free download',
+        'candidate_url': (
+            'https://getcomics.org/dc/gotham-central-1-40-free-download/'
+        ),
+        'created_at': '2026-08-20T16:15:35+00:00',
+    }
+
+    results = list(provider.quality_candidate_results({}, candidate))
+
+    assert len(results) == 1
+    assert results[0]['link'] == candidate['candidate_url']
+    assert results[0]['pack'] is True
+    assert results[0]['series'] == 'gotham central'
+    assert results[0]['issues'] == '#1 - 40'
+
+
+@pytest.mark.unit
+def test_quality_candidate_refuses_non_getcomics_host():
+    provider = object.__new__(getcomics.GC)
+    provider.query = {'comicname': 'Example', 'issue': '7', 'year': '2024'}
+    provider.url = 'https://getcomics.org'
+    provider.pack_receipts = []
+    candidate = {
+        'candidate_title': 'Example #1-10',
+        'candidate_url': 'https://evil.example/example-1-10/',
+        'created_at': '2026-08-20T16:15:35+00:00',
+    }
+
+    assert list(provider.quality_candidate_results({}, candidate)) == []
+
+
+@pytest.mark.unit
 def test_weekly_pack_source_uses_wednesday_after_comicvine_store_date():
     assert getcomics._weekly_pack_source_urls({
         'StoreDate': '2023-12-05',

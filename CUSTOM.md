@@ -230,6 +230,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   one issue at a time. The pack path admits only the requested Downloaded issue
   and retains the existing exact-member, watched-range, ComicVine identity,
   page-count, and measured-resolution gates before replacement.
+- Quality upgrade searches consume their already-validated GetComics candidate
+  page before any year-scoped catalog lookup or provider search. This keeps
+  later-published complete runs from being missed by the issue year and avoids
+  unnecessary provider throttling.
 - TeraBox paths become native only when the pinned official TeraBox CLI and its
   persisted local authorization are present. CLI 1.1.0's advertised `--config`
   flag does not control its credential store, so Mylar isolates the vendor
