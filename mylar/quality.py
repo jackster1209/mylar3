@@ -332,7 +332,8 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
         "SELECT candidate_url,candidate_variant,state,reason,finished_at "
         "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
         "('rejected','download_failed','not_available','completed','rolled_back',"
-        "'live_unhandled','temporary','paths_available','paths_advertised') "
+        "'available','live_unhandled','temporary','paths_available',"
+        "'paths_advertised') "
         "ORDER BY id DESC",
         [str(issueid)],
     )
@@ -1195,7 +1196,8 @@ def monitor(force_scan=False, discover=True, auto=None, context=None, database=N
 def automatic_candidates(database=None, limit=3):
     database = ensure_schema(database)
     rows = database.select(
-        "SELECT q.IssueID,q.candidate_url,q.automation_status FROM library_quality q "
+        "SELECT q.IssueID,q.candidate_url,q.automation_status,"
+        "q.candidate_variant,q.candidate_options_json FROM library_quality q "
         "WHERE q.present=1 AND q.available_count>0 "
         "AND q.upgrade_action IN ('upgrade_first','upgrade_likely','compare_release') "
         "AND q.path NOT LIKE '%/StoryArcs/%' "
@@ -1206,6 +1208,8 @@ def automatic_candidates(database=None, limit=3):
     retry_hours = settings(database)['candidate_retry_hours']
     eligible = []
     for row in rows:
+        if not _known_source_upgrade(row):
+            continue
         candidate_url = str(row['candidate_url']).rstrip('/')
         if not candidate_url:
             if row['automation_status'] == 'available':
@@ -1234,6 +1238,27 @@ def automatic_candidates(database=None, limit=3):
         if len(eligible) >= max(1, int(limit)):
             break
     return eligible
+
+
+def _known_source_upgrade(row):
+    """Exclude a catalog page once it is known to offer only SD/upscaled files.
+
+    Discovery keeps these pages visible for manual comparison, but the
+    automatic drain must agree with GetComics' source-quality gate. Unknown or
+    malformed observations remain eligible so their links can be inspected.
+    """
+    variants = []
+    try:
+        options = json.loads(row['candidate_options_json'] or '[]')
+        variants = [str(option.get('variant') or '') for option in options]
+    except (TypeError, ValueError, AttributeError):
+        pass
+    if not variants and row['candidate_variant']:
+        variants = [str(row['candidate_variant'])]
+    variants = [variant for variant in variants if variant]
+    if not variants:
+        return True
+    return any(variant in ('HD-Digital', 'normal') for variant in variants)
 
 
 def _native_recovery_available(database, issueid, candidate_url):

@@ -692,6 +692,43 @@ def test_measured_rejection_does_not_bypass_via_untried_terabox():
     assert quality.automatic_candidates(database, 10) == []
 
 
+def test_automatic_candidates_excludes_known_upscaled_only_release():
+    database = Database()
+    quality.ensure_schema(database)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'compare_release', 'available_count': 1,
+            'candidate_url': 'https://example/upscaled',
+            'candidate_variant': 'HD-Upscaled',
+            'candidate_options_json': json.dumps([
+                {'variant': 'HD-Upscaled'}, {'variant': 'SD-Digital'},
+            ]),
+            'automation_status': 'available',
+        },
+        {'path': '/comics/example.cbz'},
+    )
+
+    assert quality.automatic_candidates(database, 10) == []
+
+
+def test_available_search_result_enters_candidate_cooldown():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_variant,baseline_path,created_at,finished_at) VALUES("
+        "'123','available','https://example/upscaled','HD-Upscaled',"
+        "'/comics/example.cbz',?,?)",
+        [quality._now(), quality._now()],
+    )
+
+    assert quality._recent_candidate_attempts(database, '123', 24) == {
+        'https://example/upscaled'
+    }
+
+
 def test_continuous_drain_fills_only_open_concurrency_slots(monkeypatch):
     database = Database()
     quality.ensure_schema(database)

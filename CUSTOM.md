@@ -175,7 +175,7 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - A durable daily monitor refreshes provider-catalog availability and performs
   a full collection rescan on the configured cadence (weekly by default).
   Compare-release candidates are included by default, and automatic upgrades
-  are opt-in with a configurable per-run limit. Candidate retry cooldown is a
+  are opt-in with a configurable concurrency limit. Candidate retry cooldown is a
   separate setting (24 hours by default), so failed mirrors can be reconsidered
   daily without rescanning ten thousand local archives. Existing databases add
   that setting before the startup default row is inserted, avoiding a partial
@@ -221,7 +221,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   refills open slots until no eligible candidate remains. Fresh failures may
   bypass their normal retry window only when a live, native, previously untried
   TeraBox path has since appeared; measured non-upgrades keep their longer
-  rejection cooldown.
+  rejection cooldown. Known SD/upscaled-only pages remain visible for manual
+  comparison but do not consume automatic drain slots, and terminal searches
+  with paths still advertised or available enter the normal retry cooldown.
 - TeraBox paths become native only when the pinned official TeraBox CLI and its
   persisted local authorization are present. CLI 1.1.0's advertised `--config`
   flag does not control its credential store, so Mylar isolates the vendor
