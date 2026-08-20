@@ -1431,6 +1431,116 @@ def test_direct_download_ranges_are_bounded_and_contiguous():
     ]
 
 
+def test_parallel_range_batches_append_only_complete_ordered_data(
+    tmp_path, monkeypatch,
+):
+    payload = bytes(range(100))
+
+    class Response:
+        status_code = 206
+
+        def __init__(self, start, end):
+            self.headers = {
+                'Content-Range': 'bytes %s-%s/%s'
+                % (start, end, len(payload)),
+            }
+            self.start = start
+            self.end = end
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_content(self, chunk_size=None):
+            yield payload[self.start:self.end + 1]
+
+    class Session:
+        cookies = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def get(self, _link, headers=None, **_kwargs):
+            start, end = map(
+                int, headers['Range'].removeprefix('bytes=').split('-')
+            )
+            return Response(start, end)
+
+    monkeypatch.setattr(getcomics.requests, 'Session', Session)
+    destination = tmp_path / 'archive.zip'
+    destination.write_bytes(payload[:20])
+
+    written = getcomics._write_parallel_range_batches(
+        Session(), 'https://one.comicfiles.ru/archive.zip', {},
+        str(destination), 20, len(payload), workers=4, segment_size=10,
+    )
+
+    assert written == 80
+    assert destination.read_bytes() == payload
+    assert not list(tmp_path.glob('*.range-*.part'))
+
+
+def test_parallel_range_batch_failure_preserves_contiguous_partial(
+    tmp_path, monkeypatch,
+):
+    payload = bytes(range(100))
+
+    class Response:
+        status_code = 206
+
+        def __init__(self, start, end):
+            self.headers = {
+                'Content-Range': 'bytes %s-%s/%s'
+                % (start, end, len(payload)),
+            }
+            self.start = start
+            self.end = end
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_content(self, chunk_size=None):
+            if self.start == 30:
+                raise getcomics.requests.exceptions.ReadTimeout('test')
+            yield payload[self.start:self.end + 1]
+
+    class Session:
+        cookies = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def get(self, _link, headers=None, **_kwargs):
+            start, end = map(
+                int, headers['Range'].removeprefix('bytes=').split('-')
+            )
+            return Response(start, end)
+
+    monkeypatch.setattr(getcomics.requests, 'Session', Session)
+    destination = tmp_path / 'archive.zip'
+    destination.write_bytes(payload[:20])
+
+    with pytest.raises(getcomics.BoundedRangeRetry):
+        getcomics._write_parallel_range_batches(
+            Session(), 'https://one.comicfiles.ru/archive.zip', {},
+            str(destination), 20, 60, workers=4, segment_size=10,
+            )
+
+    assert destination.read_bytes() == payload[:20]
+    assert not list(tmp_path.glob('*.range-*.part'))
+
+
 @pytest.mark.unit
 def test_collection_queue_ids_are_scoped_to_watched_series():
     assert getcomics._ddl_queue_id('7609', '70918', True) == '7609-70918'

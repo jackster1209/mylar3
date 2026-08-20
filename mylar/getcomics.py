@@ -27,10 +27,12 @@ import datetime
 import unicodedata
 import hashlib
 import shutil
+import tempfile
 from bs4 import BeautifulSoup
 import requests
 import zipfile
 import json
+from concurrent.futures import ThreadPoolExecutor
 import mylar
 from remotezip import RemoteZip
 from operator import itemgetter
@@ -53,6 +55,8 @@ _DIRECT_DOWNLOAD_SEGMENT_ATTEMPTS = 4
 _DIRECT_DOWNLOAD_CHUNK_SIZE = 64 * 1024
 _DIRECT_DOWNLOAD_PROGRESS_WINDOW = 30
 _DIRECT_DOWNLOAD_MIN_WINDOW_BYTES = 1024 * 1024
+_DIRECT_DOWNLOAD_PARALLEL_WORKERS = 4
+_DIRECT_DOWNLOAD_PARALLEL_SEGMENT_SIZE = 32 * 1024 * 1024
 
 
 class BoundedRangeRetry(Exception):
@@ -313,6 +317,99 @@ def _write_bounded_range(
             failures + 1, max_attempts,
         )
     return cursor - int(range_start)
+
+
+def _parallel_range_host(url):
+    """Use bounded parallel reads only on the measured GetComics CDN."""
+    host = str(urllib.parse.urlparse(str(url or '')).hostname or '').casefold()
+    return host == 'comicfiles.ru' or host.endswith('.comicfiles.ru')
+
+
+def _write_parallel_range_batches(
+    session, link, headers, destination_path, start, total,
+    workers=_DIRECT_DOWNLOAD_PARALLEL_WORKERS,
+    segment_size=_DIRECT_DOWNLOAD_PARALLEL_SEGMENT_SIZE,
+):
+    """Append range batches concurrently without creating sparse target data.
+
+    Each range is first verified in a private temporary file. Only a complete
+    batch is appended to the real partial, in byte order, so a worker failure
+    or process restart leaves ``os.path.getsize`` as a trustworthy contiguous
+    resume offset.
+    """
+    ranges = list(_iter_byte_ranges(start, total, segment_size))
+    workers = max(1, int(workers))
+    temp_root = os.path.dirname(destination_path) or None
+
+    def fetch(specification):
+        range_start, range_end, temp_path = specification
+        try:
+            with requests.Session() as worker_session:
+                try:
+                    worker_session.cookies.update(session.cookies)
+                except (AttributeError, TypeError):
+                    pass
+                with open(temp_path, 'wb') as output:
+                    written = _write_bounded_range(
+                        worker_session,
+                        link,
+                        headers,
+                        output,
+                        range_start,
+                        range_end,
+                    )
+            expected = range_end - range_start + 1
+            if written != expected or os.path.getsize(temp_path) != expected:
+                raise BoundedRangeRetry(
+                    'Parallel range %s-%s produced %s of %s bytes'
+                    % (range_start, range_end, written, expected)
+                )
+            return range_start, range_end, temp_path
+        except Exception:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+            raise
+
+    for offset in range(0, len(ranges), workers):
+        batch = ranges[offset:offset + workers]
+        specifications = []
+        for range_start, range_end in batch:
+            handle, temp_path = tempfile.mkstemp(
+                prefix=os.path.basename(destination_path) + '.range-',
+                suffix='.part',
+                dir=temp_root,
+            )
+            os.close(handle)
+            specifications.append((range_start, range_end, temp_path))
+        completed = []
+        try:
+            with ThreadPoolExecutor(max_workers=len(batch)) as executor:
+                completed = list(executor.map(fetch, specifications))
+            completed.sort(key=lambda item: item[0])
+            with open(destination_path, 'ab') as destination:
+                for range_start, range_end, temp_path in completed:
+                    with open(temp_path, 'rb') as source:
+                        shutil.copyfileobj(
+                            source, destination,
+                            length=_DIRECT_DOWNLOAD_CHUNK_SIZE,
+                        )
+                    expected_size = range_end + 1
+                    if destination.tell() != expected_size:
+                        raise IOError(
+                            'Parallel append ended at %s instead of %s'
+                            % (destination.tell(), expected_size)
+                        )
+                destination.flush()
+                os.fsync(destination.fileno())
+        finally:
+            for _range_start, _range_end, temp_path in specifications:
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+    return total - int(start)
 
 
 def _response_content_length(response):
@@ -6197,17 +6294,56 @@ class GC(object):
                 )
                 mode = 'ab' if resume is not None else 'wb'
                 if supports_ranges and total:
+                    response_url = t.url
                     t.close()
-                    with open(dst_path, mode) as f:
-                        for range_start, range_end in _iter_byte_ranges(start, total):
-                            _write_bounded_range(
-                                self.session,
-                                link,
-                                self.headers,
-                                f,
-                                range_start,
-                                range_end,
-                            )
+                    remaining = total - start
+                    if (
+                        remaining >= _DIRECT_DOWNLOAD_PARALLEL_SEGMENT_SIZE * 2
+                        and _parallel_range_host(response_url)
+                    ):
+                        logger.info(
+                            '[DDL-RESUME] Downloading %s remaining bytes from '
+                            'the GetComics CDN in %s verified parallel ranges.',
+                            remaining, _DIRECT_DOWNLOAD_PARALLEL_WORKERS,
+                        )
+                        # An earlier interrupted process may have left only
+                        # uncommitted per-range files. They are never part of
+                        # the trusted contiguous resume offset.
+                        prefix = os.path.basename(dst_path) + '.range-'
+                        for cached_name in os.listdir(
+                            os.path.dirname(dst_path) or '.'
+                        ):
+                            if (
+                                cached_name.startswith(prefix)
+                                and cached_name.endswith('.part')
+                            ):
+                                try:
+                                    os.remove(os.path.join(
+                                        os.path.dirname(dst_path), cached_name
+                                    ))
+                                except OSError:
+                                    pass
+                        _write_parallel_range_batches(
+                            self.session,
+                            link,
+                            self.headers,
+                            dst_path,
+                            start,
+                            total,
+                        )
+                    else:
+                        with open(dst_path, mode) as f:
+                            for range_start, range_end in _iter_byte_ranges(
+                                start, total
+                            ):
+                                _write_bounded_range(
+                                    self.session,
+                                    link,
+                                    self.headers,
+                                    f,
+                                    range_start,
+                                    range_end,
+                                )
                 else:
                     with open(dst_path, mode) as f:
                         for chunk in t.iter_content(chunk_size=1024 * 1024):
