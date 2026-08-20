@@ -208,6 +208,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   real digital issue. Page-count validation discounts only filename-explicit
   cover variants and scanner-credit pages; unknown extra pages still count, so
   the collected-edition safety bound remains intact.
+- Extracted multi-file quality packs remain cached while the automatic drain
+  advances through other eligible issues from the same release. A failed
+  member match no longer deletes the pack immediately and forces the next
+  issue to download the same multi-gigabyte archive again; normal drain
+  pruning removes it after the release has no eligible work left.
 - Implausibly expanded archives are treated as collected editions, rolled-back
   releases enter the normal retry cooldown, and StoryArc duplicates never
   become independent automatic-upgrade work.

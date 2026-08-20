@@ -39,6 +39,12 @@ def test_completed_ddl_pack_cleanup_refuses_unscoped_or_external_path(tmp_path):
     assert external.exists()
 
 
+def test_quality_upgrade_preserves_multi_file_pack_for_later_issues():
+    assert PostProcessor._preserve_quality_pack_cache(True, 42)
+    assert not PostProcessor._preserve_quality_pack_cache(True, 1)
+    assert not PostProcessor._preserve_quality_pack_cache(False, 42)
+
+
 def test_shared_cache_root_is_never_treated_as_disposable(tmp_path):
     cache = tmp_path / 'cache'
     cache.mkdir()

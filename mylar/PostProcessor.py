@@ -204,6 +204,11 @@ def _cleanup_completed_ddl_pack(pack_path, ddl_location):
     return True
 
 
+def _preserve_quality_pack_cache(active_quality_upgrade, comiccount):
+    """Keep a multi-file quality pack available for subsequent issues."""
+    return bool(active_quality_upgrade and int(comiccount or 0) > 1)
+
+
 def _is_shared_cache_root(path, ddl_location):
     """Return whether cleanup reached Mylar's shared DDL cache directory."""
     if not path or not ddl_location:
@@ -2789,7 +2794,12 @@ class PostProcessor(object):
                             'downloaded archive',
                             myDB,
                         )
-                        if self.ddl is True:
+                        if (
+                            self.ddl is True
+                            and not _preserve_quality_pack_cache(
+                                active_quality_upgrade, filelist['comiccount']
+                            )
+                        ):
                             _cleanup_completed_ddl_pack(
                                 self.nzb_folder, mylar.CONFIG.DDL_LOCATION
                             )
@@ -2953,6 +2963,9 @@ class PostProcessor(object):
                         self.ddl is True,
                         self.failed_files == 0,
                         len(manual_list) > 1,
+                        not _preserve_quality_pack_cache(
+                            active_quality_upgrade, filelist['comiccount']
+                        ),
                     ]
                 ):
                     try:
