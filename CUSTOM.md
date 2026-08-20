@@ -232,9 +232,12 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   mislabeled or downloaded as the larger candidate. Provider capitalization
   of the `Read Online` section boundary does not merge adjacent releases.
 - Rejected, unavailable, and failed release pages use the configured candidate
-  retry interval instead of being excluded forever. Discovery
-  advances to another exact indexed release when one is cooling down, while
-  pre-variant attempt history receives one migration retry so an earlier SD
+  retry interval instead of being excluded forever. Discovery advances to
+  another exact indexed release when one is cooling down, while
+  a newly live native mirror rearms only that IssueID's exhausted GetComics
+  rows before search, so historical failures cannot hide a downloader that has
+  since been configured. The candidate retry interval still bounds retries.
+  Pre-variant attempt history receives one migration retry so an earlier SD
   fallback cannot hide a newly advertised HD source; that exception is capped
   at one retry even when no variant can be resolved. Catalog identity remains
   separate from the provider's resolved download-page URL so `.org` to `.info`

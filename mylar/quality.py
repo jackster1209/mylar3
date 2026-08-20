@@ -647,6 +647,32 @@ def _discard_backup(path):
         return False
 
 
+def _rearm_exhausted_getcomics(issueid, candidate_url, database):
+    """Retry an exhausted release when one of its native paths is live again."""
+    if candidate_path_summary(issueid, candidate_url, database)['status'] != 'available':
+        return 0
+    try:
+        result = database.action(
+            "UPDATE ddl_info SET status='Rearmed',updated_date=? "
+            "WHERE issueid=? AND status='Failed' AND site='DDL(GetComics)'",
+            [datetime.datetime.now().strftime('%Y-%m-%d %H:%M'), str(issueid)],
+        )
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Could not rearm exhausted GetComics history '
+            'for IssueID %s: %s', issueid, error,
+        )
+        return 0
+    count = max(0, int(getattr(result, 'rowcount', 0)))
+    if count:
+        logger.info(
+            '[QUALITY-UPGRADE] Rearmed %s exhausted GetComics record(s) for '
+            'IssueID %s because a native candidate path is live.',
+            count, issueid,
+        )
+    return count
+
+
 def queue_upgrade(issueid, database=None):
     from mylar.queues.search import enqueue_search
     database = ensure_schema(database)
@@ -663,6 +689,7 @@ def queue_upgrade(issueid, database=None):
     active = database.selectone("SELECT id FROM quality_upgrade_attempts WHERE IssueID=? AND state IN ('prepared','searching','snatched','validating')", [str(issueid)]).fetchone()
     if active:
         return {'queued': False, 'reason': 'upgrade already active', 'attempt_id': active['id']}
+    _rearm_exhausted_getcomics(issueid, row['candidate_url'], database)
     backup = _backup(row['path'], issueid)
     cursor = database.action(
         "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_provider,candidate_url,candidate_title,baseline_path,backup_path,baseline_json,created_at) VALUES(?,'prepared',?,?,?,?,?,?,?)",

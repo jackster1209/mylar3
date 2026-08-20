@@ -774,6 +774,71 @@ def test_exhausted_search_preserves_live_unhandled_path_state(tmp_path, monkeypa
     assert not backup.exists()
 
 
+def test_live_native_path_rearms_only_matching_issue_getcomics_failures():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info('
+        'ID TEXT,issueid TEXT,status TEXT,site TEXT,updated_date TEXT)'
+    )
+    database.action(
+        "INSERT INTO ddl_info VALUES('old-page','123','Failed',"
+        "'DDL(GetComics)','2026-08-19 22:01')"
+    )
+    database.action(
+        "INSERT INTO ddl_info VALUES('old-catalog','123','Failed',"
+        "'DDL(GetComics)','2026-08-19 22:01')"
+    )
+    database.action(
+        "INSERT INTO ddl_info VALUES('other-issue','999','Failed',"
+        "'DDL(GetComics)','2026-08-19 22:01')"
+    )
+    quality.record_candidate_paths(
+        '123', 'https://getcomics.org/example/', [{
+            'variant': 'HD-Digital', 'host': 'terabox',
+            'link_type': 'GC-Terabox', 'wrapper_url': 'https://gc/tera',
+            'native_supported': True, 'availability_state': 'live',
+        }], database,
+    )
+
+    assert quality._rearm_exhausted_getcomics(
+        '123', 'https://getcomics.org/example/', database
+    ) == 2
+    assert [row['status'] for row in database.select(
+        "SELECT status FROM ddl_info WHERE issueid='123' ORDER BY ID"
+    )] == ['Rearmed', 'Rearmed']
+    assert database.selectone(
+        "SELECT status FROM ddl_info WHERE issueid='999'"
+    ).fetchone()['status'] == 'Failed'
+
+
+def test_unhandled_live_path_does_not_rearm_getcomics_failure():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info('
+        'ID TEXT,issueid TEXT,status TEXT,site TEXT,updated_date TEXT)'
+    )
+    database.action(
+        "INSERT INTO ddl_info VALUES('old-page','123','Failed',"
+        "'DDL(GetComics)','2026-08-19 22:01')"
+    )
+    quality.record_candidate_paths(
+        '123', 'https://getcomics.org/example/', [{
+            'variant': 'HD-Digital', 'host': 'terabox',
+            'link_type': 'GC-Terabox', 'wrapper_url': 'https://gc/tera',
+            'native_supported': False, 'availability_state': 'live',
+        }], database,
+    )
+
+    assert quality._rearm_exhausted_getcomics(
+        '123', 'https://getcomics.org/example/', database
+    ) == 0
+    assert database.selectone(
+        "SELECT status FROM ddl_info WHERE issueid='123'"
+    ).fetchone()['status'] == 'Failed'
+
+
 def test_path_refresh_does_not_override_release_cooldown(monkeypatch):
     database = Database()
     quality.ensure_schema(database)
