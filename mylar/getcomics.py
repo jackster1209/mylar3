@@ -148,6 +148,16 @@ def jdownloader_fallback(site, link_type_failure=None):
     )
 
 
+def _native_terabox_quality_candidate(links, quality_upgrade=False):
+    """Prefer the explicitly authorized TeraBox route for quality upgrades."""
+    if not quality_upgrade or not terabox_native_available():
+        return None
+    for candidate in links or []:
+        if link_type_for_site(candidate.get('site')) == 'GC-Terabox':
+            return candidate
+    return None
+
+
 def _jd2_priority_key(site):
     link_type = link_type_for_site(site)
     if link_type in ('GC-Main', 'GC-Mirror'):
@@ -5061,7 +5071,18 @@ class GC(object):
         logger.fdebug('site_position: %s' % (site_position))
         link_types = ('HD-Upscaled', 'SD-Digital', 'HD-Digital')
         link_matched = False
-        if len(tmp_links) == 1:
+        native_terabox = _native_terabox_quality_candidate(
+            tmp_links, quality_upgrade
+        )
+        if native_terabox is not None:
+            link = native_terabox
+            series = link['series']
+            link_matched = True
+            logger.info(
+                '[TERABOX] Authorized native quality-upgrade route detected; '
+                'attempting %s before external mirror fallbacks.', series,
+            )
+        elif len(tmp_links) == 1:
             link = tmp_links[0]
             series = link['series']
             logger.info('only one available item that can be downloaded via %s - %s. Let\'s do this..' % (link['site'], series))

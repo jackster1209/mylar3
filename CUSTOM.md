@@ -225,7 +225,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   reused. Mylar verifies the advertised byte count and archive integrity, then
   feeds the normal ComicVine and measured-quality replacement gates. Missing
   or expired authorization fails closed and leaves the route available for
-  diagnosis rather than using a third-party resolver.
+  diagnosis rather than using a third-party resolver. Within an already
+  variant-restricted quality release, the explicitly authorized native TeraBox
+  route is selected before CAPTCHA-limited or external-downloader mirrors.
 - Repeated unlabelled releases on one GetComics page remain separate candidate
   groups, including their own sizes and mirrors. Automatic comparison chooses
   the largest advertised group, so a smaller release's host cannot be

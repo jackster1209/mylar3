@@ -110,6 +110,29 @@ def test_authenticated_official_cli_makes_terabox_native(monkeypatch):
     assert getcomics._jd2_priority_key('DataNodes') == 'datanodes'
 
 
+def test_quality_upgrade_prefers_authorized_native_terabox(monkeypatch):
+    monkeypatch.setattr(getcomics, 'terabox_native_available', lambda: True)
+    links = [
+        {'site': 'pixeldrain', 'links': 'https://gc/pixel'},
+        {'site': 'terabox', 'links': 'https://gc/tera'},
+    ]
+
+    assert getcomics._native_terabox_quality_candidate(
+        links, quality_upgrade=True
+    ) == links[1]
+
+
+def test_normal_download_does_not_override_host_priority_with_terabox(
+    monkeypatch,
+):
+    monkeypatch.setattr(getcomics, 'terabox_native_available', lambda: True)
+    links = [{'site': 'terabox', 'links': 'https://gc/tera'}]
+
+    assert getcomics._native_terabox_quality_candidate(
+        links, quality_upgrade=False
+    ) is None
+
+
 @pytest.mark.unit
 def test_quality_upgrade_keeps_hd_digital_across_mirror_retries():
     downloads = [
