@@ -395,12 +395,22 @@ def test_release_path_inspection_keeps_native_and_live_terabox_distinct():
 @pytest.mark.unit
 def test_release_path_inspection_scopes_split_pack_sizes_per_section():
     release_html = '''
-      <p>Example (Part 1) | Language: English | Year: 2026 | Size: 1.5 GB</p>
+      <p><strong>Example (Part 1)</strong> | <strong>Language:</strong>
+        English | <strong>Year:</strong> 2026 | <strong>Size:</strong> 1.5 GB</p>
       <p><div class="aio-pulse"><a title="DOWNLOAD NOW"
-        href="https://getcomics.info/part1">Download Now</a></div></p>
-      <p>Example (Part 2) | Language: English | Year: 2026 | Size: 1.2 GB</p>
+        href="https://getcomics.info/part1-main">Download Now</a></div>
+      <p><div class="aio-pulse"><a title="MIRROR DOWNLOAD"
+        href="https://getcomics.info/part1-mirror">Mirror Download</a></div>
+      <p><div class="aio-pulse"><a title="MEGA"
+        href="https://getcomics.info/part1-mega">Mega Link</a></div>
+      <p><strong>Example (Part 2)</strong> | <strong>Language:</strong>
+        English | <strong>Year:</strong> 2026 | <strong>Size:</strong> 1.2 GB</p>
       <p><div class="aio-pulse"><a title="DOWNLOAD NOW"
-        href="https://getcomics.info/part2">Download Now</a></div></p>
+        href="https://getcomics.info/part2-main">Download Now</a></div>
+      <p><div class="aio-pulse"><a title="MIRROR DOWNLOAD"
+        href="https://getcomics.info/part2-mirror">Mirror Download</a></div>
+      <p><div class="aio-pulse"><a title="MEGA"
+        href="https://getcomics.info/part2-mega">Mega Link</a></div>
     '''
 
     class Response:
@@ -422,12 +432,13 @@ def test_release_path_inspection_scopes_split_pack_sizes_per_section():
         'https://getcomics.org/example/', session=Session()
     )
 
-    assert [path['size'] for path in result['paths']] == ['1.5 GB', '1.2 GB']
+    assert [path['size'] for path in result['paths']] == [
+        '1.5 GB', '1.5 GB', '1.5 GB', '1.2 GB', '1.2 GB', '1.2 GB',
+    ]
     assert result['paths'][0]['release_section']
-    assert (
-        result['paths'][0]['release_section']
-        != result['paths'][1]['release_section']
-    )
+    assert len({path['release_section'] for path in result['paths'][:3]}) == 1
+    assert len({path['release_section'] for path in result['paths'][3:]}) == 1
+    assert result['paths'][0]['release_section'] != result['paths'][3]['release_section']
 
 
 def test_release_path_inspection_bounds_slow_page_reads(monkeypatch):

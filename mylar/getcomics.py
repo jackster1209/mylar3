@@ -1241,16 +1241,16 @@ def inspect_release_paths(candidate_url, session=None, headers=None, timeout=20)
             # for every individual button and fingerprint that exact release
             # section.
             section_text = ''
-            metadata = paragraph.find_previous('p')
-            while metadata is not None:
-                metadata_text = metadata.get_text(' ', strip=True)
-                if all(
-                    marker in metadata_text
-                    for marker in ('Language', 'Year', 'Size')
-                ):
-                    section_text = metadata_text
-                    break
-                metadata = metadata.find_previous('p')
+            size_label = anchor.find_previous(
+                'strong',
+                string=lambda value: bool(
+                    value
+                    and value.strip().casefold().startswith('size')
+                ),
+            )
+            metadata = size_label.find_parent('p') if size_label else None
+            if metadata is not None:
+                section_text = metadata.get_text(' ', strip=True)
             path_variant = _release_variant(section_text) if section_text else variant
             size_match = re.search(
                 r'\bSize\s*:\s*(\d+(?:\.\d+)?\s*(?:KB|MB|GB))',
