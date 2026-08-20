@@ -222,6 +222,21 @@ class JDownloader2(object):
             return {'found': False, 'status': None, 'data': None}
         package = packages[0]
         status = package.get('status') if isinstance(package, dict) else None
-        if isinstance(package, dict) and package.get('finished') is True and not status:
-            status = 'FINISHED'
+        if isinstance(package, dict):
+            advanced = package.get('advancedStatus') or {}
+            final_state = advanced.get('FinalLinkState') or {}
+            skip_reason = advanced.get('SkipReason') or {}
+            final_id = str(final_state.get('id') or '').upper()
+            if package.get('finished') is True and not status:
+                status = 'FINISHED'
+            elif final_id and not final_id.startswith('FINISHED'):
+                status = 'FAILED'
+            elif skip_reason.get('id'):
+                status = 'FAILED'
+            elif str(status or '').strip().casefold() in {
+                'file not found',
+                'offline',
+                'skipped - account is missing',
+            }:
+                status = 'FAILED'
         return {'found': True, 'status': status, 'data': package}

@@ -118,6 +118,16 @@ def jdownloader_required(site):
     )
 
 
+def jdownloader_fallback(site, link_type_failure=None):
+    """Use JD2 for unsupported hosts or a failed native multihost route."""
+    if jdownloader_required(site):
+        return True
+    return (
+        link_type_failure is not None
+        and link_type_for_site(site) in ('GC-Mega', 'GC-Media')
+    )
+
+
 def _jd2_priority_key(site):
     link_type = link_type_for_site(site)
     if link_type in ('GC-Main', 'GC-Mirror'):
@@ -5199,7 +5209,9 @@ class GC(object):
                 'resume': None,
             }
 
-            if self.jd2 is not None and jdownloader_required(x['site']):
+            if self.jd2 is not None and jdownloader_fallback(
+                x['site'], link_type_failure
+            ):
                 
                 jd2_priority_links = {}
                 jd2_priority_list = ["HIGHEST", "HIGH", "DEFAULT", "LOWEST"]

@@ -87,6 +87,10 @@ def test_jdownloader_only_mirrors_are_not_sent_to_native_ddl():
     assert getcomics.jdownloader_required('TeraBox') is True
     assert getcomics.jdownloader_required('MediaFire') is False
     assert getcomics.jdownloader_required('Unrecognized Host') is False
+    assert getcomics.jdownloader_fallback('MediaFire') is False
+    assert getcomics.jdownloader_fallback('MediaFire', 'GC-Pixel') is True
+    assert getcomics.jdownloader_fallback('Mega', 'GC-Media') is True
+    assert getcomics.jdownloader_fallback('PixelDrain', 'GC-Media') is False
     assert getcomics._jd2_priority_key('DataNodes') == 'datanodes'
 
 

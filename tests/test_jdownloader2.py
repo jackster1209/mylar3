@@ -90,6 +90,35 @@ def test_query_uses_numeric_job_uuids_and_reports_finished(jd2):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    'payload',
+    [
+        {
+            'jobUUID': 12345,
+            'status': 'File not found',
+            'advancedStatus': {
+                'FinalLinkState': {'id': 'OFFLINE'},
+            },
+        },
+        {
+            'jobUUID': 12345,
+            'status': 'Skipped - Account is missing',
+            'advancedStatus': {
+                'SkipReason': {'id': 'NO_ACCOUNT'},
+            },
+        },
+    ],
+)
+def test_status_normalizes_terminal_jdownloader_failures(jd2, payload):
+    jd2.session.get = mock.Mock(return_value=Response({'data': [payload]}))
+
+    result = jd2.status('12345')
+
+    assert result['found'] is True
+    assert result['status'] == 'FAILED'
+
+
+@pytest.mark.unit
 def test_invalid_job_ids_do_not_call_jdownloader(jd2):
     jd2.session.get = mock.Mock()
 
