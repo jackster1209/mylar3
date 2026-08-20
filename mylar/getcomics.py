@@ -1235,6 +1235,36 @@ def inspect_release_paths(candidate_url, session=None, headers=None, timeout=20)
             anchor = paragraph.find('a', href=True)
             if anchor is None or _is_read_online_anchor(anchor):
                 continue
+            # GetComics commonly emits invalid nested <p> markup. A simple
+            # forward-running size variable can therefore leak Part 1's size
+            # into Part 2. Resolve the nearest preceding metadata paragraph
+            # for every individual button and fingerprint that exact release
+            # section.
+            section_text = ''
+            metadata = paragraph.find_previous('p')
+            while metadata is not None:
+                metadata_text = metadata.get_text(' ', strip=True)
+                if all(
+                    marker in metadata_text
+                    for marker in ('Language', 'Year', 'Size')
+                ):
+                    section_text = metadata_text
+                    break
+                metadata = metadata.find_previous('p')
+            path_variant = _release_variant(section_text) if section_text else variant
+            size_match = re.search(
+                r'\bSize\s*:\s*(\d+(?:\.\d+)?\s*(?:KB|MB|GB))',
+                section_text,
+                re.I,
+            )
+            path_size = size_match.group(1) if size_match else advertised_size
+            section_identity = ' '.join(
+                re.findall(r'[a-z0-9]+', section_text.casefold())
+            )
+            release_section = (
+                hashlib.sha256(section_identity.encode('utf-8')).hexdigest()
+                if section_identity else None
+            )
             wrapper_url = urllib.parse.urljoin(candidate_url, anchor['href'])
             site = _getcomics_anchor_site(anchor)
             marker = '%s %s' % (
@@ -1244,8 +1274,9 @@ def inspect_release_paths(candidate_url, session=None, headers=None, timeout=20)
             link_type = link_type_for_site(site) if site else None
             native_supported = native_link_type_available(link_type)
             path = {
-                'variant': variant,
-                'size': advertised_size,
+                'variant': path_variant,
+                'size': path_size,
+                'release_section': release_section,
                 'host': host,
                 'link_type': link_type,
                 'wrapper_url': wrapper_url,

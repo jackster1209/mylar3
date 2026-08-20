@@ -392,6 +392,44 @@ def test_release_path_inspection_keeps_native_and_live_terabox_distinct():
     assert terabox['target_host'] == 'www.terabox.com'
 
 
+@pytest.mark.unit
+def test_release_path_inspection_scopes_split_pack_sizes_per_section():
+    release_html = '''
+      <p>Example (Part 1) | Language: English | Year: 2026 | Size: 1.5 GB</p>
+      <p><div class="aio-pulse"><a title="DOWNLOAD NOW"
+        href="https://getcomics.info/part1">Download Now</a></div></p>
+      <p>Example (Part 2) | Language: English | Year: 2026 | Size: 1.2 GB</p>
+      <p><div class="aio-pulse"><a title="DOWNLOAD NOW"
+        href="https://getcomics.info/part2">Download Now</a></div></p>
+    '''
+
+    class Response:
+        status_code = 200
+        encoding = 'utf-8'
+        text = release_html
+
+        def iter_content(self, chunk_size=None):
+            yield self.text.encode()
+
+        def close(self):
+            pass
+
+    class Session:
+        def get(self, _url, **_kwargs):
+            return Response()
+
+    result = getcomics.inspect_release_paths(
+        'https://getcomics.org/example/', session=Session()
+    )
+
+    assert [path['size'] for path in result['paths']] == ['1.5 GB', '1.2 GB']
+    assert result['paths'][0]['release_section']
+    assert (
+        result['paths'][0]['release_section']
+        != result['paths'][1]['release_section']
+    )
+
+
 def test_release_path_inspection_bounds_slow_page_reads(monkeypatch):
     class Response:
         status_code = 200

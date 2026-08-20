@@ -275,6 +275,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   external route remains, and vanished page links are retired on recheck.
   Merely visible native buttons remain `advertised` until an actual selection
   or download proves them; they are not presented as verified availability.
+- Candidate paths retain their exact release-section identity and resolve each
+  button's size from its nearest metadata block, including malformed nested
+  GetComics markup. If one split-pack section is exhausted, an untried mirror
+  from a different section cannot keep the attempt falsely recoverable or be
+  substituted for the requested issue range.
 - The daily quality monitor rotates through stale GetComics candidates and
   rechecks their route inventory without queueing downloads. The Quality page
   shows each path and its effective state, counts externally handled routes,

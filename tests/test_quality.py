@@ -1735,6 +1735,44 @@ def test_candidate_paths_remain_independent_after_native_route_failure():
     assert summary['counts'] == {'failed': 1, 'live_unhandled': 1}
 
 
+def test_candidate_path_summary_ignores_untried_sibling_release_section():
+    database = Database()
+    quality.ensure_schema(database)
+    now = quality._now()
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_bytes,baseline_path,created_at) VALUES('123','snatched',"
+        "'https://getcomics.org/example/',1610612736,"
+        "'/comics/example.cbz',?)", [now],
+    )
+    quality.record_candidate_options(
+        '123', 'https://getcomics.org/example/', [], database, paths=[
+            {
+                'variant': 'normal', 'size': '1.5 GB',
+                'release_section': 'part-1', 'host': 'download now',
+                'link_type': 'GC-Main', 'wrapper_url': 'https://gc/part1',
+                'native_supported': True, 'availability_state': 'advertised',
+            },
+            {
+                'variant': 'normal', 'size': '1.2 GB',
+                'release_section': 'part-2', 'host': 'download now',
+                'link_type': 'GC-Main', 'wrapper_url': 'https://gc/part2',
+                'native_supported': True, 'availability_state': 'advertised',
+            },
+        ],
+    )
+    quality.record_candidate_path_outcome(
+        '123', 'https://gc/part1', 'failed', database=database
+    )
+
+    summary = quality.candidate_path_summary(
+        '123', 'https://getcomics.org/example/', database
+    )
+
+    assert summary['status'] == 'cooldown'
+    assert summary['counts'] == {'failed': 1}
+
+
 def test_exhausted_search_preserves_live_unhandled_path_state(tmp_path, monkeypatch):
     database = Database()
     quality.ensure_schema(database)

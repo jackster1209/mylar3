@@ -83,7 +83,8 @@ def ensure_schema(database=None):
         'CREATE TABLE IF NOT EXISTS quality_candidate_paths('
         'id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, '
         'attempt_id INTEGER, candidate_url TEXT NOT NULL, wrapper_key TEXT NOT NULL, '
-        'variant TEXT, advertised_size TEXT, candidate_bytes INTEGER, host TEXT, '
+        'variant TEXT, advertised_size TEXT, candidate_bytes INTEGER, '
+        'release_section TEXT, host TEXT, '
         'link_type TEXT, wrapper_url TEXT, target_url TEXT, target_host TEXT, '
         'native_supported INTEGER NOT NULL DEFAULT 0, '
         "availability_state TEXT NOT NULL DEFAULT 'advertised', "
@@ -111,6 +112,9 @@ def ensure_schema(database=None):
             ('candidate_bytes', 'INTEGER'),
             ('candidate_release_key', 'TEXT'),
             ('candidate_options_json', 'TEXT'),
+        )),
+        ('quality_candidate_paths', (
+            ('release_section', 'TEXT'),
         )),
         ('quality_settings', (
             ('candidate_retry_hours', 'INTEGER NOT NULL DEFAULT 24'),
@@ -1230,6 +1234,13 @@ def record_candidate_paths(
             'discovered_at': existing['discovered_at'] if existing else now,
             'checked_at': path.get('checked_at') or now,
         }
+        # A GetComics page may contain multiple same-variant archives (split
+        # packs, an SD/HD pair, or an issue beside an older collected run).
+        # Keep the section identity learned by the page probe so a failed
+        # selected archive cannot be reported as recoverable merely because a
+        # different section still has an untried mirror.
+        if path.get('release_section'):
+            values['release_section'] = str(path['release_section'])
         if attempt_id is not None:
             values['attempt_id'] = attempt_id
         database.upsert(
@@ -1311,6 +1322,41 @@ def _candidate_path_effective_state(path):
 
 def candidate_path_summary(issueid, candidate_url=None, database=None):
     rows = candidate_paths(issueid, candidate_url, database)
+    attempt = active_upgrade(issueid, database)
+    if attempt and rows:
+        attempt_started = _parse_timestamp(attempt['created_at'])
+        attempted_rows = []
+        for row in rows:
+            attempted_at = _parse_timestamp(row.get('attempted_at'))
+            if (
+                row.get('download_state') not in (None, 'untried')
+                and (
+                    attempt_started is None
+                    or attempted_at is None
+                    or attempted_at >= attempt_started
+                )
+            ):
+                attempted_rows.append(row)
+        selected_sections = {
+            row.get('release_section') for row in attempted_rows
+            if row.get('release_section')
+        }
+        if len(selected_sections) == 1:
+            selected_section = next(iter(selected_sections))
+            rows = [
+                row for row in rows
+                if row.get('release_section') == selected_section
+            ]
+        elif attempt['candidate_bytes']:
+            # Backward-compatible fallback for paths recorded before section
+            # identities existed. Size is less precise, but still prevents a
+            # 1.2 GB sibling pack from keeping a failed 1.5 GB pack alive.
+            sized = [
+                row for row in rows
+                if row.get('candidate_bytes') == attempt['candidate_bytes']
+            ]
+            if sized and any(row in sized for row in attempted_rows):
+                rows = sized
     states = Counter(_candidate_path_effective_state(row) for row in rows)
     if states['available'] or states['selected']:
         status = 'available'
