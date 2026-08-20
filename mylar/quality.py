@@ -1225,7 +1225,7 @@ def automatic_candidates(database=None, limit=3):
         elif row['automation_status'] == 'cooldown':
             prior = database.selectone(
                 'SELECT 1 FROM quality_upgrade_attempts WHERE IssueID=? '
-                'AND candidate_url=? LIMIT 1',
+                "AND RTRIM(candidate_url,'/')=? LIMIT 1",
                 [str(row['IssueID']), candidate_url],
             ).fetchone()
             if not prior:
@@ -1240,7 +1240,7 @@ def _native_recovery_available(database, issueid, candidate_url):
     """Bypass a stale failure only for a newly usable native TeraBox path."""
     latest = database.selectone(
         'SELECT state,reason FROM quality_upgrade_attempts WHERE IssueID=? '
-        'AND candidate_url=? ORDER BY id DESC LIMIT 1',
+        "AND RTRIM(candidate_url,'/')=? ORDER BY id DESC LIMIT 1",
         [str(issueid), str(candidate_url).rstrip('/')],
     ).fetchone()
     if not latest or latest['state'] not in (

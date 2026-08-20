@@ -633,14 +633,14 @@ def test_measured_non_upgrade_uses_monthly_retry_window():
 def test_new_native_terabox_path_bypasses_fresh_download_failure():
     database = Database()
     quality.ensure_schema(database)
-    candidate_url = 'https://example/release'
+    candidate_url = 'https://example/release/'
     database.upsert(
         'library_quality',
         {
             'IssueID': '123', 'series': 'Example', 'issue_number': '7',
             'year': '2024', 'present': 1, 'scan_status': 'ok',
             'upgrade_action': 'upgrade_first', 'available_count': 1,
-            'candidate_url': candidate_url, 'automation_status': 'cooldown',
+            'candidate_url': candidate_url.rstrip('/'),
         },
         {'path': '/comics/example.cbz'},
     )
