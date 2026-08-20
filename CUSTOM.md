@@ -177,6 +177,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   dimensions, exposes the current quality distribution, and separates urgent,
   likely, and compare-if-available upgrade candidates. Archive size and
   compression density are shown as context but do not determine the tier.
+  macOS `__MACOSX` and `._` resource-fork entries are excluded from page counts
+  and samples even when they carry an image extension.
 - A durable daily monitor refreshes provider-catalog availability and performs
   a full collection rescan on the configured cadence (weekly by default).
   Compare-release candidates are included by default, and automatic upgrades

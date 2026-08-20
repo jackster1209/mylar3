@@ -196,6 +196,16 @@ def _issueid_from_web(web):
     return match.group(1) if match else None
 
 
+def _archive_page_image(info):
+    """Exclude platform metadata that merely carries an image extension."""
+    path = Path(str(info.filename).replace('\\', '/'))
+    if any(part.casefold() == '__macosx' for part in path.parts):
+        return False
+    if path.name.startswith('._'):
+        return False
+    return path.suffix.lower() in IMAGE_EXTENSIONS
+
+
 def audit_archive(path, root=None):
     path = Path(path)
     result = {
@@ -219,7 +229,7 @@ def audit_archive(path, root=None):
                 result['IssueID'] = _issueid_from_web(xml.findtext('Web') or '')
             elif len(metadata_files) > 1:
                 result['comicinfo_status'] = 'multiple'
-            images = [i for i in infos if Path(i.filename).suffix.lower() in IMAGE_EXTENSIONS]
+            images = [i for i in infos if _archive_page_image(i)]
             result['page_count'] = len(images)
             if not images:
                 raise ValueError('archive contains no image pages')

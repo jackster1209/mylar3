@@ -130,6 +130,20 @@ def make_cbz(path: Path, dimensions=(1000, 1500), pages=5, issueid='123'):
     image_path.unlink()
 
 
+def test_audit_ignores_macos_resource_forks_with_image_extensions(tmp_path):
+    archive_path = tmp_path / 'resource-forks.cbz'
+    make_cbz(archive_path, pages=5)
+    with zipfile.ZipFile(archive_path, 'a') as archive:
+        archive.writestr('__MACOSX/._001.jpg', b'not an image')
+        archive.writestr('pages/._002.jpg', b'not an image')
+
+    result = quality.audit_archive(archive_path)
+
+    assert result['scan_status'] == 'ok'
+    assert result['page_count'] == 5
+    assert result['sample_count'] == 3
+
+
 def test_scan_persists_tracked_quality_and_compare_candidate(tmp_path):
     database = Database()
     quality.ensure_schema(database)
