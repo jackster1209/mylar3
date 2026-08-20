@@ -1086,6 +1086,7 @@ def NZB_SEARCH(
                ) if nzbprov == 'DDL(GetComics)' else (
                    False if upgrade else allow_packs
                ),
+               'upgrade': upgrade,
                'foundc': foundc}
 
     # origcmloopit = cmloopit

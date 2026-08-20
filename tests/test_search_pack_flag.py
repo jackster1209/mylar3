@@ -1,4 +1,5 @@
 import pytest
+from types import SimpleNamespace
 
 import mylar
 from mylar import search, search_filer
@@ -52,6 +53,46 @@ def test_search_matrix_forwards_per_series_pack_flag(monkeypatch):
     search.search_the_matrix(_scenario(allow_packs=True))
 
     assert captured['allow_packs'] is True
+
+
+@pytest.mark.unit
+def test_getcomics_verifier_receives_quality_upgrade_context(monkeypatch):
+    captured = {}
+
+    class Checker:
+        @staticmethod
+        def checker(entries, is_info):
+            captured.update(is_info)
+            return 'no results'
+
+    monkeypatch.setattr(
+        mylar, 'CONFIG',
+        SimpleNamespace(
+            ENABLE_TORRENT_SEARCH=False,
+            ENABLE_32P=False,
+            ALLOW_PACKS=False,
+            ZERO_LEVEL_N=None,
+        ),
+    )
+    monkeypatch.setattr(
+        search.rsscheck, 'ddl_dbsearch',
+        lambda *args, **kwargs: {'entries': [{'title': 'unused'}]},
+    )
+    monkeypatch.setattr(search.search_filer, 'search_check', Checker)
+
+    search.NZB_SEARCH(
+        'Gotham Central', '31', '2005', '2003', 'DC Comics',
+        '2005-07-01', '2005-05-25',
+        {'DDL(GetComics)': {
+            'type': 'DDL', 'lastrun': 0, 'active': True, 'hits': 0, 'id': 200,
+        }}, 0, 'no', '106990', None,
+        RSS='yes', ComicID='9958', allow_packs=True,
+        booktype='Print', requested_issue_number='31', upgrade=True,
+        cmloopit=2,
+    )
+
+    assert captured['allow_packs'] is True
+    assert captured['upgrade'] is True
 
 
 @pytest.mark.unit
