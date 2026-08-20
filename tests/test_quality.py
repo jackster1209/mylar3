@@ -181,6 +181,29 @@ def test_candidate_retry_interval_is_independent_from_full_scan_interval():
     assert settings['candidate_retry_hours'] == 24
 
 
+def test_pack_discovery_allows_volume_one_when_metadata_version_is_missing():
+    row = {
+        'series': 'Batman and Robin', 'issue_number': '3', 'year': '2009',
+    }
+
+    assert quality._pack_release_matches(
+        row,
+        'batman and robin vol 1 1 26 #2009 (2011)',
+        'https://getcomics.org/dc/'
+        'batman-and-robin-vol-1-1-26-2009-2011/',
+        comic_version=None,
+        match_years={'2009'},
+    ) is True
+    assert quality._pack_release_matches(
+        row,
+        'batman and robin vol 1 1 26 #2009 (2011)',
+        'https://getcomics.org/dc/'
+        'batman-and-robin-vol-1-1-26-2009-2011/',
+        comic_version='2',
+        match_years={'2009'},
+    ) is False
+
+
 def test_replacement_requires_matching_identity_and_real_gain(tmp_path):
     database = Database()
     quality.ensure_schema(database)

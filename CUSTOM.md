@@ -250,6 +250,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   watched issue dates, and probed mirrors inherit that section year. Legacy
   pages with ambiguous titles can no longer queue an explicit wrong-volume
   pack such as a 2013 section for a 2012 issue.
+- Catalog discovery accepts an advertised pack volume when tracked metadata
+  omits `ComicVersion`, while still rejecting explicit version mismatches and
+  requiring the normal series, issue-range, and publication-year checks.
 - Implausibly expanded archives are treated as collected editions, rolled-back
   releases enter the normal retry cooldown, and StoryArc duplicates never
   become independent automatic-upgrade work.

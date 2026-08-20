@@ -527,8 +527,9 @@ def _pack_release_matches(
             continue
         if getcomics._pack_series_key(pack['series']) != expected_series:
             continue
-        if pack['volume'] and (
-            not expected_volume or str(pack['volume']) != expected_volume
+        if (
+            pack['volume'] and expected_volume
+            and str(pack['volume']) != expected_volume
         ):
             continue
         requested_years = {
