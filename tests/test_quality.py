@@ -1187,6 +1187,44 @@ def test_stale_untried_terabox_sibling_does_not_loop_failed_release():
     assert quality.automatic_candidates(database, 10) == []
 
 
+def test_fresh_path_probe_rearms_legacy_available_outcome(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://example/release/'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'series': 'Example', 'issue_number': '7',
+            'year': '2024', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'upgrade_first', 'available_count': 1,
+            'candidate_url': candidate_url.rstrip('/'),
+            'automation_status': 'cooldown',
+        },
+        {'path': '/comics/example.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_variant,baseline_path,reason,created_at,finished_at) "
+        "VALUES('123','available',?,'normal','/comics/example.cbz',"
+        "'provider search exhausted but a GetComics path remains available',"
+        "?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+    monkeypatch.setattr(
+        quality, '_now',
+        lambda: '2099-01-01T00:00:00+00:00',
+    )
+    quality.record_candidate_paths('123', candidate_url, [{
+        'variant': 'normal', 'host': 'terabox',
+        'link_type': 'GC-Terabox', 'wrapper_url': 'https://gc/new-tera',
+        'native_supported': True, 'availability_state': 'live',
+    }], database)
+
+    assert [row['IssueID'] for row in quality.automatic_candidates(
+        database, 10
+    )] == ['123']
+
+
 def test_measured_rejection_does_not_bypass_via_untried_terabox():
     database = Database()
     quality.ensure_schema(database)

@@ -1719,7 +1719,7 @@ def _native_recovery_available(database, issueid, candidate_url):
         [str(issueid), str(candidate_url).rstrip('/')],
     ).fetchone()
     if not latest or latest['state'] not in (
-        'download_failed', 'not_available', 'paths_available',
+        'available', 'download_failed', 'not_available', 'paths_available',
         'paths_advertised', 'live_unhandled', 'temporary',
     ):
         return False

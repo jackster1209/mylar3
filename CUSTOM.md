@@ -237,6 +237,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - A verified quality replacement whose normalized filename differs from its
   baseline now removes the superseded archive only after confirming the new
   file is installed beside it and the rollback backup still matches exactly.
+- A fresh native-path probe can also rearm legacy `available` terminal
+  outcomes, allowing releases discovered before the current path-state model
+  to use newly verified exact-member or TeraBox routes without waiting a day.
 - Implausibly expanded archives are treated as collected editions, rolled-back
   releases enter the normal retry cooldown, and StoryArc duplicates never
   become independent automatic-upgrade work.
