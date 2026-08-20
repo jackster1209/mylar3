@@ -350,6 +350,35 @@ def test_quality_candidate_pack_reuses_exact_page_without_provider_search():
 
 
 @pytest.mark.unit
+def test_quality_candidate_scopes_disjoint_pack_to_requested_range():
+    provider = object.__new__(getcomics.GC)
+    provider.query = {
+        'comicname': 'Fantastic Four', 'issue': '601', 'year': '2012'
+    }
+    provider.url = 'https://getcomics.org'
+    provider.pack_receipts = []
+    candidate = {
+        'candidate_title': (
+            'fantastic four vol 3 1 70 500 611 annuals #1998 (2012)'
+        ),
+        'candidate_url': (
+            'https://getcomics.org/marvel/'
+            'fantastic-four-vol-3-1-70-500-611-annuals-1998-2012/'
+        ),
+        'created_at': '2026-08-20T16:15:35+00:00',
+    }
+
+    results = list(provider.quality_candidate_results({}, candidate))
+
+    assert len(results) == 1
+    assert results[0]['link'] == candidate['candidate_url']
+    assert results[0]['pack'] is True
+    assert results[0]['series'] == 'fantastic four'
+    assert results[0]['volume'] == '3'
+    assert results[0]['issues'] == '#500 - 611'
+
+
+@pytest.mark.unit
 def test_quality_candidate_refuses_non_getcomics_host():
     provider = object.__new__(getcomics.GC)
     provider.query = {'comicname': 'Example', 'issue': '7', 'year': '2024'}

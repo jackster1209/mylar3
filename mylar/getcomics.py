@@ -3431,7 +3431,8 @@ class GC(object):
             return
 
         pack_info = None
-        for label in quality._pack_title_labels(title, url):
+        labels = quality._pack_title_labels(title, url)
+        for label in labels:
             parsed = self.check_for_pack(
                 label, issue_in_pack=self.query.get('issue')
             )
@@ -3443,6 +3444,18 @@ class GC(object):
                 break
         if pack_info is None:
             return
+        if pack_info['pack']:
+            requested = str(self.query.get('issue') or '').strip()
+            if re.fullmatch(r'0*\d+', requested):
+                requested = int(requested)
+                for issue_range in _issue_ranges_from_release(*labels):
+                    if requested not in issue_range:
+                        continue
+                    pack_info = dict(pack_info)
+                    pack_info['issues'] = '#%s - %s' % (
+                        min(issue_range), max(issue_range)
+                    )
+                    break
 
         created = str(quality_candidate['created_at'] or '')[:10]
         try:

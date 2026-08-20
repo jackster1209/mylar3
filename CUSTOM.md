@@ -252,6 +252,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   Sitemap slugs preserve explicit volume numbers while restoring issue ranges,
   including mixed regular-issue-plus-annual run packs; the normal volume, year,
   exact-member, and ComicVine checks still gate every replacement.
+  For a page advertising disjoint ranges, the direct candidate handoff selects
+  the one range containing the requested issue. This lets the known canonical
+  page bypass a redundant provider search without widening pack membership.
 - Quality upgrade searches consume their already-validated GetComics candidate
   page before any year-scoped catalog lookup or provider search. This keeps
   later-published complete runs from being missed by the issue year and avoids
