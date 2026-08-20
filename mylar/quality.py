@@ -318,11 +318,16 @@ def _parse_timestamp(value):
 
 
 def _recent_candidate_attempts(database, issueid, cooldown_hours):
-    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ordinary_cutoff = now - datetime.timedelta(
         hours=max(24, int(cooldown_hours))
     )
+    # A candidate whose archive was successfully downloaded and measured is
+    # not useful to fetch again every day. Recheck it monthly so a replaced
+    # release can still be discovered without consuming the daily upgrade cap.
+    measured_rejection_cutoff = now - datetime.timedelta(days=30)
     rows = database.select(
-        "SELECT candidate_url,candidate_variant,state,finished_at "
+        "SELECT candidate_url,candidate_variant,state,reason,finished_at "
         "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
         "('rejected','download_failed','not_available','completed','rolled_back',"
         "'live_unhandled','temporary','paths_available','paths_advertised') "
@@ -343,6 +348,18 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
             )
             if pre_variant_counts[candidate_url] < 2:
                 continue
+        cutoff = ordinary_cutoff
+        if (
+            attempt['state'] == 'rejected'
+            and any(marker in str(attempt['reason'] or '') for marker in (
+                'not measurably higher resolution',
+                'ComicInfo IssueID does not match',
+                'ComicInfo is missing a ComicVine IssueID',
+                'materially fewer pages',
+                'implausibly more pages',
+            ))
+        ):
+            cutoff = measured_rejection_cutoff
         finished = _parse_timestamp(attempt['finished_at'])
         if finished is None or finished >= cutoff:
             suppressed.add(candidate_url)
@@ -1159,6 +1176,17 @@ def monitor(force_scan=False, discover=True, auto=None, context=None, database=N
         for row in rows:
             queued.append(queue_upgrade(row['IssueID'], database))
     result['queued'] = queued
+    try:
+        from mylar.downloaders import terabox
+        if terabox.configured():
+            result['terabox_cleanup'] = terabox.TeraBox().cleanup_pending(
+                database=database
+            )
+    except Exception as error:
+        logger.warn('[TERABOX] Scheduled staging cleanup failed: %s', error)
+        result['terabox_cleanup'] = {
+            'checked': 0, 'completed': 0, 'failed': 1,
+        }
     result['backups_pruned'] = prune_backups(database)
     return result
 

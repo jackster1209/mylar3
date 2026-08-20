@@ -591,6 +591,45 @@ def test_discovery_rotates_to_another_release_during_variant_cooldown():
     assert row['automation_status'] == 'available'
 
 
+def test_measured_non_upgrade_uses_monthly_retry_window():
+    database = Database()
+    quality.ensure_schema(database)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'series': 'Example', 'issue_number': '7',
+            'year': '2024', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'upgrade_first',
+        },
+        {'path': '/comics/example.cbz'},
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics',"
+        "'https://example/release','Example #7 (2024)',"
+        "'example 7 2024','2024-03-01')"
+    )
+    finished = (
+        datetime.datetime.now(datetime.timezone.utc)
+        - datetime.timedelta(days=2)
+    ).isoformat()
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_variant,baseline_path,reason,created_at,finished_at) "
+        "VALUES('123','rejected','https://example/release','normal',"
+        "'/comics/example.cbz','candidate is not measurably higher resolution',"
+        "?,?)", [finished, finished],
+    )
+
+    result = quality.discover_candidates(database)
+    row = database.selectone(
+        'SELECT candidate_url,automation_status FROM library_quality'
+    ).fetchone()
+
+    assert result['available'] == 0
+    assert row['candidate_url'] == 'https://example/release'
+    assert row['automation_status'] == 'cooldown'
+
+
 def test_pre_variant_rejection_receives_one_migration_retry():
     database = Database()
     quality.ensure_schema(database)

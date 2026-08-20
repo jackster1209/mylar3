@@ -1,7 +1,9 @@
 """Authenticated downloads from public TeraBox shares via the official CLI."""
 
+import datetime
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -19,6 +21,7 @@ CLI_NAME = 'terabox'
 CONFIG_HOME_ENV = 'MYLAR_TERABOX_CONFIG_HOME'
 DEFAULT_CONFIG_HOME_NAME = 'terabox-cli-home'
 MAX_COMIC_BYTES = 512 * 1024 * 1024
+CLEANUP_RETRY_LIMIT = 100
 COMIC_EXTENSIONS = {'.cbz', '.cbr', '.cb7', '.pdf'}
 ALLOWED_HOSTS = {
     'terabox.app', 'www.terabox.app',
@@ -129,6 +132,7 @@ def _find_file_entries(value):
                 'name': str(filename),
                 'size': value.get('size'),
                 'isdir': value.get('isdir', value.get('is_dir', 0)),
+                'path': value.get('path'),
             })
         for child in value.values():
             entries.extend(_find_file_entries(child))
@@ -248,6 +252,165 @@ class TeraBox(object):
             'link_type_failure': 'GC-Terabox',
             'reason': reason,
         }
+
+    @staticmethod
+    def _now():
+        return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+    @staticmethod
+    def _config():
+        try:
+            with open(config_path(), 'r', encoding='utf-8') as handle:
+                value = json.load(handle)
+        except (OSError, TypeError, ValueError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    @classmethod
+    def _safe_cloud_path(cls, path):
+        """Restrict deletion to a direct child of the CLI's private root."""
+        config = cls._config() or {}
+        root = str(config.get('permission', {}).get('root_dir') or '')
+        candidate = str(path or '')
+        if not root or not candidate:
+            return None
+        root = posixpath.normpath(root)
+        candidate = posixpath.normpath(candidate)
+        if candidate == root or posixpath.dirname(candidate) != root:
+            return None
+        return candidate
+
+    @staticmethod
+    def _ensure_cleanup_schema(database):
+        database.action(
+            'CREATE TABLE IF NOT EXISTS terabox_cleanup('
+            'id INTEGER PRIMARY KEY AUTOINCREMENT, remote_path TEXT NOT NULL '
+            'UNIQUE, remote_fsid TEXT, filename TEXT, size INTEGER, '
+            'local_path TEXT, issueid TEXT, record_id TEXT, '
+            "state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL "
+            'DEFAULT 0, last_error TEXT, created_at TEXT NOT NULL, '
+            'updated_at TEXT NOT NULL, completed_at TEXT)'
+        )
+
+    def _record_cleanup(self, saved, local_path, issueid, record_id, database):
+        remote_path = self._safe_cloud_path(saved.get('path'))
+        if remote_path is None:
+            logger.warn(
+                '[TERABOX] Refusing to queue cleanup outside the private root.'
+            )
+            return False
+        self._ensure_cleanup_schema(database)
+        now = self._now()
+        database.upsert(
+            'terabox_cleanup',
+            {
+                'created_at': now,
+                'remote_fsid': str(saved.get('fsid') or ''),
+                'filename': str(saved.get('name') or ''),
+                'size': int(saved.get('size') or 0),
+                'local_path': str(local_path),
+                'issueid': str(issueid),
+                'record_id': str(record_id),
+                'state': 'pending',
+                'attempts': 0,
+                'last_error': None,
+                'updated_at': now,
+                'completed_at': None,
+            },
+            {'remote_path': remote_path},
+        )
+        return True
+
+    def _delete_cloud_file(self, saved):
+        """Delete one verified staging file through TeraBox's official API."""
+        remote_path = self._safe_cloud_path(saved.get('path'))
+        if remote_path is None:
+            return False, 'remote path is outside the private TeraBox root'
+
+        # Let the official CLI refresh its token before the API request.
+        identity = self._command('whoami', timeout=20)
+        if identity.returncode != 0:
+            return False, 'TeraBox authorization is missing or expired'
+        config = self._config() or {}
+        token = config.get('auth', {}).get('access_token')
+        api_domain = str(
+            config.get('endpoints', {}).get('api_domain') or 'www.terabox.com'
+        ).lower()
+        if not token or api_domain not in ALLOWED_HOSTS:
+            return False, 'TeraBox API authorization is unavailable'
+
+        response = None
+        try:
+            response = self.session.post(
+                'https://%s/openapi/api/filemanager' % api_domain,
+                params={
+                    'access_tokens': token,
+                    'opera': 'delete',
+                    'async': 0,
+                },
+                data={'filelist': json.dumps([remote_path], ensure_ascii=False)},
+                headers={'User-Agent': 'mylar3-terabox/1.0'},
+                timeout=(30, 30),
+            )
+            payload = response.json() if response.status_code == 200 else {}
+        except (OSError, TypeError, ValueError, requests.RequestException) as error:
+            return False, 'TeraBox cleanup request failed: %s' % str(error)[:160]
+        finally:
+            if response is not None:
+                response.close()
+        if payload.get('errno') != 0:
+            return False, 'TeraBox cleanup returned errno %s' % payload.get(
+                'errno', 'unknown'
+            )
+
+        remaining, reason = self._cloud_file(saved)
+        if reason:
+            return False, reason
+        if remaining is not None:
+            return False, 'TeraBox still lists the staging file after cleanup'
+        return True, None
+
+    def cleanup_pending(self, database=None, limit=CLEANUP_RETRY_LIMIT):
+        """Retry durable cleanup for locally validated TeraBox downloads."""
+        database = database or db.DBConnection()
+        self._ensure_cleanup_schema(database)
+        rows = database.select(
+            "SELECT * FROM terabox_cleanup WHERE state='pending' "
+            'ORDER BY id LIMIT ?', [max(1, int(limit))]
+        )
+        completed = failed = 0
+        for row in rows:
+            saved = {
+                'fsid': row['remote_fsid'],
+                'name': row['filename'],
+                'size': row['size'],
+                'path': row['remote_path'],
+                'isdir': 0,
+            }
+            success, reason = self._delete_cloud_file(saved)
+            now = self._now()
+            if success:
+                database.action(
+                    "UPDATE terabox_cleanup SET state='completed',attempts=attempts+1,"
+                    'last_error=NULL,updated_at=?,completed_at=? WHERE id=?',
+                    [now, now, row['id']],
+                )
+                completed += 1
+                logger.info(
+                    '[TERABOX] Removed validated staging copy %s.',
+                    row['filename'],
+                )
+            else:
+                database.action(
+                    'UPDATE terabox_cleanup SET attempts=attempts+1,last_error=?, '
+                    'updated_at=? WHERE id=?', [reason, now, row['id']],
+                )
+                failed += 1
+                logger.warn(
+                    '[TERABOX] Deferred staging cleanup for %s: %s',
+                    row['filename'], reason,
+                )
+        return {'checked': len(rows), 'completed': completed, 'failed': failed}
 
     def _cloud_file(self, selected):
         listing = self._command('ls', '/', timeout=30)
@@ -389,6 +552,20 @@ class TeraBox(object):
                 },
                 {'id': record_id},
             )
+            try:
+                database = db.DBConnection()
+                if self._record_cleanup(
+                    saved, target, issueid, record_id, database
+                ):
+                    self.cleanup_pending(database=database, limit=1)
+            except Exception as error:
+                # Remote cleanup is retryable housekeeping. The local archive
+                # has already passed size and integrity validation, so never
+                # turn that safe transfer into a failed download.
+                logger.warn(
+                    '[TERABOX] Could not queue staging cleanup for %s: %s',
+                    selected['name'], error,
+                )
             logger.info(
                 '[TERABOX] Downloaded and validated %s (%s bytes).',
                 target_name, selected['size'],

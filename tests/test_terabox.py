@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import subprocess
 import zipfile
 from pathlib import Path
@@ -13,6 +14,45 @@ class FakeDB:
 
     def upsert(self, table, values, keys):
         self.calls.append((table, values, keys))
+
+
+class CleanupDB:
+    def __init__(self):
+        self.connection = sqlite3.connect(':memory:')
+        self.connection.row_factory = sqlite3.Row
+
+    def action(self, query, args=None):
+        cursor = self.connection.execute(query, args or [])
+        self.connection.commit()
+        return cursor
+
+    def select(self, query, args=None):
+        return self.connection.execute(query, args or []).fetchall()
+
+    def selectone(self, query, args=None):
+        return self.connection.execute(query, args or [])
+
+    def upsert(self, table, values, keys):
+        existing = self.selectone(
+            'SELECT 1 FROM %s WHERE %s' % (
+                table, ' AND '.join('%s=?' % key for key in keys)
+            ), list(keys.values()),
+        ).fetchone()
+        if existing:
+            self.action(
+                'UPDATE %s SET %s WHERE %s' % (
+                    table, ','.join('%s=?' % key for key in values),
+                    ' AND '.join('%s=?' % key for key in keys),
+                ), list(values.values()) + list(keys.values()),
+            )
+        else:
+            merged = dict(keys)
+            merged.update(values)
+            self.action(
+                'INSERT INTO %s(%s) VALUES(%s)' % (
+                    table, ','.join(merged), ','.join('?' for _ in merged)
+                ), list(merged.values()),
+            )
 
 
 class RedirectResponse:
@@ -237,3 +277,103 @@ def test_official_cli_refuses_ambiguous_share(tmp_path, monkeypatch):
 
     assert result['success'] is False
     assert 'one exact bounded comic archive' in result['reason']
+
+
+def test_cleanup_deletes_only_validated_file_in_private_root(
+    tmp_path, monkeypatch
+):
+    root = '/From：Other Applications/mylar-private-root'
+    remote_path = root + '/Example 001.cbz'
+    config_home = tmp_path / 'terabox-home'
+    config = config_home / 'terabox' / 'config.json'
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({
+        'auth': {'access_token': 'secret-token'},
+        'endpoints': {'api_domain': 'www.terabox.com'},
+        'permission': {'root_dir': root},
+    }))
+    executable = tmp_path / 'terabox'
+    executable.write_text('stub')
+    monkeypatch.setattr(terabox, 'cli_path', lambda: str(executable))
+    monkeypatch.setattr(terabox, 'config_home', lambda: str(config_home))
+    monkeypatch.setattr(terabox, 'config_path', lambda: str(config))
+    monkeypatch.setattr(
+        terabox.mylar, 'CONFIG', SimpleNamespace(
+            ENABLE_PROXY=False, HTTP_PROXY=None, HTTPS_PROXY=None,
+        )
+    )
+
+    deleted = {'value': False}
+
+    def runner(command, **kwargs):
+        if 'whoami' in command:
+            return subprocess.CompletedProcess(command, 0, '{}', '')
+        if 'ls' in command:
+            files = [] if deleted['value'] else [{
+                'fs_id': 'saved-1', 'name': 'Example 001.cbz',
+                'path': remote_path, 'size': 1024, 'is_dir': False,
+            }]
+            return subprocess.CompletedProcess(
+                command, 0, json.dumps({'files': files}), ''
+            )
+        raise AssertionError(command)
+
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {'errno': 0, 'info': [{'errno': 0, 'path': remote_path}]}
+
+        @staticmethod
+        def close():
+            pass
+
+    class DeleteSession(Session):
+        def __init__(self):
+            super().__init__()
+            self.posts = []
+
+        def post(self, url, **kwargs):
+            self.posts.append((url, kwargs))
+            assert kwargs['params']['access_tokens'] == 'secret-token'
+            assert json.loads(kwargs['data']['filelist']) == [remote_path]
+            deleted['value'] = True
+            return Response()
+
+    database = CleanupDB()
+    session = DeleteSession()
+    box = terabox.TeraBox(runner=runner, session=session)
+    saved = {
+        'fsid': 'saved-1', 'name': 'Example 001.cbz', 'path': remote_path,
+        'size': 1024, 'isdir': 0,
+    }
+    assert box._record_cleanup(
+        saved, '/downloads/Example 001.cbz', '123', 'record-1', database
+    )
+    assert box.cleanup_pending(database) == {
+        'checked': 1, 'completed': 1, 'failed': 0,
+    }
+    row = database.selectone('SELECT * FROM terabox_cleanup').fetchone()
+    assert row['state'] == 'completed'
+    assert row['attempts'] == 1
+    assert len(session.posts) == 1
+
+
+def test_cleanup_rejects_paths_outside_private_root(tmp_path, monkeypatch):
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps({
+        'permission': {'root_dir': '/private/mylar'},
+    }))
+    monkeypatch.setattr(terabox, 'config_path', lambda: str(config))
+    monkeypatch.setattr(
+        terabox.mylar, 'CONFIG', SimpleNamespace(
+            ENABLE_PROXY=False, HTTP_PROXY=None, HTTPS_PROXY=None,
+        )
+    )
+    box = terabox.TeraBox(runner=lambda *args, **kwargs: None, session=Session())
+
+    assert box._safe_cloud_path('/private/mylar/Example.cbz')
+    assert box._safe_cloud_path('/private/mylar') is None
+    assert box._safe_cloud_path('/private/other/Example.cbz') is None
+    assert box._safe_cloud_path('/private/mylar/nested/Example.cbz') is None
