@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import sqlite3
@@ -869,3 +870,80 @@ def test_path_refresh_does_not_override_release_cooldown(monkeypatch):
     assert database.selectone(
         'SELECT automation_status FROM library_quality'
     ).fetchone()[0] == 'cooldown'
+
+
+def test_path_refresh_rechecks_recent_terabox_after_native_login(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO library_quality(path,IssueID,present,upgrade_action,"
+        "candidate_url,candidate_provider,automation_status) VALUES("
+        "'/comics/example.cbz','123',1,'upgrade_first',"
+        "'https://getcomics.org/example/','DDL(GetComics)','live_unhandled')"
+    )
+    quality.record_candidate_paths(
+        '123', 'https://getcomics.org/example/', [{
+            'variant': 'HD-Digital', 'host': 'terabox',
+            'link_type': 'GC-Terabox', 'wrapper_url': 'https://gc/tera',
+            'native_supported': False, 'availability_state': 'live',
+            'checked_at': quality._now(),
+        }], database,
+    )
+    monkeypatch.setattr(
+        'mylar.getcomics.terabox_native_available', lambda: True
+    )
+    monkeypatch.setattr(
+        'mylar.getcomics.inspect_release_paths',
+        lambda url: {
+            'success': True, 'status': 'available', 'paths': [{
+                'variant': 'HD-Digital', 'host': 'terabox',
+                'link_type': 'GC-Terabox', 'wrapper_url': 'https://gc/tera',
+                'native_supported': True, 'availability_state': 'live',
+            }],
+        },
+    )
+
+    result = quality.refresh_candidate_paths(database=database, limit=1)
+
+    assert result['checked'] == 1
+    path = database.selectone(
+        'SELECT native_supported FROM quality_candidate_paths'
+    ).fetchone()
+    assert path['native_supported'] == 1
+    assert database.selectone(
+        'SELECT automation_status FROM library_quality'
+    ).fetchone()['automation_status'] == 'available'
+
+
+def test_path_refresh_uses_configured_candidate_retry_interval(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    quality.update_settings({'candidate_retry_hours': 72}, database)
+    database.action(
+        "INSERT INTO library_quality(path,IssueID,present,upgrade_action,"
+        "candidate_url,candidate_provider,automation_status) VALUES("
+        "'/comics/example.cbz','123',1,'upgrade_first',"
+        "'https://getcomics.org/example/','DDL(GetComics)','cooldown')"
+    )
+    quality.record_candidate_paths(
+        '123', 'https://getcomics.org/example/', [{
+            'variant': 'HD-Digital', 'host': 'pixeldrain',
+            'link_type': 'GC-Pixel', 'wrapper_url': 'https://gc/pixel',
+            'native_supported': True, 'availability_state': 'advertised',
+            'checked_at': (
+                datetime.datetime.now(datetime.timezone.utc)
+                - datetime.timedelta(hours=48)
+            ).isoformat(),
+        }], database,
+    )
+    monkeypatch.setattr(
+        'mylar.getcomics.terabox_native_available', lambda: False
+    )
+    monkeypatch.setattr(
+        'mylar.getcomics.inspect_release_paths',
+        lambda url: (_ for _ in ()).throw(AssertionError('should not refresh')),
+    )
+
+    result = quality.refresh_candidate_paths(database=database, limit=1)
+
+    assert result['checked'] == 0

@@ -523,8 +523,9 @@ def refresh_candidate_paths(
         args,
     )
     checked = recorded = live_unhandled = 0
+    retry_hours = settings(database)['candidate_retry_hours']
     cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
-        hours=24
+        hours=retry_hours
     )
     for row in rows:
         if not force:
@@ -536,7 +537,23 @@ def refresh_candidate_paths(
             last_checked = _parse_timestamp(
                 latest['checked_at'] if latest else None
             )
-            if last_checked and last_checked >= cutoff:
+            gained_native_terabox = False
+            if getcomics.terabox_native_available():
+                gained_native_terabox = bool(database.selectone(
+                    'SELECT 1 FROM quality_candidate_paths WHERE IssueID=? '
+                    'AND candidate_url=? AND link_type=? '
+                    'AND native_supported=0 AND availability_state IN (?,?) '
+                    'LIMIT 1',
+                    [
+                        str(row['IssueID']),
+                        str(row['candidate_url']).rstrip('/'),
+                        'GC-Terabox', 'live', 'advertised',
+                    ],
+                ).fetchone())
+            if (
+                last_checked and last_checked >= cutoff
+                and not gained_native_terabox
+            ):
                 continue
         if checked >= max(1, int(limit)):
             break

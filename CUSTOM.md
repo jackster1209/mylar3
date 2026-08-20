@@ -213,7 +213,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   shows each path and its effective state, counts externally handled routes,
   filters them separately, and provides an issue-scoped **Check paths** action.
   Automatic upgrades remain limited to native paths and the existing verified
-  HD/identity/archive replacement gates.
+  HD/identity/archive replacement gates. Route refresh uses the configured
+  candidate retry interval, while a recently checked TeraBox route is
+  immediately rechecked once when persisted CLI authorization makes it native.
 - TeraBox paths become native only when the pinned official TeraBox CLI and its
   persisted local authorization are present. CLI 1.1.0's advertised `--config`
   flag does not control its credential store, so Mylar isolates the vendor
