@@ -280,6 +280,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   no better, mismatched, or structurally implausible use a 30-day retry window
   instead of consuming the automatic upgrade cap every day.
   The candidate retry interval still bounds other retries.
+  Advertised variant observations count as current-format attempt history even
+  when an exact-member pack download does not populate a selected-variant
+  label, preventing the minute drain from immediately queueing the same
+  measured rejection again. Reused local pack extractions inherit the prior
+  verified selection metadata for the same release page.
   Pre-variant attempt history receives one migration retry so an earlier SD
   fallback cannot hide a newly advertised HD source; that exception is capped
   at one retry even when no variant can be resolved. Catalog identity remains

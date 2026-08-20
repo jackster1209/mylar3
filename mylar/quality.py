@@ -330,7 +330,8 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
     # release can still be discovered without consuming the daily upgrade cap.
     measured_rejection_cutoff = now - datetime.timedelta(days=30)
     rows = database.select(
-        "SELECT candidate_url,candidate_variant,state,reason,finished_at "
+        "SELECT candidate_url,candidate_variant,candidate_options_json,"
+        "state,reason,finished_at "
         "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
         "('rejected','download_failed','not_available','completed','rolled_back',"
         "'available','live_unhandled','temporary','paths_available',"
@@ -346,7 +347,10 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
         if not attempt['candidate_url']:
             continue
         candidate_url = str(attempt['candidate_url']).rstrip('/')
-        if not attempt['candidate_variant']:
+        if (
+            not attempt['candidate_variant']
+            and not attempt['candidate_options_json']
+        ):
             pre_variant_counts[candidate_url] = (
                 pre_variant_counts.get(candidate_url, 0) + 1
             )
@@ -917,10 +921,24 @@ def queue_upgrade(issueid, database=None):
         if allow_packs else None
     )
     if cached_pack:
+        observed = database.selectone(
+            'SELECT candidate_variant,candidate_bytes,candidate_options_json '
+            'FROM quality_upgrade_attempts WHERE RTRIM(candidate_url,\'/\')=? '
+            'AND (candidate_variant IS NOT NULL '
+            'OR candidate_options_json IS NOT NULL) ORDER BY id DESC LIMIT 1',
+            [str(row['candidate_url']).rstrip('/')],
+        ).fetchone()
         database.action(
-            'UPDATE quality_upgrade_attempts SET state=?,candidate_resolved_url=? '
+            'UPDATE quality_upgrade_attempts SET state=?,candidate_resolved_url=?,'
+            'candidate_variant=?,candidate_bytes=?,candidate_options_json=? '
             'WHERE id=?',
-            ['snatched', cached_pack['resolved_url'], attempt_id],
+            [
+                'snatched', cached_pack['resolved_url'],
+                observed['candidate_variant'] if observed else None,
+                observed['candidate_bytes'] if observed else None,
+                observed['candidate_options_json'] if observed else None,
+                attempt_id,
+            ],
         )
         database.action(
             "UPDATE library_quality SET automation_status='snatched',"
