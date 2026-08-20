@@ -311,6 +311,36 @@ def test_release_path_inspection_keeps_native_and_live_terabox_distinct():
     assert terabox['target_host'] == 'www.terabox.com'
 
 
+def test_release_path_inspection_bounds_slow_page_reads(monkeypatch):
+    class Response:
+        status_code = 200
+        encoding = 'utf-8'
+
+        def iter_content(self, chunk_size=None):
+            assert chunk_size == 64 * 1024
+            yield b'x' * chunk_size
+
+        def close(self):
+            pass
+
+    class Session:
+        def get(self, _url, **kwargs):
+            assert kwargs['stream'] is True
+            assert kwargs['timeout'] == (20, 20)
+            return Response()
+
+    ticks = iter((0.0, 41.0))
+    monkeypatch.setattr(getcomics.time, 'monotonic', lambda: next(ticks))
+
+    result = getcomics.inspect_release_paths(
+        'https://getcomics.org/example/', session=Session()
+    )
+
+    assert result['status'] == 'temporary'
+    assert result['paths'] == []
+    assert 'bounded read time' in result['reason']
+
+
 @pytest.mark.unit
 def test_quality_candidate_url_is_prioritized_without_hiding_alternatives():
     candidates = [
@@ -3306,6 +3336,44 @@ def test_bounded_range_requests_delayed_retry_after_server_errors():
             max_attempts=3,
         )
     assert session.calls == 3
+
+
+def test_bounded_range_retries_a_slow_trickle(monkeypatch):
+    class Response:
+        status_code = 206
+        headers = {'Content-Range': 'bytes 0-1048575/1048576'}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_content(self, chunk_size=None):
+            assert chunk_size == 64 * 1024
+            yield b'x' * chunk_size
+
+    class Session:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, _link, **_kwargs):
+            self.calls += 1
+            return Response()
+
+    ticks = iter((0.0, 31.0))
+    monkeypatch.setattr(getcomics.time, 'monotonic', lambda: next(ticks))
+    destination = io.BytesIO()
+    session = Session()
+
+    with pytest.raises(getcomics.BoundedRangeRetry, match='made only'):
+        getcomics._write_bounded_range(
+            session, 'https://example/archive', {}, destination,
+            0, 1048575, max_attempts=1,
+        )
+
+    assert session.calls == 1
+    assert len(destination.getvalue()) == 64 * 1024
 
 
 def test_resume_at_remote_eof_recognizes_complete_local_file(tmp_path):

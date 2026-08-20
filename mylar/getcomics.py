@@ -50,6 +50,9 @@ _GETCOMICS_DASHES = str.maketrans({
 
 _DIRECT_DOWNLOAD_SEGMENT_SIZE = 128 * 1024 * 1024
 _DIRECT_DOWNLOAD_SEGMENT_ATTEMPTS = 4
+_DIRECT_DOWNLOAD_CHUNK_SIZE = 64 * 1024
+_DIRECT_DOWNLOAD_PROGRESS_WINDOW = 30
+_DIRECT_DOWNLOAD_MIN_WINDOW_BYTES = 1024 * 1024
 
 
 class BoundedRangeRetry(Exception):
@@ -211,6 +214,8 @@ def _write_bounded_range(
         request_headers['Range'] = 'bytes=%s-%s' % (cursor, range_end)
         written = 0
         advertised_end = range_end
+        progress_started = time.monotonic()
+        progress_bytes = 0
         try:
             with session.get(
                 link,
@@ -249,10 +254,23 @@ def _write_bounded_range(
                             'Server returned unexpected Content-Range %s for %s-%s'
                             % (content_range, cursor, range_end)
                         )
-                for chunk in segment.iter_content(chunk_size=1024 * 1024):
+                for chunk in segment.iter_content(
+                    chunk_size=_DIRECT_DOWNLOAD_CHUNK_SIZE
+                ):
                     if chunk:
                         destination.write(chunk)
                         written += len(chunk)
+                        progress_bytes += len(chunk)
+                        progress_elapsed = time.monotonic() - progress_started
+                        if progress_elapsed >= _DIRECT_DOWNLOAD_PROGRESS_WINDOW:
+                            if progress_bytes < _DIRECT_DOWNLOAD_MIN_WINDOW_BYTES:
+                                raise requests.exceptions.ReadTimeout(
+                                    'bounded range made only %s bytes of progress '
+                                    'in %.1f seconds'
+                                    % (progress_bytes, progress_elapsed)
+                                )
+                            progress_started = time.monotonic()
+                            progress_bytes = 0
         except requests.exceptions.HTTPError:
             raise
         except requests.exceptions.RequestException as error:
@@ -322,6 +340,28 @@ def _response_total_size(response):
     if getattr(response, 'status_code', 200) != 206:
         return _response_content_length(response)
     return 0
+
+
+def _bounded_response_text(response, timeout=20, max_bytes=8 * 1024 * 1024):
+    """Read a provider page with total-time and size limits."""
+    started = time.monotonic()
+    chunks = []
+    received = 0
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        if not chunk:
+            continue
+        chunks.append(chunk)
+        received += len(chunk)
+        if received > max_bytes:
+            raise requests.exceptions.RequestException(
+                'provider page exceeded %s bytes' % max_bytes
+            )
+        if time.monotonic() - started > max(30, int(timeout) * 2):
+            raise requests.exceptions.ReadTimeout(
+                'provider page exceeded bounded read time'
+            )
+    encoding = getattr(response, 'encoding', None) or 'utf-8'
+    return b''.join(chunks).decode(encoding, errors='replace')
 
 
 def _pixeldrain_api_url(response_url):
@@ -1103,7 +1143,8 @@ def inspect_release_paths(candidate_url, session=None, headers=None, timeout=20)
             response = request_session.get(
                 candidate_url,
                 headers=headers,
-                timeout=timeout,
+                timeout=(timeout, timeout),
+                stream=True,
             )
         except requests.RequestException as error:
             return {
@@ -1137,7 +1178,16 @@ def inspect_release_paths(candidate_url, session=None, headers=None, timeout=20)
                     % response.status_code,
                     'paths': [],
                 }
-            soup = BeautifulSoup(response.text, 'html.parser')
+            try:
+                page_text = _bounded_response_text(response, timeout=timeout)
+            except requests.RequestException as error:
+                return {
+                    'success': False,
+                    'status': 'temporary',
+                    'reason': 'GetComics page read failed: %s' % error,
+                    'paths': [],
+                }
+            soup = BeautifulSoup(page_text, 'html.parser')
         finally:
             response.close()
 

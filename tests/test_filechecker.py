@@ -76,3 +76,25 @@ def test_manual_filename_parsing(monkeypatch, filename, series, issue, year, vol
                 volume,
                 year,
                 issue))
+
+
+@pytest.mark.parametrize('issue', ('06', '10'))
+def test_avengers_vs_xmen_pack_member_parsing(monkeypatch, issue):
+    monkeypatch.setattr(mylar, 'CONFIG', mylar.config.Config('./nothing'))
+    monkeypatch.setattr(mylar.CONFIG, 'IGNORE_SEARCH_WORDS', [], raising=False)
+    monkeypatch.setattr(
+        mylar.CONFIG, 'CUSTOM_ISSUE_EXCEPTIONS', [], raising=False
+    )
+    filename = (
+        'Avengers vs. X-Men %s (of 12) (2012) '
+        '(with Avenegrs vs. X-Men Infinite %s) (digital) '
+        '(Minutemen-Faessla).cbz'
+    ) % (issue, issue)
+
+    parsed = filechecker.FileChecker(
+        file=filename, justparse=True, manual=True
+    ).parseit(path='/dummypath/', filename=filename)
+
+    assert parsed['series_name'].casefold() == 'avengers vs x-men'
+    assert parsed['issue_number'] == issue
+    assert parsed['issue_year'] == '2012'
