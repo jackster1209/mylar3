@@ -10,6 +10,32 @@ from mylar import db
 from mylar.downloaders.jdownloader2 import JDownloader2
 
 
+def _finalize_failed_job(myDB, item, record_id, job_status):
+    myDB.upsert(
+        'ddl_info',
+        {
+            'status': 'Failed',
+            'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
+        },
+        {'id': record_id},
+    )
+    issueid = item.get('issueid') if isinstance(item, dict) else None
+    if not issueid:
+        return False
+    from mylar import quality
+    if quality.download_failed(
+        issueid,
+        'JDownloader reported terminal failure: %s' % job_status,
+        myDB,
+    ):
+        logger.info(
+            '[QUALITY-UPGRADE] Restored IssueID %s after JD2 candidate failure.',
+            issueid,
+        )
+        return True
+    return False
+
+
 def jd2_queue_monitor(queue):
     jd2_client = JDownloader2()
     myDB = db.DBConnection()
@@ -137,13 +163,8 @@ def jd2_queue_monitor(queue):
 
                         if stale:
                             if myDB is not None:
-                                myDB.upsert(
-                                    'ddl_info',
-                                    {
-                                        'status': 'Failed',
-                                        'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
-                                    },
-                                    {'id': record_id},
+                                _finalize_failed_job(
+                                    myDB, item, record_id, 'job disappeared'
                                 )
                             continue
 
@@ -198,14 +219,9 @@ def jd2_queue_monitor(queue):
                         continue
 
                     if job_status in failed_states:
-                        myDB.upsert(
-                                'ddl_info',
-                                {
-                                    'status': 'Failed',
-                                    'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
-                                },
-                                {'id': record_id},
-                            )
+                        _finalize_failed_job(
+                            myDB, item, record_id, job_status
+                        )
                         logger.warn('[JD2-QUEUE] Download %s reported failure state (%s).', job_filename, job_status)
                         continue
 

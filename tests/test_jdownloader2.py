@@ -6,6 +6,7 @@ import pytest
 
 import mylar
 from mylar.downloaders.jdownloader2 import JDownloader2
+from mylar.queues import jd2 as jd2_queue
 
 
 class Response:
@@ -125,3 +126,25 @@ def test_invalid_job_ids_do_not_call_jdownloader(jd2):
     assert jd2.query_links('not-a-job') == []
     assert jd2.query(['not-a-job']) == []
     jd2.session.get.assert_not_called()
+
+
+@pytest.mark.unit
+def test_terminal_jd2_failure_closes_quality_attempt(monkeypatch):
+    database = mock.Mock()
+    failed = mock.Mock(return_value=True)
+    monkeypatch.setattr('mylar.quality.download_failed', failed)
+
+    result = jd2_queue._finalize_failed_job(
+        database,
+        {'issueid': '1004332'},
+        'record-1',
+        'FAILED',
+    )
+
+    assert result is True
+    database.upsert.assert_called_once()
+    failed.assert_called_once_with(
+        '1004332',
+        'JDownloader reported terminal failure: FAILED',
+        database,
+    )

@@ -378,7 +378,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   IDs without issuing a remote request. Native Main, Mirror, Mega, MediaFire,
   and PixelDrain selections retain their existing downloaders; JD2 handles an
   unsupported selection and becomes the Premiumize fallback for Mega or
-  MediaFire only after a native mirror in that release has failed.
+  MediaFire only after a native mirror in that release has failed. A terminal
+  JD2 failure also closes the active quality attempt, restores the issue's
+  Downloaded state, and discards its temporary replacement backup.
 - Search, pull, maintenance, series-rescan, and acquisition batch work use a
   persistent SQLite worker queue with registered handlers, owner-scoped leases,
   periodic heartbeats, bounded retry delays, priorities, attempt limits, and an
