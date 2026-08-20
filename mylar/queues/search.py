@@ -443,6 +443,7 @@ def search_queue(queue):
                             result = mylar.search.searchforissue(
                                 item['issueid'], manual=manual,
                                 upgrade=bool(item.get('upgrade_search')),
+                                allow_packs=item.get('allow_packs'),
                             )
                         except mylar.search.TransientSearchError as error:
                             _defer_transient_retry(

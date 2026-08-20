@@ -7,6 +7,7 @@ from unittest import mock
 
 import mylar
 from mylar import getcomics
+from mylar import helpers
 from mylar import provider_catalog
 from mylar import search_filer
 
@@ -43,6 +44,39 @@ def pack_state(last_issue=50):
         'pack_issuelist': pack_issuelist,
     }
     return comicinfo, packinfo
+
+
+@pytest.mark.unit
+def test_quality_pack_can_include_only_requested_downloaded_issue(monkeypatch):
+    class Database:
+        @staticmethod
+        def select(query, args=None):
+            return [
+                {
+                    'IssueID': 'wanted-upgrade', 'Int_IssueNumber': 5000,
+                    'Issue_Number': '5', 'IssueDate': '2003-01-01',
+                    'ReleaseDate': '2003-01-01', 'Status': 'Downloaded',
+                },
+                {
+                    'IssueID': 'other-downloaded', 'Int_IssueNumber': 6000,
+                    'Issue_Number': '6', 'IssueDate': '2003-02-01',
+                    'ReleaseDate': '2003-02-01', 'Status': 'Downloaded',
+                },
+            ]
+
+    monkeypatch.setattr(helpers.db, 'DBConnection', lambda: Database())
+    monkeypatch.setattr(
+        helpers, 'issue_number_parser',
+        lambda value: SimpleNamespace(asInt=int(value) * 1000),
+    )
+
+    result = helpers.issue_find_ids(
+        'Gotham Central', '10', '#1 - 40', '5', 'pack-id',
+        include_downloaded_issueid='wanted-upgrade',
+    )
+
+    assert result['valid'] is True
+    assert [row['issueid'] for row in result['issues']] == ['wanted-upgrade']
 
 
 @pytest.mark.unit

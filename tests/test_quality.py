@@ -235,6 +235,124 @@ def test_catalog_match_requires_exact_series_and_issue_boundary():
         {'series': 'Ultimate Vision', 'issue_number': '0', 'year': '2007'},
         'ultimate vision 0 5 #2007 (2008)',
     )
+    assert quality._release_matches(
+        {'series': 'The Amazing Spider-Man', 'issue_number': '31', 'year': '2026'},
+        'Amazing Spider-Man #31 (2026)',
+    )
+
+
+def test_quality_pack_match_requires_exact_bounded_issue_run():
+    row = {
+        'series': 'Ultimate Fantastic Four', 'issue_number': '42',
+        'year': '2006',
+    }
+    assert quality._pack_release_matches(
+        row,
+        'ultimate fantastic four 1 60 extras',
+        'https://getcomics.org/marvel/ultimate-fantastic-four-1-60-extras/',
+    )
+    assert not quality._pack_release_matches(
+        row,
+        'Ultimate Fantastic Four Epic Collection Vol. 2',
+        'https://getcomics.org/marvel/ultimate-fantastic-four-epic-collection-vol-2/',
+    )
+    assert not quality._pack_release_matches(
+        dict(row, issue_number='61'),
+        'ultimate fantastic four 1 60 extras',
+        'https://getcomics.org/marvel/ultimate-fantastic-four-1-60-extras/',
+    )
+    assert not quality._pack_release_matches(
+        {'series': 'Loki', 'issue_number': '4', 'year': '2023'},
+        'Loki #1-4 (2010-2011)',
+        'https://getcomics.org/marvel/loki-1-4-2010-2011/',
+    )
+    assert not quality._pack_release_matches(
+        {'series': 'Criminal', 'issue_number': '5', 'year': '2007'},
+        'Criminal 1-10 TPBs (2006-2017)',
+        'https://getcomics.org/marvel/criminal-1-10-tpbs-2006-2017/',
+    )
+    assert quality._pack_release_matches(
+        {'series': 'Fantastic Four', 'issue_number': '611', 'year': '2012'},
+        'Fantastic Four Vol. 3 1-70, 500-611 + Extras (1998-2012)',
+        'https://getcomics.org/marvel/fantastic-four-vol-3-1-70-500-611-extras/',
+        'v3',
+    )
+    assert not quality._pack_release_matches(
+        {'series': 'Fantastic Four', 'issue_number': '611', 'year': '2012'},
+        'Fantastic Four Vol. 3 1-70, 500-611 + Extras (1998-2012)',
+        'https://getcomics.org/marvel/fantastic-four-vol-3-1-70-500-611-extras/',
+        'v2',
+    )
+
+
+def test_discovery_uses_bounded_pack_when_exact_issue_is_absent():
+    database = Database()
+    quality.ensure_schema(database)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'ComicID': '10',
+            'series': 'Ultimate Fantastic Four', 'issue_number': '42',
+            'year': '2006', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'upgrade_likely',
+        },
+        {'path': '/comics/uff-42.cbz'},
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics',"
+        "'https://getcomics.org/marvel/ultimate-fantastic-four-1-60-extras/',"
+        "'ultimate fantastic four 1 60 extras',"
+        "'ultimate fantastic four 1 60 extras','2023-03-02')"
+    )
+
+    result = quality.discover_candidates(database)
+    row = database.selectone(
+        'SELECT candidate_url,automation_status FROM library_quality'
+    ).fetchone()
+
+    assert result['available'] == 1
+    assert row['candidate_url'].endswith('ultimate-fantastic-four-1-60-extras/')
+    assert row['automation_status'] == 'available'
+
+
+def test_queue_upgrade_enables_only_a_matched_quality_pack(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    archive = tmp_path / 'uff-42.cbz'
+    archive.write_bytes(b'current archive')
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Ultimate Fantastic Four','2004','Print')",
+        [str(tmp_path)],
+    )
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'ComicID': '10',
+            'series': 'Ultimate Fantastic Four', 'issue_number': '42',
+            'year': '2006', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'upgrade_likely',
+            'candidate_provider': 'DDL(GetComics)',
+            'candidate_title': 'ultimate fantastic four 1 60 extras',
+            'candidate_url': (
+                'https://getcomics.org/marvel/'
+                'ultimate-fantastic-four-1-60-extras/'
+            ),
+        },
+        {'path': str(archive)},
+    )
+    queued = []
+    monkeypatch.setattr(quality.mylar, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(quality, '_rearm_exhausted_getcomics', lambda *a: 0)
+    monkeypatch.setattr(
+        search_queue, 'enqueue_search', lambda item: queued.append(item) or True
+    )
+
+    result = quality.queue_upgrade('123', database)
+
+    assert result['queued'] is True
+    assert queued[0]['allow_packs'] is True
 
 
 def test_search_matrix_propagates_upgrade_flag(monkeypatch):
@@ -260,6 +378,7 @@ def test_search_matrix_propagates_upgrade_flag(monkeypatch):
     search.search_the_matrix(values)
 
     assert captured['upgrade'] is True
+    assert captured['allow_packs'] is True
 
 
 def test_search_result_shape_is_fail_closed_for_manual_lists():
@@ -711,6 +830,26 @@ def test_automatic_candidates_excludes_known_upscaled_only_release():
     )
 
     assert quality.automatic_candidates(database, 10) == []
+
+
+def test_automatic_candidates_serialize_shared_pack_url():
+    database = Database()
+    quality.ensure_schema(database)
+    for issueid in ('1', '2'):
+        database.upsert(
+            'library_quality',
+            {
+                'IssueID': issueid, 'present': 1, 'scan_status': 'ok',
+                'upgrade_action': 'upgrade_likely', 'available_count': 1,
+                'candidate_url': 'https://example/series-1-60/',
+                'automation_status': 'available',
+            },
+            {'path': '/comics/%s.cbz' % issueid},
+        )
+
+    rows = quality.automatic_candidates(database, 10)
+
+    assert len(rows) == 1
 
 
 def test_available_search_result_enters_candidate_cooldown():

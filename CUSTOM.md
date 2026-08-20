@@ -224,6 +224,12 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   rejection cooldown. Known SD/upscaled-only pages remain visible for manual
   comparison but do not consume automatic drain slots, and terminal searches
   with paths still advertised or available enter the normal retry cooldown.
+- Quality discovery also considers bounded issue-run packs when no exact issue
+  page exists. It ignores TPBs, omnibuses, collections, books, ambiguous
+  ranges, mismatched years, and mismatched volumes; shared packs are processed
+  one issue at a time. The pack path admits only the requested Downloaded issue
+  and retains the existing exact-member, watched-range, ComicVine identity,
+  page-count, and measured-resolution gates before replacement.
 - TeraBox paths become native only when the pinned official TeraBox CLI and its
   persisted local authorization are present. CLI 1.1.0's advertised `--config`
   flag does not control its credential store, so Mylar isolates the vendor

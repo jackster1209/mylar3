@@ -1165,9 +1165,17 @@ class search_check(object):
             try:
                 if not entry['title'].startswith('0-Day Comics Pack'):
                     pack_issuelist = entry['issues']
-                    issueid_info = helpers.issue_find_ids(
-                        ComicName, ComicID, pack_issuelist, IssueNumber, entry['id']
-                    )
+                    if (is_info or {}).get('upgrade'):
+                        issueid_info = helpers.issue_find_ids(
+                            ComicName, ComicID, pack_issuelist, IssueNumber,
+                            entry['id'],
+                            include_downloaded_issueid=IssueID,
+                        )
+                    else:
+                        issueid_info = helpers.issue_find_ids(
+                            ComicName, ComicID, pack_issuelist, IssueNumber,
+                            entry['id'],
+                        )
                     if issueid_info['valid'] is True:
                         logger.info(
                             'Issue Number %s exists within pack. Continuing.'

@@ -1078,11 +1078,11 @@ def NZB_SEARCH(
                'smode': smode,
                'provider_stat': provider_stat,
                'allow_packs': (
-                   (not upgrade) and (
+                   pack_search_requested or ((not upgrade) and (
                        mylar.CONFIG.ALLOW_PACKS
                        or pack_search_requested
                        or manual is True
-                   )
+                   ))
                ) if nzbprov == 'DDL(GetComics)' else (
                    False if upgrade else allow_packs
                ),
@@ -1811,7 +1811,13 @@ def _ordered_search_results(
     return ordered
 
 
-def searchforissue(issueid=None, new=False, rsschecker=None, manual=False, upgrade=False):
+def searchforissue(
+    issueid=None, new=False, rsschecker=None, manual=False, upgrade=False,
+    allow_packs=None,
+):
+    requested_allow_packs = any(
+        [allow_packs is True, allow_packs == 1, allow_packs == '1']
+    )
     if rsschecker == 'yes':
         while mylar.SEARCHLOCK is True:
            # logger.info(
@@ -2658,7 +2664,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False, upgra
                         )
                         return
 
-                allow_packs = False
+                allow_packs = requested_allow_packs
                 ComicID = result['ComicID']
                 if smode == 'story_arc':
                     ComicName = result['ComicName']

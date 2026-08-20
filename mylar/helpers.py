@@ -2258,7 +2258,10 @@ def crc(filename):
 
     return hashlib.md5(filename).hexdigest()
 
-def issue_find_ids(ComicName, ComicID, pack, IssueNumber, pack_id):
+def issue_find_ids(
+    ComicName, ComicID, pack, IssueNumber, pack_id,
+    include_downloaded_issueid=None,
+):
 
     #logger.fdebug('pack: %s' % pack)
     myDB = db.DBConnection()
@@ -2322,11 +2325,22 @@ def issue_find_ids(ComicName, ComicID, pack, IssueNumber, pack_id):
     for iss in pack_issues:
        int_iss = issue_number_parser(str(iss)).asInt
        matching_issues = issues_by_number.get(int_iss, [])
-       xb = next(
-           (issue_row for issue_row in matching_issues
-            if issue_row['Status'] != 'Downloaded'),
-           None,
-       )
+       xb = None
+       if include_downloaded_issueid is not None:
+           xb = next(
+               (
+                   issue_row for issue_row in matching_issues
+                   if str(issue_row['IssueID'])
+                   == str(include_downloaded_issueid)
+               ),
+               None,
+           )
+       if xb is None:
+           xb = next(
+               (issue_row for issue_row in matching_issues
+                if issue_row['Status'] != 'Downloaded'),
+               None,
+           )
        if xb is None:
            if matching_issues:
                ignores.append(iss)

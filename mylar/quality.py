@@ -8,6 +8,7 @@ import re
 import shutil
 import statistics
 import threading
+import urllib.parse
 import warnings
 import zipfile
 from collections import Counter
@@ -376,6 +377,10 @@ def _release_matches(row, title):
         return False
     normalized = _normalize(title)
     series = _normalize(row['series'])
+    if series.startswith('the '):
+        series = series[4:]
+    if normalized.startswith('the '):
+        normalized = normalized[4:]
     if not series or not normalized.startswith(series + ' '):
         return False
     issue = str(row['issue_number'] or '').strip().lower()
@@ -404,6 +409,74 @@ def _release_matches(row, title):
         return False
     year = str(row['year'] or '')[:4]
     return not year or year in normalized
+
+
+def _pack_title_labels(title, source_url):
+    """Retain issue-range punctuation lost by sitemap fallback titles."""
+    labels = [str(title or '')]
+    try:
+        slug = urllib.parse.unquote(
+            urllib.parse.urlparse(str(source_url or '')).path.rstrip('/').split('/')[-1]
+        )
+    except (TypeError, ValueError):
+        slug = ''
+    if slug:
+        slug = re.sub(
+            r'(?<!\d)(\d{1,3})-(\d{1,3})(?!\d)',
+            r'#\1–\2',
+            slug,
+        ).replace('-', ' ')
+        labels.append(slug)
+    return labels
+
+
+def _pack_release_matches(row, title, source_url, comic_version=None):
+    """Match only a bounded issue archive containing the requested issue."""
+    issue = str(row['issue_number'] or '').strip()
+    if not re.fullmatch(r'0*\d+', issue):
+        return False
+    requested = int(issue)
+    from mylar import getcomics
+    expected_series = getcomics._pack_series_key(row['series'])
+    expected_volume = re.sub(r'[^0-9]', '', str(comic_version or ''))
+    for label in _pack_title_labels(title, source_url):
+        if re.search(
+            r'\b(?:epic\s+collection|collection|omnibus|compendium|deluxe|'
+            r'tpbs?|hcs?|gns?|books?\s*#?\s*\d+)\b',
+            label,
+            re.IGNORECASE,
+        ):
+            continue
+        pack = getcomics._parse_issue_pack_title(label)
+        if pack is None or pack['annuals'] or pack['gc_booktype'] != 'issue':
+            continue
+        if getcomics._pack_series_key(pack['series']) != expected_series:
+            continue
+        if pack['volume'] and (
+            not expected_volume or str(pack['volume']) != expected_volume
+        ):
+            continue
+        requested_year = str(row['year'] or '')[:4]
+        pack_years = re.findall(r'(?:19|20)\d{2}', str(pack['year'] or ''))
+        if re.fullmatch(r'(?:19|20)\d{2}', requested_year) and pack_years:
+            first_year = int(pack_years[0])
+            last_year = int(pack_years[-1])
+            if not first_year <= int(requested_year) <= last_year:
+                continue
+        ranges = getcomics._issue_ranges_from_release(pack['normalized'])
+        if any(requested in issue_range for issue_range in ranges):
+            return True
+    return False
+
+
+def _comic_version(database, comicid):
+    try:
+        row = database.selectone(
+            'SELECT ComicVersion FROM comics WHERE ComicID=?', [str(comicid)]
+        ).fetchone()
+    except Exception:
+        return None
+    return row['ComicVersion'] if row else None
 
 
 def discover_candidates(database=None):
@@ -473,12 +546,25 @@ def discover_candidates(database=None):
             )
             continue
         series = _normalize(row['series'])
-        tokens = [token for token in series.split() if len(token) > 2][:3]
+        tokens = [
+            token for token in series.split()
+            if len(token) > 2 and token not in ('the', 'and', 'for')
+        ][:3]
         candidates = []
         if tokens:
-            query = 'SELECT provider,source_url,title,published_date FROM provider_catalog WHERE ' + ' AND '.join('normalized_title LIKE ?' for _ in tokens) + ' ORDER BY published_date DESC LIMIT 80'
+            query = 'SELECT provider,source_url,title,published_date FROM provider_catalog WHERE ' + ' AND '.join('normalized_title LIKE ?' for _ in tokens) + ' ORDER BY published_date DESC LIMIT 250'
             candidates = database.select(query, ['%%%s%%' % token for token in tokens])
-        matches = [item for item in candidates if _release_matches(row, item['title'])]
+        exact_matches = [
+            item for item in candidates if _release_matches(row, item['title'])
+        ]
+        version = _comic_version(database, row['ComicID'])
+        pack_matches = [
+            item for item in candidates
+            if _pack_release_matches(
+                row, item['title'], item['source_url'], version
+            )
+        ] if not exact_matches else []
+        matches = exact_matches or pack_matches
         suppressed = _recent_candidate_attempts(
             database, row['IssueID'], config['candidate_retry_hours']
         )
@@ -733,7 +819,11 @@ def queue_upgrade(issueid, database=None):
         [str(issueid), row['candidate_provider'], row['candidate_url'], row['candidate_title'], row['path'], backup, json.dumps(dict(row), default=str), _now()],
     )
     attempt_id = cursor.lastrowid
-    item = {'comicname': row['ComicName'], 'seriesyear': row['ComicYear'], 'issuenumber': row['issue_number'], 'issueid': str(issueid), 'comicid': row['ComicID'], 'booktype': row['Type'], 'manual': False, 'upgrade_search': True, 'upgrade_attempt_id': attempt_id}
+    allow_packs = _pack_release_matches(
+        row, row['candidate_title'], row['candidate_url'],
+        _comic_version(database, row['ComicID']),
+    )
+    item = {'comicname': row['ComicName'], 'seriesyear': row['ComicYear'], 'issuenumber': row['issue_number'], 'issueid': str(issueid), 'comicid': row['ComicID'], 'booktype': row['Type'], 'manual': False, 'upgrade_search': True, 'upgrade_attempt_id': attempt_id, 'allow_packs': allow_packs}
     if not enqueue_search(item):
         database.action("UPDATE quality_upgrade_attempts SET state='rejected',reason=?,finished_at=? WHERE id=?", ['search already queued', _now(), attempt_id])
         _discard_backup(backup)
@@ -1207,10 +1297,23 @@ def automatic_candidates(database=None, limit=3):
     )
     retry_hours = settings(database)['candidate_retry_hours']
     eligible = []
+    selected_urls = set()
+    active_urls = {
+        str(row['candidate_url'] or '').rstrip('/')
+        for row in database.select(
+            'SELECT candidate_url FROM quality_upgrade_attempts WHERE state IN '
+            "('prepared','searching','snatched','validating')"
+        )
+        if row['candidate_url']
+    }
     for row in rows:
         if not _known_source_upgrade(row):
             continue
         candidate_url = str(row['candidate_url']).rstrip('/')
+        if candidate_url and (
+            candidate_url in active_urls or candidate_url in selected_urls
+        ):
+            continue
         if not candidate_url:
             if row['automation_status'] == 'available':
                 eligible.append(row)
@@ -1235,6 +1338,8 @@ def automatic_candidates(database=None, limit=3):
             if not prior:
                 continue
         eligible.append(row)
+        if candidate_url:
+            selected_urls.add(candidate_url)
         if len(eligible) >= max(1, int(limit)):
             break
     return eligible
