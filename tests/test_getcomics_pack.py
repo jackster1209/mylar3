@@ -177,9 +177,16 @@ def test_quality_selection_merges_probed_native_paths(monkeypatch):
             {
                 'host': 'terabox', 'link_type': 'GC-Terabox',
                 'wrapper_url': 'https://gc/tera', 'native_supported': 1,
-                'availability_state': 'live',
+                'availability_state': 'available',
                 'download_state': 'untried', 'variant': 'normal',
                 'advertised_size': '210 MB',
+            },
+            {
+                'host': 'pixeldrain', 'link_type': 'GC-Pixel',
+                'wrapper_url': 'https://gc/related', 'native_supported': 1,
+                'availability_state': 'advertised',
+                'download_state': 'untried', 'variant': 'normal',
+                'advertised_size': '1.2 GB',
             },
         ],
     )

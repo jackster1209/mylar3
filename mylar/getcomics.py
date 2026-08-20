@@ -1481,7 +1481,10 @@ def _known_quality_candidate_links(issueid, mainlink, series):
             path.get('native_supported') or 0
         ):
             continue
-        if path.get('availability_state') not in ('advertised', 'live'):
+        # Only path-probe outcomes are authoritative enough to merge into a
+        # parsed release.  ``advertised`` merely means a link appeared in the
+        # page HTML and may belong to a related/nearby release section.
+        if path.get('availability_state') not in ('available', 'live'):
             continue
         if path.get('download_state') not in (None, 'untried'):
             continue
