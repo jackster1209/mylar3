@@ -580,3 +580,85 @@ def test_candidate_variant_observation_is_persisted():
     ).fetchone()
     assert attempt['candidate_variant'] == 'HD-Digital'
     assert attempt['candidate_bytes'] == 56 * 1024 * 1024
+
+
+def test_candidate_paths_remain_independent_after_native_route_failure():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO library_quality(path,IssueID,present) "
+        "VALUES('/comics/example.cbz','123',1)"
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "baseline_path,created_at) VALUES('123','searching',"
+        "'https://getcomics.org/example/','/comics/example.cbz',?)",
+        [quality._now()],
+    )
+    paths = [
+        {
+            'variant': 'HD-Digital', 'size': '84 MB', 'host': 'pixeldrain',
+            'link_type': 'GC-Pixel', 'wrapper_url': 'https://gc/pixel',
+            'native_supported': True, 'availability_state': 'advertised',
+        },
+        {
+            'variant': 'HD-Digital', 'size': '84 MB', 'host': 'terabox',
+            'link_type': 'GC-Terabox', 'wrapper_url': 'https://gc/tera',
+            'native_supported': False, 'availability_state': 'live',
+        },
+    ]
+
+    quality.record_candidate_options(
+        '123', 'https://getcomics.org/example/', [], database, paths=paths
+    )
+    assert quality.candidate_path_summary(
+        '123', 'https://getcomics.org/example/', database
+    )['status'] == 'available'
+
+    quality.record_candidate_path_outcome(
+        '123', 'https://gc/pixel', 'failed', database=database
+    )
+    summary = quality.candidate_path_summary(
+        '123', 'https://getcomics.org/example/', database
+    )
+
+    assert summary['status'] == 'live_unhandled'
+    assert summary['counts'] == {'failed': 1, 'live_unhandled': 1}
+
+
+def test_exhausted_search_preserves_live_unhandled_path_state(tmp_path, monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    backup = tmp_path / 'backups' / 'quality-upgrades' / '123' / 'old.cbz'
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(b'backup')
+    monkeypatch.setattr(quality.mylar, 'DATA_DIR', str(tmp_path))
+    database.action("INSERT INTO issues VALUES('123','10','old.cbz','Wanted')")
+    database.action(
+        "INSERT INTO library_quality(path,IssueID,present,automation_status) "
+        "VALUES('/comics/example.cbz','123',1,'searching')"
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "baseline_path,backup_path,created_at) VALUES('123','searching',"
+        "'https://getcomics.org/example/','/comics/example.cbz',?,?)",
+        [str(backup), quality._now()],
+    )
+    quality.record_candidate_paths(
+        '123', 'https://getcomics.org/example/', [{
+            'variant': 'HD-Digital', 'host': 'terabox',
+            'link_type': 'GC-Terabox', 'wrapper_url': 'https://gc/tera',
+            'native_supported': False, 'availability_state': 'live',
+        }], database,
+    )
+
+    quality.search_finished('123', False, database)
+
+    assert database.selectone(
+        'SELECT state FROM quality_upgrade_attempts'
+    ).fetchone()[0] == 'live_unhandled'
+    assert database.selectone(
+        'SELECT automation_status FROM library_quality'
+    ).fetchone()[0] == 'live_unhandled'
+    assert database.selectone('SELECT Status FROM issues').fetchone()[0] == 'Downloaded'
+    assert not backup.exists()

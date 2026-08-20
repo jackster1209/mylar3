@@ -76,6 +76,17 @@ def ensure_schema(database=None):
         'candidate_json TEXT, reason TEXT, created_at TEXT NOT NULL, finished_at TEXT)'
     )
     database.action(
+        'CREATE TABLE IF NOT EXISTS quality_candidate_paths('
+        'id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, '
+        'attempt_id INTEGER, candidate_url TEXT NOT NULL, wrapper_key TEXT NOT NULL, '
+        'variant TEXT, advertised_size TEXT, candidate_bytes INTEGER, host TEXT, '
+        'link_type TEXT, wrapper_url TEXT, target_url TEXT, target_host TEXT, '
+        'native_supported INTEGER NOT NULL DEFAULT 0, '
+        "availability_state TEXT NOT NULL DEFAULT 'advertised', "
+        "download_state TEXT NOT NULL DEFAULT 'untried', reason TEXT, "
+        'discovered_at TEXT NOT NULL, checked_at TEXT, attempted_at TEXT)'
+    )
+    database.action(
         'CREATE TABLE IF NOT EXISTS quality_settings('
         'id INTEGER PRIMARY KEY CHECK(id=1), monitor_enabled INTEGER NOT NULL DEFAULT 1, '
         'auto_upgrade INTEGER NOT NULL DEFAULT 0, include_compare INTEGER NOT NULL DEFAULT 1, '
@@ -115,6 +126,14 @@ def ensure_schema(database=None):
     database.action('CREATE INDEX IF NOT EXISTS library_quality_action ON library_quality(present,upgrade_action,available_count)')
     database.action('CREATE INDEX IF NOT EXISTS library_quality_issue ON library_quality(IssueID)')
     database.action('CREATE INDEX IF NOT EXISTS quality_attempt_issue_state ON quality_upgrade_attempts(IssueID,state)')
+    database.action(
+        'CREATE UNIQUE INDEX IF NOT EXISTS quality_candidate_path_identity '
+        'ON quality_candidate_paths(IssueID,candidate_url,wrapper_key)'
+    )
+    database.action(
+        'CREATE INDEX IF NOT EXISTS quality_candidate_path_state '
+        'ON quality_candidate_paths(IssueID,availability_state,download_state)'
+    )
     return database
 
 
@@ -297,7 +316,8 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
     rows = database.select(
         "SELECT candidate_url,candidate_variant,state,finished_at "
         "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
-        "('rejected','download_failed','not_available','completed','rolled_back') "
+        "('rejected','download_failed','not_available','completed','rolled_back',"
+        "'live_unhandled','temporary','paths_available') "
         "ORDER BY id DESC",
         [str(issueid)],
     )
@@ -431,6 +451,12 @@ def discover_candidates(database=None):
                 [str(row['IssueID']), best['source_url']],
             ).fetchone()
         status = 'available' if eligible else ('cooldown' if matches else 'not_available')
+        if best and not eligible:
+            path_status = candidate_path_summary(
+                issueid, best['source_url'], database
+            )['status']
+            if path_status in ('live_unhandled', 'temporary', 'available'):
+                status = path_status
         database.action(
             "UPDATE library_quality SET last_checked_at=?,available_count=?,"
             "candidate_title=?,candidate_url=?,candidate_provider=?,"
@@ -449,6 +475,109 @@ def discover_candidates(database=None):
         'checked': checked_count,
         'available': available,
         'include_compare': bool(config['include_compare']),
+    }
+
+
+def refresh_candidate_paths(
+    database=None, issueid=None, limit=100, force=False, context=None
+):
+    """Inspect advertised GetComics routes without queueing a download."""
+    from mylar import getcomics
+
+    database = ensure_schema(database)
+    where = [
+        "q.present=1",
+        "q.candidate_url IS NOT NULL",
+        "q.candidate_provider IN ('DDL(GetComics)','GetComics')",
+    ]
+    args = []
+    if issueid is not None:
+        where.append('q.IssueID=?')
+        args.append(str(issueid))
+    rows = database.select(
+        'SELECT q.IssueID,q.candidate_url,q.upgrade_action '
+        'FROM library_quality q WHERE %s GROUP BY q.IssueID,q.candidate_url '
+        "ORDER BY CASE q.upgrade_action WHEN 'upgrade_first' THEN 0 "
+        "WHEN 'upgrade_likely' THEN 1 ELSE 2 END"
+        % ' AND '.join(where),
+        args,
+    )
+    checked = recorded = live_unhandled = 0
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+        hours=24
+    )
+    for row in rows:
+        if not force:
+            latest = database.selectone(
+                'SELECT MAX(checked_at) checked_at FROM quality_candidate_paths '
+                'WHERE IssueID=? AND candidate_url=?',
+                [str(row['IssueID']), str(row['candidate_url']).rstrip('/')],
+            ).fetchone()
+            last_checked = _parse_timestamp(
+                latest['checked_at'] if latest else None
+            )
+            if last_checked and last_checked >= cutoff:
+                continue
+        if checked >= max(1, int(limit)):
+            break
+        result = getcomics.inspect_release_paths(row['candidate_url'])
+        checked += 1
+        if result.get('paths'):
+            current_keys = {
+                _candidate_path_key(path.get('wrapper_url'))
+                for path in result['paths']
+                if path.get('wrapper_url')
+            }
+            for prior_path in candidate_paths(
+                row['IssueID'], row['candidate_url'], database
+            ):
+                if prior_path['wrapper_key'] not in current_keys:
+                    database.action(
+                        "UPDATE quality_candidate_paths SET "
+                        "availability_state='dead',reason=?,checked_at=? "
+                        'WHERE id=?',
+                        [
+                            'route is no longer advertised by GetComics',
+                            _now(), prior_path['id'],
+                        ],
+                    )
+            recorded += record_candidate_paths(
+                row['IssueID'], row['candidate_url'], result['paths'], database
+            )
+        elif result.get('status') in ('dead', 'not_available'):
+            database.action(
+                "UPDATE quality_candidate_paths SET availability_state='dead',"
+                'reason=?,checked_at=? WHERE IssueID=? AND candidate_url=?',
+                [
+                    result.get('reason'), _now(), str(row['IssueID']),
+                    str(row['candidate_url']).rstrip('/'),
+                ],
+            )
+        summary = candidate_path_summary(
+            row['IssueID'], row['candidate_url'], database
+        )
+        observed_status = summary['status']
+        if not result.get('paths') and result.get('status') == 'temporary':
+            observed_status = 'temporary'
+        elif not result.get('paths') and result.get('status') in (
+            'dead', 'not_available'
+        ):
+            observed_status = 'not_available'
+        if observed_status in (
+            'available', 'live_unhandled', 'temporary', 'not_available'
+        ):
+            database.action(
+                'UPDATE library_quality SET automation_status=? '
+                'WHERE IssueID=? AND present=1',
+                [observed_status, str(row['IssueID'])],
+            )
+        live_unhandled += int(observed_status == 'live_unhandled')
+        if context is not None:
+            context.heartbeat()
+    return {
+        'checked': checked,
+        'paths_recorded': recorded,
+        'live_unhandled': live_unhandled,
     }
 
 
@@ -533,7 +662,7 @@ def queue_upgrade(issueid, database=None):
 
 def search_finished(issueid, found, database=None):
     database = ensure_schema(database)
-    attempt = database.selectone("SELECT id,baseline_path FROM quality_upgrade_attempts WHERE IssueID=? AND state='searching' ORDER BY id DESC LIMIT 1", [str(issueid)]).fetchone()
+    attempt = database.selectone("SELECT id,baseline_path,candidate_url FROM quality_upgrade_attempts WHERE IssueID=? AND state='searching' ORDER BY id DESC LIMIT 1", [str(issueid)]).fetchone()
     if not attempt:
         return
     if found:
@@ -544,11 +673,29 @@ def search_finished(issueid, found, database=None):
             [str(issueid)],
         )
     else:
-        database.action("UPDATE quality_upgrade_attempts SET state='not_available',reason='provider search exhausted',finished_at=? WHERE id=?", [_now(), attempt['id']])
+        path_state = candidate_path_summary(
+            issueid, attempt['candidate_url'], database
+        )['status']
+        state = (
+            path_state
+            if path_state in ('live_unhandled', 'temporary', 'available')
+            else 'not_available'
+        )
+        reason = (
+            'provider search exhausted'
+            if state == 'not_available'
+            else 'provider search exhausted but a GetComics path remains %s'
+            % state.replace('_', ' ')
+        )
         database.action(
-            "UPDATE library_quality SET automation_status='not_available' "
+            'UPDATE quality_upgrade_attempts SET state=?,reason=?,finished_at=? '
+            'WHERE id=?',
+            [state, reason, _now(), attempt['id']],
+        )
+        database.action(
+            'UPDATE library_quality SET automation_status=? '
             "WHERE IssueID=? AND present=1",
-            [str(issueid)],
+            [state, str(issueid)],
         )
         full_attempt = database.selectone('SELECT backup_path FROM quality_upgrade_attempts WHERE id=?', [attempt['id']]).fetchone()
         _discard_backup(full_attempt['backup_path'] if full_attempt else None)
@@ -571,7 +718,145 @@ def _size_bytes(value):
     return round(float(match.group(1)) * scale[match.group(2).upper()])
 
 
-def record_candidate_options(issueid, candidate_url, options, database=None):
+def _candidate_path_key(wrapper_url):
+    return hashlib.sha256(str(wrapper_url or '').encode('utf-8')).hexdigest()
+
+
+def record_candidate_paths(
+    issueid, candidate_url, paths, database=None, attempt_id=None
+):
+    """Persist every advertised GetComics route without flattening its state."""
+    database = ensure_schema(database)
+    if attempt_id is None:
+        attempt = active_upgrade(issueid, database)
+        attempt_id = attempt['id'] if attempt else None
+    recorded = 0
+    now = _now()
+    for path in paths or []:
+        wrapper_url = str(path.get('wrapper_url') or path.get('url') or '')
+        if not wrapper_url:
+            continue
+        candidate_identity = str(candidate_url or '').rstrip('/')
+        wrapper_key = _candidate_path_key(wrapper_url)
+        existing = database.selectone(
+            'SELECT download_state,discovered_at FROM quality_candidate_paths '
+            'WHERE IssueID=? AND candidate_url=? AND wrapper_key=?',
+            [str(issueid), candidate_identity, wrapper_key],
+        ).fetchone()
+        values = {
+            'variant': str(path.get('variant') or 'normal'),
+            'advertised_size': str(path.get('size') or '').strip(),
+            'candidate_bytes': _size_bytes(path.get('size')),
+            'host': str(path.get('host') or '').strip().casefold(),
+            'link_type': path.get('link_type'),
+            'wrapper_url': wrapper_url,
+            'target_url': path.get('target_url'),
+            'target_host': path.get('target_host'),
+            'native_supported': int(bool(path.get('native_supported'))),
+            'availability_state': str(
+                path.get('availability_state') or 'advertised'
+            ),
+            'download_state': (
+                existing['download_state'] if existing else 'untried'
+            ),
+            'reason': path.get('reason'),
+            'discovered_at': existing['discovered_at'] if existing else now,
+            'checked_at': path.get('checked_at') or now,
+        }
+        if attempt_id is not None:
+            values['attempt_id'] = attempt_id
+        database.upsert(
+            'quality_candidate_paths',
+            values,
+            {
+                'IssueID': str(issueid),
+                'candidate_url': candidate_identity,
+                'wrapper_key': wrapper_key,
+            },
+        )
+        recorded += 1
+    return recorded
+
+
+def record_candidate_path_outcome(
+    issueid, wrapper_url, download_state, reason=None, database=None
+):
+    database = ensure_schema(database)
+    attempt = active_upgrade(issueid, database)
+    if not attempt or not wrapper_url:
+        return False
+    values = {
+        'download_state': str(download_state),
+        'attempted_at': _now(),
+    }
+    if reason:
+        values['reason'] = str(reason)
+    result = database.action(
+        'UPDATE quality_candidate_paths SET %s '
+        'WHERE IssueID=? AND candidate_url=? AND wrapper_key=?'
+        % ','.join('%s=?' % key for key in values),
+        list(values.values()) + [
+            str(issueid), str(attempt['candidate_url'] or '').rstrip('/'),
+            _candidate_path_key(wrapper_url),
+        ],
+    )
+    return bool(getattr(result, 'rowcount', 0))
+
+
+def candidate_paths(issueid, candidate_url=None, database=None):
+    database = ensure_schema(database)
+    query = 'SELECT * FROM quality_candidate_paths WHERE IssueID=?'
+    args = [str(issueid)]
+    if candidate_url:
+        query += ' AND candidate_url=?'
+        args.append(str(candidate_url).rstrip('/'))
+    query += ' ORDER BY candidate_url,variant,candidate_bytes DESC,host'
+    return [dict(row) for row in database.select(query, args)]
+
+
+def _candidate_path_effective_state(path):
+    availability = str(path.get('availability_state') or 'unknown')
+    download = str(path.get('download_state') or 'untried')
+    if download == 'completed':
+        return 'completed'
+    if availability == 'dead':
+        return 'dead'
+    if availability == 'temporary' or download == 'temporary':
+        return 'temporary'
+    if not int(path.get('native_supported') or 0):
+        if availability in ('advertised', 'live'):
+            return 'live_unhandled'
+        return 'unhandled'
+    if download == 'failed':
+        return 'failed'
+    if download == 'selected':
+        return 'selected'
+    if availability in ('advertised', 'live'):
+        return 'available'
+    return 'unknown'
+
+
+def candidate_path_summary(issueid, candidate_url=None, database=None):
+    rows = candidate_paths(issueid, candidate_url, database)
+    states = Counter(_candidate_path_effective_state(row) for row in rows)
+    if states['available'] or states['selected']:
+        status = 'available'
+    elif states['live_unhandled']:
+        status = 'live_unhandled'
+    elif states['temporary']:
+        status = 'temporary'
+    elif states['failed']:
+        status = 'cooldown'
+    elif rows and states['dead'] == len(rows):
+        status = 'not_available'
+    else:
+        status = 'unknown'
+    return {'status': status, 'counts': dict(states), 'paths': rows}
+
+
+def record_candidate_options(
+    issueid, candidate_url, options, database=None, paths=None
+):
     database = ensure_schema(database)
     attempt = active_upgrade(issueid, database)
     if not attempt:
@@ -594,12 +879,16 @@ def record_candidate_options(issueid, candidate_url, options, database=None):
         'WHERE IssueID=? AND present=1',
         [payload, str(issueid)],
     )
+    if paths:
+        record_candidate_paths(
+            issueid, candidate_url, paths, database, attempt_id=attempt['id']
+        )
     return True
 
 
 def record_candidate_selection(
     issueid, candidate_url, variant, size, link_type, database=None,
-    only_if_empty=False,
+    only_if_empty=False, path_url=None,
 ):
     database = ensure_schema(database)
     attempt = active_upgrade(issueid, database)
@@ -629,6 +918,10 @@ def record_candidate_selection(
         '[QUALITY-UPGRADE] Selected %s candidate (%s) for IssueID %s via %s.',
         variant, str(size or 'unknown size').strip(), issueid, link_type,
     )
+    if path_url:
+        record_candidate_path_outcome(
+            issueid, path_url, 'selected', database=database
+        )
     return True
 
 
@@ -637,14 +930,29 @@ def download_failed(issueid, reason, database=None):
     attempt = active_upgrade(issueid, database)
     if not attempt:
         return False
+    path_state = candidate_path_summary(
+        issueid, attempt['candidate_url'], database
+    )['status']
+    state = {
+        'live_unhandled': 'live_unhandled',
+        'temporary': 'temporary',
+        'available': 'paths_available',
+    }.get(path_state, 'download_failed')
+    final_reason = str(reason)
+    if state == 'live_unhandled':
+        final_reason += '; a live GetComics path remains but has no native downloader'
+    elif state == 'temporary':
+        final_reason += '; a GetComics path remains temporarily unavailable'
+    elif state == 'paths_available':
+        final_reason += '; another native GetComics path remains available'
     database.action(
-        "UPDATE quality_upgrade_attempts SET state='download_failed',reason=?,finished_at=? WHERE id=?",
-        [str(reason), _now(), attempt['id']],
+        'UPDATE quality_upgrade_attempts SET state=?,reason=?,finished_at=? WHERE id=?',
+        [state, final_reason, _now(), attempt['id']],
     )
     database.action(
-        "UPDATE library_quality SET automation_status='download_failed' "
+        'UPDATE library_quality SET automation_status=? '
         "WHERE IssueID=? AND present=1",
-        [str(issueid)],
+        [state, str(issueid)],
     )
     _discard_backup(attempt['backup_path'])
     _restore_downloaded(issueid, database)
@@ -757,6 +1065,12 @@ def monitor(force_scan=False, discover=True, auto=None, context=None, database=N
         result['scan'] = scan_library(context=context, database=database)
     if discover:
         result['discovery'] = discover_candidates(database)
+        result['paths'] = refresh_candidate_paths(
+            database=database,
+            limit=250,
+            force=force_scan,
+            context=context,
+        )
     should_auto = config['auto_upgrade'] if auto is None else bool(auto)
     queued = []
     if should_auto:
@@ -793,4 +1107,43 @@ def snapshot(database=None, limit=1000):
     rows = [dict(row) for row in database.select("SELECT * FROM library_quality WHERE present=1 AND upgrade_action IN ('repair_first','upgrade_first','upgrade_likely','compare_release') ORDER BY CASE upgrade_action WHEN 'repair_first' THEN 0 WHEN 'upgrade_first' THEN 1 WHEN 'upgrade_likely' THEN 2 ELSE 3 END,available_count DESC,median_short_edge ASC LIMIT ?", [int(limit)])]
     latest = database.selectone('SELECT * FROM quality_scan_runs ORDER BY id DESC LIMIT 1').fetchone()
     attempts = [dict(row) for row in database.select('SELECT * FROM quality_upgrade_attempts ORDER BY id DESC LIMIT 50')]
-    return {'settings': settings(database), 'tier_counts': counts, 'action_counts': actions, 'candidates': rows, 'latest_scan': dict(latest) if latest else None, 'attempts': attempts, 'generated_at': _now()}
+    paths = [dict(row) for row in database.select(
+        'SELECT * FROM quality_candidate_paths ORDER BY checked_at DESC,id DESC'
+    )]
+    by_candidate = {}
+    by_issue = {}
+    path_counts = Counter()
+    for path in paths:
+        path['effective_state'] = _candidate_path_effective_state(path)
+        path_counts[path['effective_state']] += 1
+        by_candidate.setdefault(
+            (str(path['IssueID']), str(path['candidate_url']).rstrip('/')),
+            [],
+        ).append(path)
+        by_issue.setdefault(str(path['IssueID']), []).append(path)
+    for row in rows:
+        row['candidate_paths'] = by_candidate.get(
+            (
+                str(row.get('IssueID')),
+                str(row.get('candidate_url') or '').rstrip('/'),
+            ),
+            [],
+        )
+    for attempt in attempts:
+        attempt['candidate_paths'] = by_candidate.get(
+            (
+                str(attempt.get('IssueID')),
+                str(attempt.get('candidate_url') or '').rstrip('/'),
+            ),
+            by_issue.get(str(attempt.get('IssueID')), []),
+        )
+    return {
+        'settings': settings(database),
+        'tier_counts': counts,
+        'action_counts': actions,
+        'path_counts': dict(path_counts),
+        'candidates': rows,
+        'latest_scan': dict(latest) if latest else None,
+        'attempts': attempts,
+        'generated_at': _now(),
+    }

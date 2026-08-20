@@ -3679,6 +3679,16 @@ class WebInterface(object):
         return json.dumps({'status': 'queued' if queued else 'running'})
     qualityDiscover.exposed = True
 
+    def qualityProbePaths(self, IssueID=None):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Path checks require POST')
+        if not IssueID:
+            raise cherrypy.HTTPError(400, 'IssueID is required')
+        return json.dumps(quality.refresh_candidate_paths(
+            issueid=IssueID, limit=1, force=True
+        ))
+    qualityProbePaths.exposed = True
+
     def qualitySettings(self, **kwargs):
         if cherrypy.request.method != 'POST':
             raise cherrypy.HTTPError(405, 'Quality settings require POST')

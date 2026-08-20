@@ -835,6 +835,243 @@ def _is_read_online_anchor(anchor):
     return str(anchor.get('title', '')).strip().casefold() == 'read online'
 
 
+def _release_variant(label):
+    label = str(label or '')
+    if re.search(r'hd[ -]?upscaled', label, re.I):
+        return 'HD-Upscaled'
+    if re.search(r'sd[ -]?digital', label, re.I):
+        return 'SD-Digital'
+    if re.search(r'hd[ -]?digital', label, re.I):
+        return 'HD-Digital'
+    return 'normal'
+
+
+def _availability_timestamp():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def _response_excerpt(response, limit=512 * 1024):
+    """Read enough of a landing page to classify it without fetching a file."""
+    chunks = []
+    total = 0
+    try:
+        iterator = response.iter_content(chunk_size=64 * 1024)
+    except AttributeError:
+        return str(getattr(response, 'text', '') or '')[:limit]
+    for chunk in iterator:
+        if not chunk:
+            continue
+        remaining = limit - total
+        chunks.append(chunk[:remaining])
+        total += min(len(chunk), remaining)
+        if total >= limit:
+            break
+    encoding = getattr(response, 'encoding', None) or 'utf-8'
+    return b''.join(chunks).decode(encoding, errors='replace')
+
+
+def _probe_terabox_path(session, wrapper_url, headers=None, timeout=20):
+    """Classify a TeraBox landing page without attempting an archive download."""
+    checked_at = _availability_timestamp()
+    try:
+        response = session.get(
+            wrapper_url,
+            headers=headers,
+            timeout=timeout,
+            allow_redirects=True,
+            stream=True,
+        )
+    except requests.RequestException as error:
+        return {
+            'availability_state': 'temporary',
+            'reason': 'TeraBox route check failed: %s' % error,
+            'checked_at': checked_at,
+        }
+
+    try:
+        status = int(response.status_code)
+        target_url = str(getattr(response, 'url', '') or wrapper_url)
+        target_host = (urllib.parse.urlparse(target_url).hostname or '').lower()
+        result = {
+            'target_url': target_url,
+            'target_host': target_host,
+            'checked_at': checked_at,
+        }
+        if status in (404, 410):
+            result.update({
+                'availability_state': 'dead',
+                'reason': 'TeraBox route returned HTTP %s' % status,
+            })
+            return result
+        if status == 429 or status >= 500:
+            result.update({
+                'availability_state': 'temporary',
+                'reason': 'TeraBox route returned HTTP %s' % status,
+            })
+            return result
+        if status < 200 or status >= 400:
+            result.update({
+                'availability_state': 'temporary',
+                'reason': 'TeraBox route returned HTTP %s' % status,
+            })
+            return result
+
+        excerpt = _response_excerpt(response).casefold()
+        dead_markers = (
+            'this link has expired',
+            'link has expired',
+            'file does not exist',
+            'file has been deleted',
+            'share link is invalid',
+            'the shared files have been canceled',
+        )
+        if any(marker in excerpt for marker in dead_markers):
+            result.update({
+                'availability_state': 'dead',
+                'reason': 'TeraBox reports that the shared file is unavailable',
+            })
+        elif any(
+            target_host == domain or target_host.endswith('.' + domain)
+            for domain in (
+                'terabox.com', 'terabox.app', '1024tera.com',
+                '1024terabox.com', 'dubox.com'
+            )
+        ):
+            result.update({
+                'availability_state': 'live',
+                'reason': 'TeraBox landing page is reachable',
+            })
+        else:
+            result.update({
+                'availability_state': 'advertised',
+                'reason': (
+                    'GetComics route is reachable but its TeraBox target was '
+                    'not independently confirmed'
+                ),
+            })
+        return result
+    finally:
+        response.close()
+
+
+def inspect_release_paths(candidate_url, session=None, headers=None, timeout=20):
+    """Return every advertised route and its independently observed state.
+
+    This is deliberately read-only. Native routes are recorded as advertised;
+    TeraBox is additionally checked through its landing page because Mylar has
+    no native TeraBox downloader and previously flattened that distinction into
+    an incorrect ``not_available`` result.
+    """
+    request_session = session or requests.Session()
+    own_session = session is None
+    checked_at = _availability_timestamp()
+    try:
+        try:
+            response = request_session.get(
+                candidate_url,
+                headers=headers,
+                timeout=timeout,
+            )
+        except requests.RequestException as error:
+            return {
+                'success': False,
+                'status': 'temporary',
+                'reason': 'GetComics page check failed: %s' % error,
+                'paths': [],
+            }
+        try:
+            if response.status_code in (404, 410):
+                return {
+                    'success': False,
+                    'status': 'dead',
+                    'reason': 'GetComics page returned HTTP %s'
+                    % response.status_code,
+                    'paths': [],
+                }
+            if response.status_code == 429 or response.status_code >= 500:
+                return {
+                    'success': False,
+                    'status': 'temporary',
+                    'reason': 'GetComics page returned HTTP %s'
+                    % response.status_code,
+                    'paths': [],
+                }
+            if response.status_code < 200 or response.status_code >= 400:
+                return {
+                    'success': False,
+                    'status': 'temporary',
+                    'reason': 'GetComics page returned HTTP %s'
+                    % response.status_code,
+                    'paths': [],
+                }
+            soup = BeautifulSoup(response.text, 'html.parser')
+        finally:
+            response.close()
+
+        paths = []
+        variant = 'normal'
+        advertised_size = ''
+        for paragraph in soup.find_all('p'):
+            text = paragraph.get_text(' ', strip=True)
+            linkage = paragraph.find('div', {'class': 'aio-pulse'})
+            if linkage is None:
+                if all(marker in text for marker in ('Language', 'Year', 'Size')):
+                    variant = _release_variant(text)
+                    size_match = re.search(
+                        r'\bSize\s*:\s*(\d+(?:\.\d+)?\s*(?:KB|MB|GB))',
+                        text,
+                        re.I,
+                    )
+                    advertised_size = size_match.group(1) if size_match else ''
+                continue
+
+            anchor = paragraph.find('a', href=True)
+            if anchor is None or _is_read_online_anchor(anchor):
+                continue
+            wrapper_url = urllib.parse.urljoin(candidate_url, anchor['href'])
+            site = _getcomics_anchor_site(anchor)
+            marker = '%s %s' % (
+                anchor.get('title', ''), anchor.get_text(' ', strip=True)
+            )
+            host = site or ('unrecognized: %s' % marker.strip().casefold())
+            link_type = link_type_for_site(site) if site else None
+            native_supported = link_type in GETCOMICS_NATIVE_LINK_TYPES
+            path = {
+                'variant': variant,
+                'size': advertised_size,
+                'host': host,
+                'link_type': link_type,
+                'wrapper_url': wrapper_url,
+                'native_supported': native_supported,
+                'availability_state': 'advertised',
+                'reason': (
+                    'advertised by GetComics'
+                    if native_supported
+                    else 'advertised but no native Mylar downloader is configured'
+                ),
+                'checked_at': checked_at,
+            }
+            if link_type == 'GC-Terabox':
+                path.update(
+                    _probe_terabox_path(
+                        request_session,
+                        wrapper_url,
+                        headers=headers,
+                        timeout=timeout,
+                    )
+                )
+            paths.append(path)
+        return {
+            'success': True,
+            'status': 'available' if paths else 'not_available',
+            'reason': None if paths else 'GetComics page has no download paths',
+            'paths': paths,
+        }
+    finally:
+        if own_session:
+            request_session.close()
+
+
 def _without_failed_getcomics_links(downloads, link_type_failure):
     """Remove exact mirrors already tried by the current DDL queue item.
 
@@ -955,16 +1192,36 @@ def _record_quality_options(issueid, mainlink, valid_links):
     try:
         from mylar import quality
         options = []
+        paths = []
         for section_key, section in valid_links.items():
             links = section.get('links') or []
             if not links:
                 continue
+            variant = section.get('variant') or section_key.split('#', 1)[0]
             options.append({
-                'variant': section.get('variant') or section_key.split('#', 1)[0],
+                'variant': variant,
                 'size': section.get('size') or links[0].get('size'),
                 'hosts': [link.get('site') for link in links if link.get('site')],
             })
-        quality.record_candidate_options(issueid, mainlink, options)
+            for link in links:
+                link_type = link_type_for_site(link.get('site'))
+                paths.append({
+                    'variant': variant,
+                    'size': section.get('size') or link.get('size'),
+                    'host': link.get('site'),
+                    'link_type': link_type,
+                    'wrapper_url': link.get('links'),
+                    'native_supported': link_type in GETCOMICS_NATIVE_LINK_TYPES,
+                    'availability_state': 'advertised',
+                    'reason': (
+                        'advertised by GetComics'
+                        if link_type in GETCOMICS_NATIVE_LINK_TYPES
+                        else 'advertised but no native Mylar downloader is configured'
+                    ),
+                })
+        quality.record_candidate_options(
+            issueid, mainlink, options, paths=paths
+        )
     except Exception as error:
         logger.warn(
             '[QUALITY-UPGRADE] Unable to record advertised variants: %s', error
@@ -982,6 +1239,7 @@ def _record_quality_selection(issueid, mainlink, link, only_if_empty=False):
             link.get('size'),
             link_type_for_site(link.get('site')),
             only_if_empty=only_if_empty,
+            path_url=link.get('links'),
         )
     except Exception as error:
         logger.warn(

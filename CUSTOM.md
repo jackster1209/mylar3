@@ -194,6 +194,20 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   Quality comparison view. When a page offers HD-Digital, mirror retries remain
   restricted to that source release and never fall through to SD-Digital or an
   upscaled file. Unlabelled releases can still pass the measured final gate.
+- Every advertised GetComics mirror is also persisted as an independent path,
+  including its exact wrapper URL, host, variant, advertised size, native
+  downloader support, availability observation, and last download outcome.
+  Native failures, temporary throttling, dead links, reachable TeraBox landing
+  pages, and other externally handled paths therefore remain distinct instead
+  of collapsing into a single `not_available` result. A provider search cannot
+  close an upgrade as unavailable while a native, temporary, or advertised
+  external route remains, and vanished page links are retired on recheck.
+- The daily quality monitor rotates through stale GetComics candidates and
+  rechecks their route inventory without queueing downloads. The Quality page
+  shows each path and its effective state, counts externally handled routes,
+  filters them separately, and provides an issue-scoped **Check paths** action.
+  Automatic upgrades remain limited to native paths and the existing verified
+  HD/identity/archive replacement gates.
 - Repeated unlabelled releases on one GetComics page remain separate candidate
   groups, including their own sizes and mirrors. Automatic comparison chooses
   the largest advertised group, so a smaller release's host cannot be

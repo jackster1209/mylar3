@@ -22,6 +22,24 @@ _RATE_LIMIT_GUARD = threading.Lock()
 _STUCK_ALERTED = set()
 
 
+def _record_quality_path(item, state, reason=None, database=None):
+    """Persist one exact route outcome when this is a quality upgrade."""
+    try:
+        from mylar import quality
+        quality.record_candidate_path_outcome(
+            item.get('issueid'),
+            item.get('link'),
+            state,
+            reason=reason,
+            database=database,
+        )
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Unable to record candidate path state: %s',
+            error,
+        )
+
+
 def _extend_rate_limit_backoff(seconds):
     """Extend the process-wide DDL cooldown and return its deadline."""
     global _RATE_LIMIT_UNTIL
@@ -883,6 +901,13 @@ def _ddl_worker(queue, link_type_failure):
 
             if ddzstat.get('transient'):
                 retry_after = ddzstat.get('retry_after', 120)
+                _record_quality_path(
+                    item,
+                    'temporary',
+                    reason='download route requested a retry in %s seconds'
+                    % retry_after,
+                    database=myDB,
+                )
                 myDB.upsert(
                     'ddl_info',
                     {
@@ -950,6 +975,12 @@ def _ddl_worker(queue, link_type_failure):
                 ddzstat['link_type_failure'] = item['link_type']
 
             if ddzstat['success'] is True:
+                _record_quality_path(
+                    item,
+                    'completed',
+                    reason='archive downloaded successfully',
+                    database=myDB,
+                )
                 tdnow = datetime.datetime.now()
                 nval = {'status':  'Completed',
                         'updated_date': tdnow.strftime('%Y-%m-%d %H:%M')}
@@ -1008,6 +1039,12 @@ def _ddl_worker(queue, link_type_failure):
                 ddl_cleanup(item['id'])
             else:
                 if item['site'] == 'DDL(GetComics)':
+                    _record_quality_path(
+                        item,
+                        'failed',
+                        reason='download attempt failed for this exact route',
+                        database=myDB,
+                    )
                     try:
                         ltf = ddzstat['links_exhausted']
                     except KeyError:

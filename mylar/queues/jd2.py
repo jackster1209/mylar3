@@ -10,6 +10,23 @@ from mylar import db
 from mylar.downloaders.jdownloader2 import JDownloader2
 
 
+def _record_quality_path(myDB, item, state, reason):
+    try:
+        from mylar import quality
+        quality.record_candidate_path_outcome(
+            item.get('issueid'),
+            item.get('link'),
+            state,
+            reason=reason,
+            database=myDB,
+        )
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Unable to record JD2 candidate path state: %s',
+            error,
+        )
+
+
 def _finalize_failed_job(myDB, item, record_id, job_status):
     myDB.upsert(
         'ddl_info',
@@ -23,6 +40,12 @@ def _finalize_failed_job(myDB, item, record_id, job_status):
     if not issueid:
         return False
     from mylar import quality
+    _record_quality_path(
+        myDB,
+        item,
+        'failed',
+        'JDownloader reported terminal failure: %s' % job_status,
+    )
     if quality.download_failed(
         issueid,
         'JDownloader reported terminal failure: %s' % job_status,
@@ -173,6 +196,12 @@ def jd2_queue_monitor(queue):
                         continue
 
                     if job_status in completed_states:
+                        _record_quality_path(
+                            myDB,
+                            item,
+                            'completed',
+                            'JDownloader completed the route',
+                        )
                         myDB.upsert(
                                 'ddl_info',
                                 {

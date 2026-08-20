@@ -171,7 +171,9 @@ def test_repeated_release_sections_keep_canonical_variant_and_distinct_options(m
     recorded = {}
     monkeypatch.setattr(
         'mylar.quality.record_candidate_options',
-        lambda issueid, url, options: recorded.update(options=options),
+        lambda issueid, url, options, paths=None: recorded.update(
+            options=options, paths=paths
+        ),
     )
 
     getcomics._record_quality_options('123', 'https://example.test/12', sections)
@@ -181,6 +183,67 @@ def test_repeated_release_sections_keep_canonical_variant_and_distinct_options(m
         {'variant': 'normal', 'size': '51 MB', 'hosts': ['datanodes']},
         {'variant': 'normal', 'size': '20 MB', 'hosts': ['rootz']},
     ]
+    assert [path['host'] for path in recorded['paths']] == [
+        'datanodes', 'rootz'
+    ]
+
+
+@pytest.mark.unit
+def test_release_path_inspection_keeps_native_and_live_terabox_distinct():
+    release_html = '''
+      <p style="text-align: center;">Example HD-Digital |
+        Language: English | Year: 2026 | Size: 84 MB</p>
+      <p style="text-align: center;"><div class="aio-pulse">
+        <a title="PIXELDRAIN" href="https://getcomics.info/pixel">PixelDrain</a>
+      </div></p>
+      <p style="text-align: center;"><div class="aio-pulse">
+        <a title="TERABOX" href="https://getcomics.info/tera">TeraBox</a>
+      </div></p>
+    '''
+
+    class Response:
+        def __init__(self, url, text, status=200):
+            self.url = url
+            self.text = text
+            self.status_code = status
+            self.encoding = 'utf-8'
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(self.status_code)
+
+        def iter_content(self, chunk_size=None):
+            yield self.text.encode()
+
+        def close(self):
+            pass
+
+    class Session:
+        def get(self, url, **kwargs):
+            if url == 'https://getcomics.org/example/':
+                return Response(url, release_html)
+            assert url == 'https://getcomics.info/tera'
+            return Response(
+                'https://www.terabox.com/sharing/link?surl=abc',
+                '<title>Example 001 (2026) (Digital).cbz</title>',
+            )
+
+    result = getcomics.inspect_release_paths(
+        'https://getcomics.org/example/', session=Session()
+    )
+
+    assert result['success'] is True
+    assert [path['link_type'] for path in result['paths']] == [
+        'GC-Pixel', 'GC-Terabox'
+    ]
+    native, terabox = result['paths']
+    assert native['native_supported'] is True
+    assert native['availability_state'] == 'advertised'
+    assert native['variant'] == 'HD-Digital'
+    assert native['size'] == '84 MB'
+    assert terabox['native_supported'] is False
+    assert terabox['availability_state'] == 'live'
+    assert terabox['target_host'] == 'www.terabox.com'
 
 
 @pytest.mark.unit
