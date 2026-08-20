@@ -357,6 +357,44 @@ def test_discovery_uses_metadata_complete_copy_for_duplicate_issueid():
     assert duplicate['automation_status'] == 'available'
 
 
+def test_discovery_routes_low_duplicate_to_better_local_copy():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics','https://example/wrong',"
+        "'Example #1 (2025)','example 1 2025','2025-01-01')"
+    )
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'series': 'Example', 'issue_number': '1',
+            'year': '', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'compare_release', 'median_short_edge': 1280,
+        },
+        {'path': '/comics/Example/Example #1.cbz'},
+    )
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'series': 'Example', 'issue_number': '1',
+            'year': '2024', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'probably_keep', 'median_short_edge': 1920,
+        },
+        {'path': '/comics/Example/Example 1 (2024).cbz'},
+    )
+
+    result = quality.discover_candidates(database)
+
+    assert result['checked'] == 1
+    assert result['available'] == 0
+    rows = database.select(
+        'SELECT automation_status,available_count FROM library_quality'
+    )
+    assert {(row['automation_status'], row['available_count']) for row in rows} == {
+        ('local_duplicate', 0),
+    }
+
+
 def test_discovery_rotates_to_another_release_during_variant_cooldown():
     database = Database()
     quality.ensure_schema(database)

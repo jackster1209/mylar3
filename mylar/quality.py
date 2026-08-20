@@ -365,12 +365,18 @@ def discover_candidates(database=None):
     if config['include_compare']:
         actions.append('compare_release')
     marks = ','.join('?' for _ in actions)
+    candidate_issueids = (
+        "SELECT IssueID FROM library_quality WHERE present=1 "
+        "AND IssueID IS NOT NULL AND scan_status='ok' "
+        "AND path NOT LIKE '%%/StoryArcs/%%' AND upgrade_action IN (%s)"
+        % marks
+    )
     rows = database.select(
         "SELECT * FROM library_quality WHERE present=1 AND IssueID IS NOT NULL "
         "AND scan_status='ok' AND path NOT LIKE '%%/StoryArcs/%%' "
-        "AND upgrade_action IN (%s) ORDER BY IssueID, "
+        "AND IssueID IN (%s) ORDER BY IssueID, "
         "CASE WHEN year IS NULL OR TRIM(year)='' THEN 1 ELSE 0 END, "
-        "scanned_at DESC" % marks,
+        "median_short_edge DESC,scanned_at DESC" % candidate_issueids,
         actions,
     )
     available = 0
@@ -383,6 +389,16 @@ def discover_candidates(database=None):
             continue
         seen_issueids.add(issueid)
         checked_count += 1
+        if row['upgrade_action'] not in actions:
+            database.action(
+                "UPDATE library_quality SET last_checked_at=?,available_count=0,"
+                "candidate_title=NULL,candidate_url=NULL,candidate_provider=NULL,"
+                "candidate_variant=NULL,candidate_bytes=NULL,"
+                "candidate_options_json=NULL,automation_status='local_duplicate' "
+                "WHERE IssueID=? AND present=1 AND path NOT LIKE '%/StoryArcs/%'",
+                [checked, issueid],
+            )
+            continue
         series = _normalize(row['series'])
         tokens = [token for token in series.split() if len(token) > 2][:3]
         candidates = []

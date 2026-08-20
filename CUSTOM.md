@@ -207,6 +207,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   across same-library duplicates. Provider outcomes therefore cannot leave a
   stale duplicate available to retry the same dead or wrong-volume release
   while the tracked library copy remains the replacement target.
+- When one local copy of an IssueID is already a higher-quality keeper,
+  discovery routes lower same-library duplicates to `local_duplicate` instead
+  of searching a provider or matching a newer volume with the same issue
+  number.
 
 ## Notifications and operator signals
 
