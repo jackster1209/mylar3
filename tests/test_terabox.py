@@ -16,10 +16,9 @@ class FakeDB:
 
 
 class RedirectResponse:
-    status_code = 302
-    headers = {
-        'Location': 'https://www.terabox.app/sharing/link?surl=example'
-    }
+    def __init__(self, status_code=302, location=None):
+        self.status_code = status_code
+        self.headers = {'Location': location} if location else {}
 
     def close(self):
         pass
@@ -29,8 +28,12 @@ class Session:
     def __init__(self):
         self.proxies = {}
 
-    def get(self, *args, **kwargs):
-        return RedirectResponse()
+    def get(self, url, *args, **kwargs):
+        if 'getcomics.org' in url:
+            return RedirectResponse(
+                location='https://www.terabox.app/sharing/link?surl=example'
+            )
+        return RedirectResponse(status_code=200)
 
 
 def _archive_bytes(path):
@@ -46,6 +49,41 @@ def test_safe_share_url_is_restricted_to_official_https_hosts():
     assert terabox._safe_share_url('http://www.terabox.app/s/abc') is None
     assert terabox._safe_share_url('https://terabox.app.evil.test/s/abc') is None
     assert terabox._safe_share_url('https://user:pass@terabox.app/s/abc') is None
+
+
+def test_share_resolver_follows_allowlisted_intermediate_to_official_host():
+    class ChainedSession:
+        def get(self, url, **kwargs):
+            host = terabox.urllib.parse.urlparse(url).hostname
+            if host == 'getcomics.org':
+                return RedirectResponse(
+                    location='https://teraboxapp.com/s/opaque'
+                )
+            if host == 'teraboxapp.com':
+                return RedirectResponse(
+                    location='https://www.1024tera.com/s/final'
+                )
+            return RedirectResponse(status_code=200)
+
+    assert terabox._resolved_share_url(
+        'https://getcomics.org/dls/wrapper', ChainedSession()
+    ) == 'https://www.1024tera.com/s/final'
+
+
+def test_share_resolver_rejects_untrusted_redirect_before_requesting_it():
+    class EvilSession:
+        def __init__(self):
+            self.calls = []
+
+        def get(self, url, **kwargs):
+            self.calls.append(url)
+            return RedirectResponse(location='https://example.test/private')
+
+    session = EvilSession()
+    assert terabox._resolved_share_url(
+        'https://getcomics.org/dls/wrapper', session
+    ) is None
+    assert session.calls == ['https://getcomics.org/dls/wrapper']
 
 
 def test_select_file_requires_one_exact_bounded_comic():

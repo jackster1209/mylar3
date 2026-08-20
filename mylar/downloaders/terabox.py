@@ -31,6 +31,13 @@ ALLOWED_HOSTS = {
     'terafileshare.com', 'www.terafileshare.com',
     'terasharelink.com', 'www.terasharelink.com',
 }
+GETCOMICS_WRAPPER_HOSTS = {
+    'getcomics.org', 'www.getcomics.org',
+    'getcomics.info', 'www.getcomics.info',
+}
+REDIRECT_INTERMEDIATE_HOSTS = {
+    'teraboxapp.com', 'www.teraboxapp.com',
+}
 
 
 def config_home():
@@ -63,6 +70,21 @@ def _safe_share_url(url):
     if (
         parsed.scheme != 'https'
         or parsed.hostname not in ALLOWED_HOSTS
+        or parsed.username
+        or parsed.password
+    ):
+        return None
+    return parsed.geturl()
+
+
+def _safe_redirect_url(url, allowed_hosts):
+    try:
+        parsed = urllib.parse.urlparse(str(url))
+    except (TypeError, ValueError):
+        return None
+    if (
+        parsed.scheme != 'https'
+        or parsed.hostname not in allowed_hosts
         or parsed.username
         or parsed.password
     ):
@@ -146,18 +168,34 @@ def _select_file(entries):
 
 def _resolved_share_url(wrapper_url, session=None):
     request_session = session or requests.Session()
-    response = request_session.get(
-        wrapper_url,
-        allow_redirects=False,
-        headers={'User-Agent': 'mylar3-terabox/1.0'},
-        timeout=(30, 30),
+    current = _safe_redirect_url(wrapper_url, GETCOMICS_WRAPPER_HOSTS)
+    if current is None:
+        return None
+    redirect_hosts = (
+        ALLOWED_HOSTS | GETCOMICS_WRAPPER_HOSTS | REDIRECT_INTERMEDIATE_HOSTS
     )
-    try:
-        if response.status_code not in (301, 302, 303, 307, 308):
+    for _ in range(6):
+        response = request_session.get(
+            current,
+            allow_redirects=False,
+            headers={'User-Agent': 'mylar3-terabox/1.0'},
+            timeout=(30, 30),
+        )
+        try:
+            if response.status_code in (301, 302, 303, 307, 308):
+                target = urllib.parse.urljoin(
+                    current, response.headers.get('Location') or ''
+                )
+                current = _safe_redirect_url(target, redirect_hosts)
+                if current is None:
+                    return None
+                continue
+            if 200 <= response.status_code < 300:
+                return _safe_share_url(current)
             return None
-        return _safe_share_url(response.headers.get('Location'))
-    finally:
-        response.close()
+        finally:
+            response.close()
+    return None
 
 
 class TeraBox(object):
