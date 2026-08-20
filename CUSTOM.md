@@ -255,6 +255,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   For a page advertising disjoint ranges, the direct candidate handoff selects
   the one range containing the requested issue. This lets the known canonical
   page bypass a redundant provider search without widening pack membership.
+  Exact issue discovery accepts both Mylar's stored cover-date year and release-
+  date year, covering January issues released the previous November or
+  December. Series, issue number, and all final archive/ComicVine gates remain
+  mandatory. Slug reconstruction likewise preserves provider year ranges so
+  historical multi-year packs are checked against the real bounded span.
 - Quality upgrade searches consume their already-validated GetComics candidate
   page before any year-scoped catalog lookup or provider search. This keeps
   later-published complete runs from being missed by the issue year and avoids

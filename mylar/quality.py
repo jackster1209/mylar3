@@ -394,7 +394,7 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
     return suppressed
 
 
-def _release_matches(row, title):
+def _release_matches(row, title, match_years=None):
     if re.search(r'\b\d+\s*[-–—]\s*\d+\b', str(title or '')):
         return False
     if re.search(r'\b(?:collection|omnibus|compendium|tpb|annuals)\b', str(title or ''), re.I):
@@ -431,8 +431,12 @@ def _release_matches(row, title):
         )
     if not issue_matches:
         return False
-    year = str(row['year'] or '')[:4]
-    return not year or year in normalized
+    years = {
+        str(year)[:4] for year in (
+            match_years if match_years is not None else [row['year']]
+        ) if re.fullmatch(r'(?:19|20)\d{2}', str(year)[:4])
+    }
+    return not years or any(year in normalized for year in years)
 
 
 def _pack_title_labels(title, source_url):
@@ -456,6 +460,11 @@ def _pack_title_labels(title, source_url):
             flags=re.IGNORECASE,
         )
         slug = re.sub(
+            r'(?<!\d)((?:19|20)\d{2})-((?:19|20)\d{2})(?!\d)',
+            r'\1–\2',
+            slug,
+        )
+        slug = re.sub(
             r'(?<!\d)(\d{1,3})-(\d{1,3})(?!\d)',
             r'#\1–\2',
             slug,
@@ -465,7 +474,9 @@ def _pack_title_labels(title, source_url):
     return labels
 
 
-def _pack_release_matches(row, title, source_url, comic_version=None):
+def _pack_release_matches(
+    row, title, source_url, comic_version=None, match_years=None
+):
     """Match only a bounded issue archive containing the requested issue."""
     issue = str(row['issue_number'] or '').strip()
     if not re.fullmatch(r'0*\d+', issue):
@@ -491,12 +502,19 @@ def _pack_release_matches(row, title, source_url, comic_version=None):
             not expected_volume or str(pack['volume']) != expected_volume
         ):
             continue
-        requested_year = str(row['year'] or '')[:4]
+        requested_years = {
+            str(year)[:4] for year in (
+                match_years if match_years is not None else [row['year']]
+            ) if re.fullmatch(r'(?:19|20)\d{2}', str(year)[:4])
+        }
         pack_years = re.findall(r'(?:19|20)\d{2}', str(pack['year'] or ''))
-        if re.fullmatch(r'(?:19|20)\d{2}', requested_year) and pack_years:
+        if requested_years and pack_years:
             first_year = int(pack_years[0])
             last_year = int(pack_years[-1])
-            if not first_year <= int(requested_year) <= last_year:
+            if not any(
+                first_year <= int(year) <= last_year
+                for year in requested_years
+            ):
                 continue
         ranges = getcomics._issue_ranges_from_release(pack['normalized'])
         if any(requested in issue_range for issue_range in ranges):
@@ -512,6 +530,29 @@ def _comic_version(database, comicid):
     except Exception:
         return None
     return row['ComicVersion'] if row else None
+
+
+def _issue_match_years(database, issueid, fallback=None):
+    """Return authoritative cover and release years for one tracked issue."""
+    years = {str(fallback or '')[:4]}
+    for table in ('issues', 'annuals'):
+        try:
+            row = database.selectone(
+                'SELECT IssueDate,ReleaseDate FROM %s WHERE IssueID=? LIMIT 1'
+                % table,
+                [str(issueid)],
+            ).fetchone()
+        except Exception:
+            row = None
+        if row:
+            years.update((
+                str(row['IssueDate'] or '')[:4],
+                str(row['ReleaseDate'] or '')[:4],
+            ))
+    return {
+        year for year in years
+        if re.fullmatch(r'(?:19|20)\d{2}', year)
+    }
 
 
 def _cached_pack_extraction(database, candidate_url):
@@ -678,14 +719,16 @@ def discover_candidates(database=None):
         if tokens:
             query = 'SELECT provider,source_url,title,published_date FROM provider_catalog WHERE ' + ' AND '.join('normalized_title LIKE ?' for _ in tokens) + ' ORDER BY published_date DESC LIMIT 1250'
             candidates = database.select(query, ['%%%s%%' % token for token in tokens])
+        match_years = _issue_match_years(database, issueid, row['year'])
         exact_matches = [
-            item for item in candidates if _release_matches(row, item['title'])
+            item for item in candidates
+            if _release_matches(row, item['title'], match_years)
         ]
         version = _comic_version(database, row['ComicID'])
         pack_matches = [
             item for item in candidates
             if _pack_release_matches(
-                row, item['title'], item['source_url'], version
+                row, item['title'], item['source_url'], version, match_years
             )
         ]
         suppressed = _recent_candidate_attempts(

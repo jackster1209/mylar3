@@ -291,6 +291,67 @@ def test_quality_pack_match_requires_exact_bounded_issue_run():
         'https://getcomics.org/marvel/fantastic-four-vol-3-1-70-500-611-extras/',
         'v3',
     )
+
+
+def test_exact_release_accepts_authoritative_release_year():
+    row = {
+        'series': 'Batman and Robin', 'issue_number': '3', 'year': '2024'
+    }
+
+    assert quality._release_matches(
+        row, 'Batman and Robin #3 (2023)', {'2023', '2024'}
+    )
+    assert not quality._release_matches(
+        row, 'Batman and Robin #3 (2009)', {'2023', '2024'}
+    )
+
+
+def test_discovery_uses_release_year_when_cover_year_rolls_over():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action('ALTER TABLE issues ADD COLUMN IssueDate TEXT')
+    database.action('ALTER TABLE issues ADD COLUMN ReleaseDate TEXT')
+    database.action(
+        "INSERT INTO issues(IssueID,ComicID,Location,Status,IssueDate,ReleaseDate) "
+        "VALUES('123','10','example.cbz','Downloaded','2024-01-01','2023-11-14')"
+    )
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'ComicID': '10',
+            'series': 'Batman and Robin', 'issue_number': '3',
+            'year': '2024', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'compare_release',
+        },
+        {'path': '/comics/batman-and-robin-3.cbz'},
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics',"
+        "'https://example/batman-and-robin-3-2023/',"
+        "'Batman and Robin #3 (2023)',"
+        "'batman and robin 3 2023','2023-12-18')"
+    )
+
+    result = quality.discover_candidates(database)
+    row = database.selectone(
+        'SELECT candidate_url,automation_status FROM library_quality'
+    ).fetchone()
+
+    assert result['available'] == 1
+    assert row['candidate_url'].endswith('batman-and-robin-3-2023/')
+    assert row['automation_status'] == 'available'
+
+
+def test_pack_match_accepts_any_authoritative_issue_year():
+    row = {
+        'series': 'Example', 'issue_number': '3', 'year': '2024'
+    }
+
+    assert quality._pack_release_matches(
+        row, 'Example #1-6 (2023)',
+        'https://getcomics.org/example/example-1-6-2023/',
+        match_years={'2023', '2024'},
+    )
     assert not quality._pack_release_matches(
         {'series': 'Fantastic Four', 'issue_number': '611', 'year': '2012'},
         'Fantastic Four Vol. 3 1-70, 500-611 + Extras (1998-2012)',
@@ -314,7 +375,7 @@ def test_pack_slug_preserves_volume_before_restoring_issue_ranges():
     )
 
     assert labels[1] == (
-        'fantastic four vol 3 #1–70 #500–611 annuals 1998 2012'
+        'fantastic four vol 3 #1–70 #500–611 annuals 1998–2012'
     )
 
 
