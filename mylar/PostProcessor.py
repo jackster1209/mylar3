@@ -258,6 +258,31 @@ def _ddl_pack_issue_bounds(pack_numbers):
     return (min(first, last), max(first, last))
 
 
+def _ddl_single_archive_collection_evidence(source_name, expected_bounds):
+    """Return whether one archive positively identifies itself as a collection.
+
+    A provider page can advertise a range while each underlying link is one
+    named book.  Absence of a trailing issue number is therefore not evidence
+    that the downloaded file contains the whole range.  Require either the
+    expected issue range in the actual filename or explicit collection wording
+    before one validated file may satisfy sibling IssueIDs.
+    """
+    if not source_name or expected_bounds is None:
+        return False
+    source_bounds = _ddl_pack_issue_bounds(source_name)
+    if source_bounds == expected_bounds:
+        return True
+    normalized = ' '.join(
+        re.findall(r'[a-z0-9]+', os.path.basename(str(source_name)).casefold())
+    )
+    return bool(
+        re.search(
+            r'\b(?:collected|collection|complete collection|compendium|omnibus)\b',
+            normalized,
+        )
+    )
+
+
 def _ddl_pack_member_volume_issue(
     myDB, download_info, comicid, filename, series_volume
 ):
@@ -403,10 +428,15 @@ def _mark_single_file_ddl_pack(
                     explicit_issue = volume_member.group(1)
             except (InvalidOperation, TypeError, ValueError):
                 pass
-    if explicit_issue is not None:
-        # The provider returned one ordinary issue rather than a collected
-        # archive.  Keep the successfully processed trigger, but do not let it
-        # stand in for every issue in the advertised pack.
+    collection_evidence = _ddl_single_archive_collection_evidence(
+        source_name, bounds
+    )
+    if explicit_issue is not None or not collection_evidence:
+        # The provider returned one ordinary issue, or the actual filename did
+        # not prove that it is the advertised collection. Keep the validated
+        # trigger, return unresolved siblings to Wanted, and exhaust this exact
+        # release so it cannot repeatedly fan the same file out to them.
+        reset_issueids = []
         for issue in issues:
             if (
                 str(issue['IssueID']) != str(trigger_issueid)
@@ -415,6 +445,24 @@ def _mark_single_file_ddl_pack(
                 myDB.upsert(
                     'issues', {'Status': 'Wanted'}, {'IssueID': issue['IssueID']}
                 )
+                myDB.action(
+                    "UPDATE snatched SET Status='Failed' "
+                    "WHERE IssueID=? AND ComicID=? AND Status='Snatched' "
+                    "AND Provider LIKE 'DDL%'",
+                    [issue['IssueID'], comicid],
+                )
+                reset_issueids.append(str(issue['IssueID']))
+        if reset_issueids:
+            myDB.upsert(
+                'ddl_info', {'status': 'Failed'}, {'ID': download_info['id']}
+            )
+            logger.warn(
+                '[DDL-PACK-SAFETY] One validated archive did not prove '
+                'collection membership; kept IssueID %s and returned sibling '
+                'IssueIDs to Wanted: %s',
+                trigger_issueid,
+                ', '.join(reset_issueids),
+            )
         return [str(trigger_issueid)]
 
     location = os.path.basename(library_path)

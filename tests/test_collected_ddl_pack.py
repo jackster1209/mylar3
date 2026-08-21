@@ -22,6 +22,7 @@ class _PackDB:
         self.issues = [
             {
                 'IssueID': 'issue-%s' % number,
+                'IssueName': 'Story %s' % number,
                 'Issue_Number': str(number),
                 'Int_IssueNumber': number * 1000,
                 'Status': 'Snatched',
@@ -204,6 +205,36 @@ def test_volume_labeled_member_does_not_credit_the_whole_pack(tmp_path):
         'Wanted',
         'Wanted',
     ]
+    assert database.pack['status'] == 'Failed'
+
+
+def test_named_pack_member_without_number_does_not_credit_the_whole_pack(tmp_path):
+    library_file = tmp_path / 'Richard Starks Parker 1.cbz'
+    library_file.write_bytes(b'comic-data')
+    database = _PackDB()
+    database.issues[0]['Status'] = 'Downloaded'
+    database.issues[0]['IssueName'] = 'The Hunter'
+
+    issueids = PostProcessor._mark_single_file_ddl_pack(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'issue-1',
+        str(library_file),
+        source_name=(
+            "Richard Stark's Parker - The Hunter (2009) "
+            '(digital)[__issue-1__].cbr'
+        ),
+    )
+
+    assert issueids == ['issue-1']
+    assert [issue['Status'] for issue in database.issues] == [
+        'Downloaded',
+        'Wanted',
+        'Wanted',
+    ]
+    assert database.pack['status'] == 'Failed'
+    assert len(database.actions) == 2
 
 
 def test_single_file_ddl_pack_requires_matching_completed_trigger(tmp_path):

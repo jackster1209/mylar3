@@ -788,6 +788,15 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   behind the expected IssueID. A rejected DDL release is persisted as failed
   and the issue is durably requeued so the next distinct candidate is tried
   instead of leaving the repair stranded in `Failed`.
+- A provider page's advertised issue range can no longer make one named archive
+  satisfy every sibling IssueID. Single-file pack fan-out now requires positive
+  range or collection evidence from the downloaded filename; otherwise Mylar
+  keeps only the validated trigger, returns unresolved siblings to `Wanted`,
+  and exhausts that exact release.
+- Health integrity alerts now describe only failures whose issue or annual is
+  still a current Downloaded/Archived item. A later successful quality-monitor
+  run resolves an earlier scan-race warning while retaining the failed job in
+  history for audit.
 - SQLite uses WAL, a 20-second busy timeout, targeted query indexes, bounded
   ephemeral retention, and consistent online-backup snapshots. Maintenance can
   checkpoint and compact reclaimable pages during an operator-chosen quiet
