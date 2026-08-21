@@ -389,10 +389,13 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   TeraBox redirect hosts before giving the CLI the final official share URL,
   upgrades a legacy HTTP hop only when its exact TeraBox host is allowlisted,
   saves that exact file ID into the CLI's isolated cloud folder, and
-  downloads it as the logged-in free user. Existing exact saved files are
-  reused. After a verified local transfer, Mylar records a durable cleanup
-  entry and removes only that direct child of the CLI's private root through
-  TeraBox's official file-management API. Failed remote cleanup is retried by
+  downloads it as the logged-in free user. Existing exact saved cloud files
+  are reused. After a restart, a complete size- and integrity-validated local
+  target is also reused without downloading it again, and its exact interrupted
+  work directories are removed. After a verified local transfer, Mylar records
+  a durable cleanup entry and removes only that direct child of the CLI's
+  private root through TeraBox's official file-management API. Failed remote
+  cleanup is retried by
   the daily quality monitor and never invalidates the safe local download.
   Mylar verifies the advertised byte count and archive integrity, then
   feeds the normal ComicVine and measured-quality replacement gates. Missing

@@ -257,6 +257,80 @@ def test_official_cli_download_is_size_and_archive_validated(
     assert cloud_saved['value'] is True
 
 
+def test_official_cli_reuses_validated_local_target_after_restart(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / 'source.cbz'
+    content = _archive_bytes(source)
+    source.unlink()
+    database = FakeDB()
+    config = tmp_path / 'terabox.json'
+    config.write_text('{}')
+    executable = tmp_path / 'terabox'
+    executable.write_text('stub')
+    download_root = tmp_path / 'downloads'
+    download_root.mkdir()
+    target = download_root / 'Moon Knight 027[__1011782__].cbz'
+    target.write_bytes(content)
+    stale = download_root / 'terabox-record-1-interrupted'
+    stale.mkdir()
+    (stale / 'Moon Knight 027.cbz').write_bytes(content[:10])
+
+    monkeypatch.setattr(terabox, 'cli_path', lambda: str(executable))
+    monkeypatch.setattr(terabox, 'config_path', lambda: str(config))
+    monkeypatch.setattr(
+        terabox, 'config_home', lambda: str(tmp_path / 'terabox-home')
+    )
+    monkeypatch.setattr(terabox.db, 'DBConnection', lambda: database)
+    monkeypatch.setattr(
+        terabox.mylar, 'CONFIG', SimpleNamespace(
+            DDL_LOCATION=str(download_root), ENABLE_PROXY=False,
+            HTTP_PROXY=None, HTTPS_PROXY=None,
+        )
+    )
+    monkeypatch.setattr(
+        terabox.helpers, 'check_file_condition',
+        lambda path: {'status': zipfile.is_zipfile(path), 'quality': 'valid zip'},
+    )
+
+    commands = []
+
+    def runner(command, **kwargs):
+        commands.append(command)
+        if 'whoami' in command:
+            return subprocess.CompletedProcess(command, 0, '{}', '')
+        if 'share-list' in command:
+            payload = {'list': [{
+                'fs_id': 'share-1', 'server_filename': 'Moon Knight 027.cbz',
+                'size': len(content), 'isdir': 0,
+            }]}
+            return subprocess.CompletedProcess(
+                command, 0, json.dumps(payload), ''
+            )
+        if 'ls' in command:
+            payload = {'files': [{
+                'fs_id': 'saved-1', 'name': 'Moon Knight 027.cbz',
+                'path': '/private/Moon Knight 027.cbz',
+                'size': len(content), 'is_dir': False,
+            }]}
+            return subprocess.CompletedProcess(
+                command, 0, json.dumps(payload), ''
+            )
+        raise AssertionError(command)
+
+    box = terabox.TeraBox(runner=runner, session=Session())
+    monkeypatch.setattr(box, '_record_cleanup', lambda *args: False)
+    result = box.ddl_download(
+        'https://getcomics.org/dls/wrapper', 'record-1', '1011782'
+    )
+
+    assert result['success'] is True
+    assert Path(result['path']).read_bytes() == content
+    assert not any('download' in command for command in commands)
+    assert not stale.exists()
+    assert database.calls[-1][1]['filename'] == target.name
+
+
 def test_official_cli_refuses_ambiguous_share(tmp_path, monkeypatch):
     config = tmp_path / 'terabox.json'
     config.write_text('{}')

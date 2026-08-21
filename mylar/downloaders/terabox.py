@@ -517,91 +517,103 @@ class TeraBox(object):
 
         download_root = os.path.abspath(mylar.CONFIG.DDL_LOCATION)
         Path(download_root).mkdir(parents=True, exist_ok=True)
-        workdir = tempfile.mkdtemp(
-            prefix='terabox-%s-' % re.sub(r'[^A-Za-z0-9_-]', '_', str(record_id)),
-            dir=download_root,
+        stem, extension = os.path.splitext(selected['name'])
+        target_name = '%s[__%s__]%s' % (stem, issueid, extension)
+        target = Path(download_root, target_name)
+        workdir_prefix = 'terabox-%s-' % re.sub(
+            r'[^A-Za-z0-9_-]', '_', str(record_id)
         )
-        try:
-            source = Path(workdir, selected['name'])
-            download = self._command(
-                'download', '/%s' % selected['name'], str(source),
-                timeout=60 * 60,
-            )
-            if download.returncode != 0:
-                reason = (download.stderr or download.stdout).strip()
+        reused = False
+        if target.exists():
+            if (
+                target.is_file()
+                and not target.is_symlink()
+                and target.stat().st_size == selected['size']
+                and helpers.check_file_condition(str(target))['status']
+            ):
+                reused = True
+                for stale in Path(download_root).glob(workdir_prefix + '*'):
+                    if stale.is_dir() and not stale.is_symlink():
+                        shutil.rmtree(str(stale), ignore_errors=True)
+            else:
                 self._cleanup_failed_staging(saved, issueid, record_id)
                 return self._failure(
-                    'TeraBox download failed: %s'
-                    % (reason[:240] or 'unknown CLI error'),
-                    selected['name'],
+                    'refusing to overwrite a different existing TeraBox file',
+                    target_name,
                 )
 
-            if (
-                not source.is_file()
-                or source.is_symlink()
-                or source.stat().st_size != selected['size']
-            ):
-                return self._failure(
-                    'TeraBox did not produce the exact advertised file and size',
-                    selected['name'],
-                )
-            condition = helpers.check_file_condition(str(source))
-            if not condition['status']:
-                return self._failure(
-                    'TeraBox archive failed integrity validation: %s'
-                    % condition.get('quality', 'invalid archive'),
-                    selected['name'],
-                )
-
-            stem, extension = os.path.splitext(selected['name'])
-            target_name = '%s[__%s__]%s' % (stem, issueid, extension)
-            target = Path(download_root, target_name)
-            if target.exists():
-                if (
-                    target.stat().st_size == selected['size']
-                    and helpers.check_file_condition(str(target))['status']
-                ):
-                    source.unlink()
-                else:
-                    return self._failure(
-                        'refusing to overwrite a different existing TeraBox file',
-                        target_name,
-                    )
-            else:
-                os.replace(str(source), str(target))
-
-            db.DBConnection().upsert(
-                'ddl_info',
-                {
-                    'filename': target_name,
-                    'tmp_filename': target_name,
-                    'remote_filesize': selected['size'],
-                    'size': helpers.human_size(selected['size']),
-                },
-                {'id': record_id},
+        if not reused:
+            workdir = tempfile.mkdtemp(
+                prefix=workdir_prefix, dir=download_root,
             )
             try:
-                database = db.DBConnection()
-                if self._record_cleanup(
-                    saved, target, issueid, record_id, database
-                ):
-                    self.cleanup_pending(database=database, limit=1)
-            except Exception as error:
-                # Remote cleanup is retryable housekeeping. The local archive
-                # has already passed size and integrity validation, so never
-                # turn that safe transfer into a failed download.
-                logger.warn(
-                    '[TERABOX] Could not queue staging cleanup for %s: %s',
-                    selected['name'], error,
+                source = Path(workdir, selected['name'])
+                download = self._command(
+                    'download', '/%s' % selected['name'], str(source),
+                    timeout=60 * 60,
                 )
-            logger.info(
-                '[TERABOX] Downloaded and validated %s (%s bytes).',
-                target_name, selected['size'],
-            )
-            return {
-                'success': True,
+                if download.returncode != 0:
+                    reason = (download.stderr or download.stdout).strip()
+                    self._cleanup_failed_staging(saved, issueid, record_id)
+                    return self._failure(
+                        'TeraBox download failed: %s'
+                        % (reason[:240] or 'unknown CLI error'),
+                        selected['name'],
+                    )
+
+                if (
+                    not source.is_file()
+                    or source.is_symlink()
+                    or source.stat().st_size != selected['size']
+                ):
+                    self._cleanup_failed_staging(saved, issueid, record_id)
+                    return self._failure(
+                        'TeraBox did not produce the exact advertised file and size',
+                        selected['name'],
+                    )
+                condition = helpers.check_file_condition(str(source))
+                if not condition['status']:
+                    self._cleanup_failed_staging(saved, issueid, record_id)
+                    return self._failure(
+                        'TeraBox archive failed integrity validation: %s'
+                        % condition.get('quality', 'invalid archive'),
+                        selected['name'],
+                    )
+                os.replace(str(source), str(target))
+            finally:
+                shutil.rmtree(workdir, ignore_errors=True)
+
+        db.DBConnection().upsert(
+            'ddl_info',
+            {
                 'filename': target_name,
-                'path': str(target),
-            }
-        finally:
-            shutil.rmtree(workdir, ignore_errors=True)
+                'tmp_filename': target_name,
+                'remote_filesize': selected['size'],
+                'size': helpers.human_size(selected['size']),
+            },
+            {'id': record_id},
+        )
+        try:
+            database = db.DBConnection()
+            if self._record_cleanup(
+                saved, target, issueid, record_id, database
+            ):
+                self.cleanup_pending(database=database, limit=1)
+        except Exception as error:
+            # Remote cleanup is retryable housekeeping. The local archive has
+            # already passed size and integrity validation, so never turn that
+            # safe transfer into a failed download.
+            logger.warn(
+                '[TERABOX] Could not queue staging cleanup for %s: %s',
+                selected['name'], error,
+            )
+        logger.info(
+            '[TERABOX] %s and validated %s (%s bytes).',
+            'Reused existing local download' if reused else 'Downloaded',
+            target_name, selected['size'],
+        )
+        return {
+            'success': True,
+            'filename': target_name,
+            'path': str(target),
+        }
