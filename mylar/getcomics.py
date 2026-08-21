@@ -4397,8 +4397,8 @@ class GC(object):
             return
 
         try:
-            candidates = provider_catalog.get_getcomics_candidates(
-                self.query.get('year')
+            candidates = provider_catalog.get_getcomics_series_candidates(
+                comicname
             )
         except Exception as error:
             logger.warn(

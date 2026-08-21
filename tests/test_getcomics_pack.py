@@ -888,8 +888,8 @@ def test_catalog_collection_inspects_exact_series_bounded_range(monkeypatch):
     source = 'https://getcomics.org/other-comics/blacksad-collection/'
     monkeypatch.setattr(
         provider_catalog,
-        'get_getcomics_candidates',
-        lambda year: [
+        'get_getcomics_series_candidates',
+        lambda series: [
             {
                 'source_url': source,
                 'title': 'blacksad collection',
@@ -946,8 +946,8 @@ def test_catalog_collection_prefers_issue_run_over_overlapping_volumes(
     )
     monkeypatch.setattr(
         provider_catalog,
-        'get_getcomics_candidates',
-        lambda year: [{
+        'get_getcomics_series_candidates',
+        lambda series: [{
             'source_url': source,
             'title': (
                 'y the last man 1 60 volume 1 10 extras free download'
