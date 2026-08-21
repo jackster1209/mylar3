@@ -440,7 +440,7 @@ class search_check(object):
                             if comsize_b is not None:
                                 cb2 = re.sub(r'[^0-9]', '', comsize_b).strip()
                                 if cb2 == '' or int(cb2) == 0:
-                                    logger.warn(
+                                    logger.fdebug(
                                         'Unknown filesize encountered. Ignoring '
                                         'optional size limits.'
                                     )
