@@ -380,6 +380,29 @@ def _mark_single_file_ddl_pack(
         return []
 
     explicit_issue = helpers.ddl_single_file_issue_number(source_name)
+    if explicit_issue is None and source_name:
+        volume_member = re.search(
+            r'(?<![A-Za-z0-9])vol(?:ume)?\.?\s*#?\s*'
+            r'([0-9]+(?:\.[0-9]+)?)(?![0-9])',
+            os.path.basename(source_name),
+            re.I,
+        )
+        trigger_issue = next(
+            (
+                issue
+                for issue in issues
+                if str(issue['IssueID']) == str(trigger_issueid)
+            ),
+            None,
+        )
+        if volume_member is not None and trigger_issue is not None:
+            try:
+                if Decimal(volume_member.group(1)) == Decimal(
+                    str(trigger_issue['Issue_Number'])
+                ):
+                    explicit_issue = volume_member.group(1)
+            except (InvalidOperation, TypeError, ValueError):
+                pass
     if explicit_issue is not None:
         # The provider returned one ordinary issue rather than a collected
         # archive.  Keep the successfully processed trigger, but do not let it

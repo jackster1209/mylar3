@@ -79,6 +79,24 @@ def test_mislabeled_zip_refuses_to_replace_existing_cbz(tmp_path):
     assert cbz.read_bytes() == b'existing'
 
 
+def test_mislabeled_rar_cbz_is_atomically_normalized_to_cbr(
+    monkeypatch, tmp_path
+):
+    cbz = tmp_path / 'Issue 004.cbz'
+    cbz.write_bytes(b'Rar!\x1a\x07\x00payload')
+    monkeypatch.setattr(
+        cmtagmylar,
+        '_safe_rar_image_members',
+        lambda path: ['%03d.jpg' % number for number in range(1, 5)],
+    )
+
+    normalized = cmtagmylar._normalize_mislabeled_rar(cbz)
+
+    assert normalized == str(tmp_path / 'Issue 004.cbr')
+    assert not cbz.exists()
+    assert (tmp_path / 'Issue 004.cbr').read_bytes().startswith(b'Rar!')
+
+
 def test_rar_fallback_accepts_complete_warning_extract(monkeypatch, tmp_path):
     cbr = tmp_path / 'Issue 019.cbr'
     cbr.write_bytes(b'Rar! warning archive')

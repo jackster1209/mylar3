@@ -113,6 +113,27 @@ def _normalize_mislabeled_zip(filepath):
     return cbz_path
 
 
+def _normalize_mislabeled_rar(filepath):
+    """Give a validated RAR payload mislabeled as CBZ its truthful extension."""
+    root, extension = os.path.splitext(str(filepath))
+    if extension.lower() != '.cbz' or zipfile.is_zipfile(filepath):
+        return filepath
+    try:
+        members = _safe_rar_image_members(filepath)
+    except Exception:
+        return filepath
+    if len(members) < 4:
+        return filepath
+
+    cbr_path = root + '.cbr'
+    if os.path.lexists(cbr_path):
+        raise FileExistsError(
+            'Refusing to replace existing normalized archive: %s' % cbr_path
+        )
+    os.rename(filepath, cbr_path)
+    return cbr_path
+
+
 _RAR_IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.gif', '.webp', '.avif')
 _RAR_FATAL_OUTPUT = (
     'crc failed', 'checksum error', 'unexpected end of archive',
@@ -434,9 +455,10 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
         else:
             shutil.copy(filepath, new_filepath)
         filepath = _normalize_mislabeled_zip(new_filepath)
+        filepath = _normalize_mislabeled_rar(filepath)
         if filepath != new_filepath:
             logger.info(
-                '%s Normalized ZIP payload mislabeled as CBR to %s'
+                '%s Normalized mislabeled comic archive to %s'
                 % (module, os.path.basename(filepath))
             )
             new_filepath = filepath

@@ -183,6 +183,29 @@ def test_single_issue_file_does_not_credit_the_whole_pack(tmp_path):
     ]
 
 
+def test_volume_labeled_member_does_not_credit_the_whole_pack(tmp_path):
+    library_file = tmp_path / 'Example 1.cbz'
+    library_file.write_bytes(b'comic-data')
+    database = _PackDB()
+    database.issues[0]['Status'] = 'Downloaded'
+
+    issueids = PostProcessor._mark_single_file_ddl_pack(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'issue-1',
+        str(library_file),
+        source_name='Example vol 1 - First Story.cbz',
+    )
+
+    assert issueids == ['issue-1']
+    assert [issue['Status'] for issue in database.issues] == [
+        'Downloaded',
+        'Wanted',
+        'Wanted',
+    ]
+
+
 def test_single_file_ddl_pack_requires_matching_completed_trigger(tmp_path):
     library_file = tmp_path / 'Collected 1.cbz'
     library_file.write_bytes(b'comic-data')
