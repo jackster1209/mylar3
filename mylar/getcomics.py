@@ -452,7 +452,16 @@ def _write_adaptive_parallel_ranges(
         # The parallel writer appends only fully verified batches. Continue
         # from the resulting contiguous file size rather than repeating or
         # discarding that work when the CDN limits simultaneous connections.
-        fallback_start = os.path.getsize(destination_path)
+        try:
+            fallback_start = os.path.getsize(destination_path)
+        except FileNotFoundError:
+            # A first-batch failure at byte zero has not created the trusted
+            # destination yet. Sequential fallback may create it normally;
+            # a missing nonzero resume target would instead create a hole and
+            # must remain a hard failure.
+            if int(start) != 0:
+                raise
+            fallback_start = 0
         logger.warn(
             '[DDL-RESUME] Parallel ranges were limited after %s bytes (%s); '
             'continuing sequentially from the verified offset.',

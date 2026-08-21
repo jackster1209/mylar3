@@ -1827,6 +1827,36 @@ def test_parallel_limit_falls_back_from_latest_contiguous_offset(
     assert destination.read_bytes() == b'1234567890'
 
 
+def test_parallel_limit_falls_back_when_destination_does_not_exist(
+    tmp_path, monkeypatch,
+):
+    destination = tmp_path / 'archive.zip'
+
+    def parallel(*_args, **_kwargs):
+        raise getcomics.BoundedRangeRetry('first batch was host limited')
+
+    starts = []
+
+    def bounded(_session, _url, _headers, stream, start, end):
+        starts.append((start, end))
+        stream.write(b'payload')
+
+    monkeypatch.setattr(getcomics, '_write_parallel_range_batches', parallel)
+    monkeypatch.setattr(
+        getcomics, '_iter_byte_ranges', lambda start, total: [(start, total - 1)]
+    )
+    monkeypatch.setattr(getcomics, '_write_bounded_range', bounded)
+
+    written = getcomics._write_adaptive_parallel_ranges(
+        object(), 'https://one.comicfiles.ru/archive.zip', {},
+        str(destination), 0, 7,
+    )
+
+    assert written == 7
+    assert starts == [(0, 6)]
+    assert destination.read_bytes() == b'payload'
+
+
 @pytest.mark.unit
 def test_collection_queue_ids_are_scoped_to_watched_series():
     assert getcomics._ddl_queue_id('7609', '70918', True) == '7609-70918'

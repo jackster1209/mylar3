@@ -267,7 +267,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   agree, it safely restarts at zero instead of appending ranges past an empty
   renamed target. If the CDN limits parallel range connections, the same
   attempt falls back to one bounded sequential stream from the latest fully
-  appended batch instead of retrying the rejected parallel pattern forever.
+  appended batch instead of retrying the rejected parallel pattern forever,
+  including when the first rejected batch has not created the target yet.
 - Exact-member inspection distinguishes a regular numbered event issue from a
   separately labeled `Infinite`, preview, program, or covers-only companion.
   It can therefore fetch the one bounded story archive instead of downloading
