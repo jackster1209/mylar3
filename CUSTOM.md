@@ -363,6 +363,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   immediately reuse the cache even after a recent mirror failure. Attempts
   created after completion remain active so the cached member can finish
   post-processing without recovery racing it.
+  Cached extraction bypasses transport failures only; a member that was
+  downloaded and definitively rejected by measured quality or identity gates
+  remains suppressed for the normal monthly recheck window.
 - Quality upgrade searches consume their already-validated GetComics candidate
   page before any year-scoped catalog lookup or provider search. This keeps
   later-published complete runs from being missed by the issue year and avoids

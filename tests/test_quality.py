@@ -1162,6 +1162,35 @@ def test_cached_pack_bypasses_recent_candidate_failure(monkeypatch):
     )] == ['8']
 
 
+def test_cached_pack_does_not_bypass_measured_rejection(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://getcomics.info/?p=49819'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '8', 'ComicID': '10', 'issue_number': '8',
+            'present': 1, 'available_count': 1,
+            'automation_status': 'rejected',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+            'candidate_url': candidate_url,
+        },
+        {'path': '/comics/8.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_variant,baseline_path,reason,created_at,finished_at) VALUES("
+        "'8','rejected',?,'normal','/comics/8.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+    monkeypatch.setattr(
+        quality, '_cached_pack_extraction', lambda *args: {'path': '/cache/pack'}
+    )
+
+    assert quality.automatic_candidates(database, 3) == []
+
+
 def test_discovery_clears_inactive_and_storyarc_candidate_metadata():
     database = Database()
     quality.ensure_schema(database)

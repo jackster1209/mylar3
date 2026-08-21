@@ -30,6 +30,13 @@ ACTIONS = {
     'standard': 'compare_release', 'high': 'probably_keep',
     'very_high': 'probably_keep', 'unknown': 'unknown',
 }
+MEASURED_REJECTION_MARKERS = (
+    'not measurably higher resolution',
+    'ComicInfo IssueID does not match',
+    'ComicInfo is missing a ComicVine IssueID',
+    'materially fewer pages',
+    'implausibly more pages',
+)
 DEFAULT_SETTINGS = {
     'monitor_enabled': 1,
     'auto_upgrade': 0,
@@ -412,19 +419,39 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
         cutoff = ordinary_cutoff
         if (
             attempt['state'] == 'rejected'
-            and any(marker in str(attempt['reason'] or '') for marker in (
-                'not measurably higher resolution',
-                'ComicInfo IssueID does not match',
-                'ComicInfo is missing a ComicVine IssueID',
-                'materially fewer pages',
-                'implausibly more pages',
-            ))
+            and any(
+                marker in str(attempt['reason'] or '')
+                for marker in MEASURED_REJECTION_MARKERS
+            )
         ):
             cutoff = measured_rejection_cutoff
         finished = _parse_timestamp(attempt['finished_at'])
         if finished is None or finished >= cutoff:
             suppressed.add(candidate_url)
     return suppressed
+
+
+def _recent_measured_rejection(database, issueid, candidate_url):
+    """Return whether this exact release has a definitive recent rejection."""
+    cutoff = datetime.datetime.now(
+        datetime.timezone.utc
+    ) - datetime.timedelta(days=30)
+    rows = database.select(
+        "SELECT reason,finished_at FROM quality_upgrade_attempts WHERE "
+        "IssueID=? AND state='rejected' AND RTRIM(candidate_url,'/')=? "
+        'ORDER BY id DESC',
+        [str(issueid), str(candidate_url or '').rstrip('/')],
+    )
+    for attempt in rows:
+        if not any(
+            marker in str(attempt['reason'] or '')
+            for marker in MEASURED_REJECTION_MARKERS
+        ):
+            continue
+        finished = _parse_timestamp(attempt['finished_at'])
+        if finished is None or finished >= cutoff:
+            return True
+    return False
 
 
 def _recent_unscoped_attempt(database, issueid, cooldown_hours):
@@ -456,13 +483,10 @@ def _recent_unscoped_attempt(database, issueid, cooldown_hours):
         cutoff = ordinary_cutoff
         if (
             attempt['state'] == 'rejected'
-            and any(marker in str(attempt['reason'] or '') for marker in (
-                'not measurably higher resolution',
-                'ComicInfo IssueID does not match',
-                'ComicInfo is missing a ComicVine IssueID',
-                'materially fewer pages',
-                'implausibly more pages',
-            ))
+            and any(
+                marker in str(attempt['reason'] or '')
+                for marker in MEASURED_REJECTION_MARKERS
+            )
         ):
             cutoff = measured_rejection_cutoff
         finished = _parse_timestamp(attempt['finished_at'])
@@ -1964,6 +1988,10 @@ def automatic_candidates(database=None, limit=3):
             database, row['IssueID'], candidate_url
         )
         if candidate_url in suppressed:
+            if _recent_measured_rejection(
+                database, row['IssueID'], candidate_url
+            ):
+                continue
             cached_pack = _cached_pack_extraction(
                 database, candidate_url, row['issue_number']
             )
