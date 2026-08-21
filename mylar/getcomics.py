@@ -412,6 +412,35 @@ def _write_parallel_range_batches(
     return total - int(start)
 
 
+def _write_adaptive_parallel_ranges(
+    session, url, headers, destination_path, start, total
+):
+    """Fall back to one bounded stream when a host rejects parallel ranges."""
+    try:
+        return _write_parallel_range_batches(
+            session, url, headers, destination_path, start, total
+        )
+    except BoundedRangeRetry as error:
+        # The parallel writer appends only fully verified batches. Continue
+        # from the resulting contiguous file size rather than repeating or
+        # discarding that work when the CDN limits simultaneous connections.
+        fallback_start = os.path.getsize(destination_path)
+        logger.warn(
+            '[DDL-RESUME] Parallel ranges were limited after %s bytes (%s); '
+            'continuing sequentially from the verified offset.',
+            fallback_start, error,
+        )
+        with open(destination_path, 'ab') as destination:
+            for range_start, range_end in _iter_byte_ranges(
+                fallback_start, total
+            ):
+                _write_bounded_range(
+                    session, url, headers, destination,
+                    range_start, range_end,
+                )
+        return total - int(start)
+
+
 def _response_content_length(response):
     """Return a usable HTTP content length, or zero for chunked responses."""
     try:
@@ -6415,7 +6444,7 @@ class GC(object):
                                     ))
                                 except OSError:
                                     pass
-                        _write_parallel_range_batches(
+                        _write_adaptive_parallel_ranges(
                             self.session,
                             link,
                             self.headers,

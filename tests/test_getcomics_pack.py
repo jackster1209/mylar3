@@ -1584,6 +1584,39 @@ def test_parallel_range_batch_failure_preserves_contiguous_partial(
     assert not list(tmp_path.glob('*.range-*.part'))
 
 
+def test_parallel_limit_falls_back_from_latest_contiguous_offset(
+    tmp_path, monkeypatch,
+):
+    destination = tmp_path / 'archive.zip'
+    destination.write_bytes(b'12345')
+
+    def parallel(*_args, **_kwargs):
+        with open(destination, 'ab') as stream:
+            stream.write(b'678')
+        raise getcomics.BoundedRangeRetry('host limited parallel requests')
+
+    starts = []
+
+    def bounded(_session, _url, _headers, stream, start, end):
+        starts.append((start, end))
+        stream.write(b'90')
+
+    monkeypatch.setattr(getcomics, '_write_parallel_range_batches', parallel)
+    monkeypatch.setattr(
+        getcomics, '_iter_byte_ranges', lambda start, total: [(start, total - 1)]
+    )
+    monkeypatch.setattr(getcomics, '_write_bounded_range', bounded)
+
+    written = getcomics._write_adaptive_parallel_ranges(
+        object(), 'https://one.comicfiles.ru/archive.zip', {},
+        str(destination), 5, 10,
+    )
+
+    assert written == 5
+    assert starts == [(8, 9)]
+    assert destination.read_bytes() == b'1234567890'
+
+
 @pytest.mark.unit
 def test_collection_queue_ids_are_scoped_to_watched_series():
     assert getcomics._ddl_queue_id('7609', '70918', True) == '7609-70918'

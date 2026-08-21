@@ -231,7 +231,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   Restart recovery retains the exact persisted partial filename after a shared
   pack row is rebound to another IssueID; if that file and byte offset do not
   agree, it safely restarts at zero instead of appending ranges past an empty
-  renamed target.
+  renamed target. If the CDN limits parallel range connections, the same
+  attempt falls back to one bounded sequential stream from the latest fully
+  appended batch instead of retrying the rejected parallel pattern forever.
 - Exact-member inspection distinguishes a regular numbered event issue from a
   separately labeled `Infinite`, preview, program, or covers-only companion.
   It can therefore fetch the one bounded story archive instead of downloading
