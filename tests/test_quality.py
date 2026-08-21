@@ -1007,6 +1007,33 @@ def test_automatic_candidates_remember_adopted_search_started_unscoped():
     assert quality.automatic_candidates(database, 3) == []
 
 
+def test_automatic_candidates_cool_down_unscoped_after_scoped_rejection():
+    database = Database()
+    quality.ensure_schema(database)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '1', 'present': 1, 'available_count': 0,
+            'automation_status': 'not_available',
+            'upgrade_action': 'compare_release', 'median_short_edge': 1400,
+        },
+        {'path': '/comics/candidate-less.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "baseline_path,baseline_json,reason,created_at,finished_at) VALUES("
+        "'1','rejected','https://getcomics.info/?p=7609',"
+        "'/comics/candidate-less.cbz',?,"
+        "'candidate is not measurably higher resolution',?,?)",
+        [
+            json.dumps({'candidate_url': 'https://getcomics.info/?p=7609'}),
+            quality._now(), quality._now(),
+        ],
+    )
+
+    assert quality.automatic_candidates(database, 3) == []
+
+
 def test_automatic_candidates_serialize_candidate_less_series():
     database = Database()
     quality.ensure_schema(database)

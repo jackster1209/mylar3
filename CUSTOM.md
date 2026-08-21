@@ -355,7 +355,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   row, and all mirror outcomes are bound to that page before download. An
   unsuccessful unscoped search observes the normal candidate retry interval,
   including after it discovered and adopted a page, so the continuous drain
-  cannot loop on the same aggregate result. Candidate-less searches from one
+  cannot loop on the same aggregate result. A newly candidate-less row also
+  observes a recent scoped attempt for the same issue; catalog rotation cannot
+  immediately deep-search and redownload its just-rejected release.
+  Candidate-less searches from one
   tracked series are serialized until their page identity is known. A verified
   bounded pack is then shared only with covered target issues from that exact
   ComicID, allowing later members to reuse the completed extraction instead of

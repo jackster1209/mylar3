@@ -484,7 +484,7 @@ def _recent_unscoped_attempt(database, issueid, cooldown_hours):
     )
     measured_rejection_cutoff = now - datetime.timedelta(days=30)
     rows = database.select(
-        "SELECT candidate_url,baseline_json,state,reason,finished_at "
+        "SELECT state,reason,finished_at "
         "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
         "('rejected','download_failed','not_available','completed','rolled_back',"
         "'available','live_unhandled','temporary','paths_available',"
@@ -492,16 +492,10 @@ def _recent_unscoped_attempt(database, issueid, cooldown_hours):
         [str(issueid)],
     )
     for attempt in rows:
-        started_unscoped = not attempt['candidate_url']
-        if attempt['baseline_json']:
-            try:
-                started_unscoped = not json.loads(
-                    attempt['baseline_json']
-                ).get('candidate_url')
-            except (TypeError, ValueError, AttributeError):
-                pass
-        if not started_unscoped:
-            continue
+        # A candidate-less retry can rediscover a release that was adopted by
+        # the preceding scoped attempt after catalog discovery rotates or
+        # temporarily loses that page.  Cool down every recent attempt for the
+        # issue, not only attempts that also lacked a candidate URL.
         cutoff = ordinary_cutoff
         if (
             attempt['state'] == 'rejected'
