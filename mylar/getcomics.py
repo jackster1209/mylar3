@@ -5138,6 +5138,10 @@ class GC(object):
             None,
             entry.get('series') or entry.get('filename'),
         )
+        # A single remote archive can provide multiple exact members for the
+        # same watched series.  Scope those rows by IssueID as well as ComicID
+        # so a later member cannot overwrite an active/completed sibling row.
+        mod_id = _ddl_queue_id(mod_id, issueid, False)
         size = entry.get('size') or '0M'
         series = entry.get('series') or first.get('ComicName')
         year = entry.get('year') or first.get('comyear')

@@ -637,6 +637,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   name and issue number. Failed numeric post IDs also normalize the search
   page's `post-` prefix, preventing a rejected page from reappearing under an
   alias and blocking the weekly-pack fallback.
+- Exact remote-archive members are keyed by provider release, watched series,
+  and ComicVine IssueID. Multiple requested issues extracted from one pack can
+  therefore retain independent queue histories instead of a later member
+  overwriting an active or completed sibling row.
 - TeraBox, Rootz, VikingFile, DataNodes, and FileQ mirrors are recognized and
   passed to JDownloader when JD2 is configured. TeraBox uses its native official
   CLI route instead once local authorization is present; the remaining external

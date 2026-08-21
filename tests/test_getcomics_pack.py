@@ -3590,7 +3590,9 @@ def test_remote_zip_queue_persists_integrity_metadata(monkeypatch):
     }
     assert upserts[0][1]['remote_zip_member'] == entry['remote_zip_member']
     assert upserts[0][1]['remote_zip_crc'] == '2006585083'
+    assert upserts[0][2] == {'id': 'remotezip-1234-comic-issue'}
     payload = downloads.get_nowait()
+    assert payload['id'] == 'remotezip-1234-comic-issue'
     assert payload['link_type'] == 'GC-RemoteZip'
     assert payload['remote_zip_member_size'] == 10773142
     assert comicinfo[0]['pack'] is False
