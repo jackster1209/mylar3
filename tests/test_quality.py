@@ -194,6 +194,137 @@ def test_scan_persists_tracked_quality_and_compare_candidate(tmp_path):
     assert database.selectone('SELECT available_count FROM library_quality').fetchone()[0] == 1
 
 
+def test_scan_maps_archived_and_classifies_exact_local_copy(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    canonical = tmp_path / 'Example 007.cbz'
+    alternate = tmp_path / 'Example 007 duplicate.cbz'
+    make_cbz(canonical)
+    make_cbz(alternate)
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Example','2024','Print')",
+        [str(tmp_path)],
+    )
+    database.action(
+        "INSERT INTO issues VALUES('123','10',?,'Archived')",
+        [canonical.name],
+    )
+
+    quality.scan_library(root=tmp_path, workers=1, database=database)
+
+    primary = database.selectone(
+        'SELECT ownership_status,local_comparison,upgrade_action FROM '
+        'library_quality WHERE path=?',
+        [str(canonical)],
+    ).fetchone()
+    copy = database.selectone(
+        'SELECT ownership_status,local_comparison,upgrade_action,canonical_path '
+        'FROM library_quality WHERE path=?',
+        [str(alternate)],
+    ).fetchone()
+    assert tuple(primary) == ('tracked_archived', 'canonical', 'upgrade_likely')
+    assert tuple(copy) == (
+        'alternate_copy', 'exact_duplicate', 'review_copy', str(canonical),
+    )
+
+
+def test_scan_infers_unlocated_archived_file_from_comicvine_identity(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    archive = tmp_path / 'Example 007.cbz'
+    make_cbz(archive)
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Example','2024','Print')",
+        [str(tmp_path)],
+    )
+    database.action(
+        "INSERT INTO issues VALUES('123','10',NULL,'Archived')"
+    )
+
+    quality.scan_library(root=tmp_path, workers=1, database=database)
+
+    row = database.selectone(
+        'SELECT ownership_status,local_comparison,upgrade_action,error '
+        'FROM library_quality WHERE path=?',
+        [str(archive)],
+    ).fetchone()
+    assert tuple(row) == ('tracked_archived', 'canonical', 'upgrade_likely', '')
+
+
+def test_cleanup_local_copies_backs_up_and_removes_only_verified_alternate(
+    monkeypatch, tmp_path,
+):
+    database = Database()
+    quality.ensure_schema(database)
+    library = tmp_path / 'comics'
+    library.mkdir()
+    canonical = library / 'Example 007.cbz'
+    alternate = library / 'Example 007 duplicate.cbz'
+    make_cbz(canonical)
+    make_cbz(alternate)
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Example','2024','Print')",
+        [str(library)],
+    )
+    database.action(
+        "INSERT INTO issues VALUES('123','10',?,'Downloaded')",
+        [canonical.name],
+    )
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(DESTINATION_DIR=str(library)),
+    )
+    monkeypatch.setattr(quality.mylar, 'DATA_DIR', str(tmp_path / 'config'))
+    quality.scan_library(root=library, workers=1, database=database)
+
+    preview = quality.cleanup_local_copies(database=database)
+    result = quality.cleanup_local_copies(confirm=True, database=database)
+
+    assert preview['eligible'] == 1
+    assert result['removed'] == 1
+    assert canonical.is_file()
+    assert not alternate.exists()
+    assert Path(result['backup_root'], 'Example 007 duplicate.cbz').is_file()
+    assert tuple(database.selectone(
+        'SELECT present,automation_status FROM library_quality WHERE path=?',
+        [str(alternate)],
+    ).fetchone()) == (0, 'cleaned')
+
+
+def test_cleanup_never_selects_storyarc_copy(monkeypatch, tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    library = tmp_path / 'comics'
+    storyarc_dir = library / 'StoryArcs' / 'Event'
+    storyarc_dir.mkdir(parents=True)
+    canonical = library / 'Example 007.cbz'
+    storyarc = storyarc_dir / '001 Example 007.cbz'
+    make_cbz(canonical)
+    make_cbz(storyarc)
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Example','2024','Print')",
+        [str(library)],
+    )
+    database.action(
+        "INSERT INTO issues VALUES('123','10',?,'Downloaded')",
+        [canonical.name],
+    )
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(DESTINATION_DIR=str(library)),
+    )
+    quality.scan_library(root=library, workers=1, database=database)
+
+    assert quality.local_copy_cleanup_candidates(database) == []
+    assert storyarc.is_file()
+    row = database.selectone(
+        'SELECT ownership_status,local_comparison,automation_status '
+        'FROM library_quality WHERE path=?',
+        [str(storyarc)],
+    ).fetchone()
+    assert tuple(row) == (
+        'story_arc_copy', 'exact_duplicate', 'story_arc_duplicate',
+    )
+
+
 def test_candidate_retry_interval_is_independent_from_full_scan_interval():
     database = Database()
     settings = quality.update_settings({
@@ -1322,7 +1453,7 @@ def test_discovery_clears_inactive_and_storyarc_candidate_metadata():
         "FROM library_quality WHERE path LIKE '%/StoryArcs/%'"
     ).fetchone()
     assert tuple(keeper) == (None, 0, 'probably_keep')
-    assert tuple(storyarc) == (None, 0, 'duplicate_copy')
+    assert tuple(storyarc) == (None, 0, 'story_arc_copy')
 
 
 def test_automatic_candidates_deduplicate_issue_and_ignore_storyarc_copy():
@@ -1376,7 +1507,7 @@ def test_discovery_skips_storyarc_duplicate_of_tracked_issue():
         "SELECT automation_status,available_count FROM library_quality "
         "WHERE path LIKE '%/StoryArcs/%'"
     ).fetchone()
-    assert tuple(storyarc) == ('duplicate_copy', 0)
+    assert tuple(storyarc) == ('story_arc_copy', 0)
 
 
 def test_discovery_cools_down_rolled_back_release():
@@ -1477,6 +1608,8 @@ def test_discovery_routes_low_duplicate_to_better_local_copy():
             'IssueID': '123', 'series': 'Example', 'issue_number': '1',
             'year': '', 'present': 1, 'scan_status': 'ok',
             'upgrade_action': 'compare_release', 'median_short_edge': 1280,
+            'ownership_status': 'alternate_copy',
+            'local_comparison': 'local_inferior',
         },
         {'path': '/comics/Example/Example #1.cbz'},
     )
@@ -1486,19 +1619,21 @@ def test_discovery_routes_low_duplicate_to_better_local_copy():
             'IssueID': '123', 'series': 'Example', 'issue_number': '1',
             'year': '2024', 'present': 1, 'scan_status': 'ok',
             'upgrade_action': 'probably_keep', 'median_short_edge': 1920,
+            'ownership_status': 'tracked_primary',
+            'local_comparison': 'canonical',
         },
         {'path': '/comics/Example/Example 1 (2024).cbz'},
     )
 
     result = quality.discover_candidates(database)
 
-    assert result['checked'] == 1
+    assert result['checked'] == 0
     assert result['available'] == 0
     rows = database.select(
         'SELECT automation_status,available_count FROM library_quality'
     )
     assert {(row['automation_status'], row['available_count']) for row in rows} == {
-        ('local_duplicate', 0),
+        ('local_inferior', 0), ('probably_keep', 0),
     }
 
 

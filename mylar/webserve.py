@@ -3706,6 +3706,14 @@ class WebInterface(object):
             raise cherrypy.HTTPError(400, str(error))
     qualityQueue.exposed = True
 
+    def qualityCleanupCopies(self, confirm='0'):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Quality cleanup requires POST')
+        return json.dumps(quality.cleanup_local_copies(
+            confirm=str(confirm).lower() in ('1', 'true', 'yes')
+        ))
+    qualityCleanupCopies.exposed = True
+
     def acquisitionData(self):
         return json.dumps(operations.snapshot())
     acquisitionData.exposed = True

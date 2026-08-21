@@ -191,8 +191,22 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   compression density are shown as context but do not determine the tier.
   macOS `__MACOSX` and `._` resource-fork entries are excluded from page counts
   and samples even when they carry an image extension.
-  Archives whose embedded IssueID is not mapped to a tracked Downloaded issue
-  remain visible as repair work but cannot abort or enter the automatic drain.
+  Inventory ownership distinguishes tracked Downloaded files, tracked Archived
+  files, StoryArc copies, primary-library alternates, and genuinely untracked
+  identities. An Archived row with no saved location can be inferred from a
+  unique non-StoryArc archive carrying its ComicVine IssueID, while archives
+  whose identity is not tracked remain visible as repair work but cannot abort
+  or enter the automatic drain. Provider discovery and every attempt-state
+  update apply only to the tracked primary copy, so an upgrade search cannot
+  relabel StoryArc or alternate copies as failed downloads.
+- Local copies are compared with their canonical tracked archive by page
+  payload identity, measured dimensions, and page count. The Quality page
+  exposes exact duplicates, lower-quality copies, higher local alternatives,
+  equivalent scans, and StoryArc copies separately. Its guarded cleanup fully
+  decodes the canonical CBZ, rechecks ComicVine identity and page safety, makes
+  and checksum-verifies a path-preserving backup, and removes only proven exact
+  or lower-quality alternates inside the configured comics root. StoryArcs and
+  ambiguous/equivalent copies are never cleanup candidates.
 - A durable daily monitor refreshes provider-catalog availability and performs
   a full collection rescan on the configured cadence (weekly by default).
   If verified cleanup removes a comic after the scan's initial path snapshot,

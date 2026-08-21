@@ -69,7 +69,8 @@ def ensure_schema(database=None):
         'candidate_title TEXT, candidate_url TEXT, candidate_provider TEXT, '
         'candidate_variant TEXT, candidate_bytes INTEGER, '
         'candidate_options_json TEXT, '
-        'automation_status TEXT, last_attempt_at TEXT, last_upgraded_at TEXT)'
+        'automation_status TEXT, last_attempt_at TEXT, last_upgraded_at TEXT, '
+        'ownership_status TEXT, canonical_path TEXT, local_comparison TEXT)'
     )
     database.action(
         'CREATE TABLE IF NOT EXISTS quality_scan_runs('
@@ -114,6 +115,9 @@ def ensure_schema(database=None):
             ('candidate_bytes', 'INTEGER'),
             ('candidate_options_json', 'TEXT'),
             ('content_fingerprint', 'TEXT'),
+            ('ownership_status', 'TEXT'),
+            ('canonical_path', 'TEXT'),
+            ('local_comparison', 'TEXT'),
         )),
         ('quality_upgrade_attempts', (
             ('candidate_resolved_url', 'TEXT'),
@@ -332,12 +336,130 @@ def _library_path(row):
     return os.path.normpath(os.path.join(row['ComicLocation'] or mylar.CONFIG.DESTINATION_DIR, location))
 
 
-def _issue_path_map(database):
+def _issue_inventory(database):
+    """Return canonical file locations and every known issue identity."""
     rows = database.select(
-        "SELECT i.IssueID,i.ComicID,i.Location,c.ComicLocation FROM issues i JOIN comics c ON c.ComicID=i.ComicID WHERE i.Status='Downloaded' AND i.Location IS NOT NULL "
-        "UNION ALL SELECT a.IssueID,a.ComicID,a.Location,c.ComicLocation FROM annuals a JOIN comics c ON c.ComicID=a.ComicID WHERE a.Status='Downloaded' AND NOT a.Deleted AND a.Location IS NOT NULL"
+        "SELECT i.IssueID,i.ComicID,i.Location,i.Status,c.ComicLocation "
+        "FROM issues i JOIN comics c ON c.ComicID=i.ComicID "
+        "UNION ALL "
+        "SELECT a.IssueID,a.ComicID,a.Location,a.Status,c.ComicLocation "
+        "FROM annuals a JOIN comics c ON c.ComicID=a.ComicID "
+        "WHERE NOT a.Deleted"
     )
-    return {_library_path(row): (str(row['IssueID']), str(row['ComicID'])) for row in rows if _library_path(row)}
+    paths = {}
+    identities = {}
+    for row in rows:
+        issueid = str(row['IssueID'])
+        item = {
+            'IssueID': issueid,
+            'ComicID': str(row['ComicID']),
+            'Status': str(row['Status'] or ''),
+            'path': _library_path(row),
+        }
+        identities.setdefault(issueid, []).append(item)
+        if (
+            item['path']
+            and item['Status'] in ('Downloaded', 'Archived')
+        ):
+            paths[item['path']] = item
+    return paths, identities
+
+
+def _issue_path_map(database):
+    """Compatibility view of canonical Downloaded and Archived locations."""
+    paths, _identities = _issue_inventory(database)
+    return {
+        path: (item['IssueID'], item['ComicID'])
+        for path, item in paths.items()
+    }
+
+
+def _quality_dimensions(row):
+    return (
+        TIERS.get(str(row['quality_tier'] or 'unknown'), -1),
+        int(row['median_short_edge'] or 0),
+        int(row['median_long_edge'] or 0),
+    )
+
+
+def _archive_page_signature(path):
+    """Return an order-independent identity for the page payloads in a CBZ."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            pages = [
+                (item.CRC, item.file_size)
+                for item in archive.infolist()
+                if not item.is_dir() and _archive_page_image(item)
+            ]
+        return tuple(sorted(pages))
+    except (OSError, zipfile.BadZipFile):
+        return ()
+
+
+def _classify_local_copies(database):
+    """Separate healthy extra copies from broken archives and provider work."""
+    rows = database.select(
+        'SELECT * FROM library_quality WHERE present=1 ORDER BY path'
+    )
+    by_issue = {}
+    for row in rows:
+        if row['IssueID']:
+            by_issue.setdefault(str(row['IssueID']), []).append(row)
+
+    for row in rows:
+        ownership = row['ownership_status']
+        if ownership not in ('alternate_copy', 'story_arc_copy'):
+            continue
+        peers = [
+            peer for peer in by_issue.get(str(row['IssueID']), [])
+            if peer['path'] != row['path']
+            and peer['ownership_status'] in (
+                'tracked_primary', 'tracked_archived'
+            )
+        ]
+        if not peers:
+            comparison = 'known_identity_without_primary'
+            canonical_path = row['canonical_path']
+        else:
+            canonical = max(
+                peers,
+                key=lambda peer: (
+                    _quality_dimensions(peer),
+                    int(peer['page_count'] or 0),
+                    int(peer['archive_bytes'] or 0),
+                ),
+            )
+            canonical_path = canonical['path']
+            if (
+                row['content_fingerprint']
+                and row['content_fingerprint'] == canonical['content_fingerprint']
+                or _archive_page_signature(row['path'])
+                == _archive_page_signature(canonical['path'])
+                != ()
+            ):
+                comparison = 'exact_duplicate'
+            elif _quality_dimensions(row) > _quality_dimensions(canonical):
+                comparison = 'local_upgrade_available'
+            elif _quality_dimensions(row) < _quality_dimensions(canonical):
+                comparison = 'local_inferior'
+            elif int(row['page_count'] or 0) == int(canonical['page_count'] or 0):
+                comparison = 'local_equivalent'
+            else:
+                comparison = 'local_alternate'
+        if ownership == 'story_arc_copy':
+            status = (
+                'story_arc_duplicate'
+                if comparison == 'exact_duplicate'
+                else 'story_arc_copy'
+            )
+        else:
+            status = comparison
+        database.action(
+            'UPDATE library_quality SET canonical_path=?,local_comparison=?,'
+            "upgrade_action=CASE WHEN scan_status='ok' THEN 'review_copy' "
+            "ELSE 'repair_first' END,automation_status=? WHERE path=?",
+            [canonical_path, comparison, status, row['path']],
+        )
 
 
 def scan_library(root=None, workers=6, context=None, database=None):
@@ -347,9 +469,10 @@ def scan_library(root=None, workers=6, context=None, database=None):
     cursor = database.action("INSERT INTO quality_scan_runs(started_at,status) VALUES(?,'running')", [started])
     run_id = cursor.lastrowid
     paths = sorted((p for p in root.rglob('*') if p.suffix.lower() == '.cbz'), key=lambda p: str(p).lower())
-    path_map = _issue_path_map(database)
+    path_map, identity_map = _issue_inventory(database)
     database.action('UPDATE library_quality SET present=0')
     candidates = 0
+    inferred_issueids = set()
     try:
         with ThreadPoolExecutor(max_workers=max(1, int(workers))) as executor:
             for index, row in enumerate(executor.map(audit_archive, paths), 1):
@@ -358,27 +481,95 @@ def scan_library(root=None, workers=6, context=None, database=None):
                 # abort or poison the otherwise valid inventory run.
                 if row.get('exists') is False:
                     continue
-                mapped = path_map.get(os.path.normpath(row['path']))
+                normalized_path = os.path.normpath(row['path'])
+                mapped = path_map.get(normalized_path)
                 if mapped:
-                    row['IssueID'], row['ComicID'] = mapped
+                    row['IssueID'] = mapped['IssueID']
+                    row['ComicID'] = mapped['ComicID']
+                    row['ownership_status'] = (
+                        'tracked_archived'
+                        if mapped['Status'] == 'Archived'
+                        else 'tracked_primary'
+                    )
+                    row['canonical_path'] = normalized_path
+                    row['local_comparison'] = 'canonical'
                 else:
-                    row['ComicID'] = None
-                    if row['IssueID']:
+                    known = identity_map.get(str(row['IssueID']))
+                    if known:
+                        row['ComicID'] = known[0]['ComicID']
+                        known_canonical = next(
+                            (
+                                item['path'] for item in known
+                                if item['path']
+                                and item['Status'] in (
+                                    'Downloaded', 'Archived'
+                                )
+                            ),
+                            None,
+                        )
+                        inferred_primary = next(
+                            (
+                                item for item in known
+                                if not known_canonical
+                                and str(row['IssueID']) not in inferred_issueids
+                                and item['Status'] in ('Downloaded', 'Archived')
+                                and '/StoryArcs/' not in normalized_path
+                            ),
+                            None,
+                        )
+                        if inferred_primary:
+                            inferred_issueids.add(str(row['IssueID']))
+                            row['ownership_status'] = (
+                                'tracked_archived'
+                                if inferred_primary['Status'] == 'Archived'
+                                else 'tracked_primary'
+                            )
+                            row['canonical_path'] = normalized_path
+                            row['local_comparison'] = 'canonical'
+                        else:
+                            row['ownership_status'] = (
+                                'story_arc_copy'
+                                if '/StoryArcs/' in normalized_path
+                                else 'alternate_copy'
+                            )
+                            row['canonical_path'] = known_canonical
+                        if row['scan_status'] == 'ok':
+                            if not inferred_primary:
+                                row['upgrade_action'] = 'review_copy'
+                            row['error'] = ''
+                    else:
+                        row['ComicID'] = None
+                        row['ownership_status'] = (
+                            'untracked_identity'
+                            if row['IssueID'] else 'unidentified'
+                        )
+                        row['canonical_path'] = None
+                        row['local_comparison'] = 'unmapped'
                         row['upgrade_action'] = 'repair_first'
                         row['error'] = (
-                            'archive is not mapped to a tracked Downloaded issue'
+                            'archive ComicVine identity is not tracked by Mylar'
+                            if row['IssueID']
+                            else 'archive has no ComicVine issue identity'
                         )
                 row['present'] = 1
                 row['scanned_at'] = _now()
-                candidates += int(row['upgrade_action'] in ('upgrade_first', 'upgrade_likely', 'compare_release'))
+                candidates += int(
+                    row.get('ownership_status') == 'tracked_primary'
+                    and row['upgrade_action'] in (
+                        'upgrade_first', 'upgrade_likely', 'compare_release'
+                    )
+                )
                 values = {key: row.get(key) for key in (
                     'IssueID','ComicID','series','issue_number','year','publisher','archive_bytes',
                     'page_count','sample_count','median_short_edge','median_long_edge','minimum_short_edge',
                     'minimum_long_edge','median_megapixels','density','dominant_format','comicinfo_status',
-                    'content_fingerprint','scan_status','error','quality_tier','upgrade_action','present','scanned_at')}
+                    'content_fingerprint','scan_status','error','quality_tier',
+                    'upgrade_action','present','scanned_at','ownership_status',
+                    'canonical_path','local_comparison')}
                 database.upsert('library_quality', values, {'path': row['path']})
                 if context and (index % 100 == 0 or index == len(paths)):
                     context.heartbeat(progress=min(90, int(index * 90 / max(1, len(paths)))), result={'scanned': index, 'total': len(paths)})
+        _classify_local_copies(database)
         database.action("UPDATE quality_scan_runs SET finished_at=?,status='completed',archive_count=?,candidate_count=? WHERE id=?", [_now(), len(paths), candidates, run_id])
         return {'run_id': run_id, 'archives': len(paths), 'candidates': candidates}
     except Exception as error:
@@ -831,7 +1022,8 @@ def discover_candidates(database=None):
         "UPDATE library_quality SET available_count=0,candidate_title=NULL,"
         "candidate_url=NULL,candidate_provider=NULL,candidate_variant=NULL,"
         "candidate_bytes=NULL,candidate_options_json=NULL,"
-        "automation_status='duplicate_copy' WHERE present=1 "
+        "automation_status=CASE WHEN local_comparison='exact_duplicate' "
+        "THEN 'story_arc_duplicate' ELSE 'story_arc_copy' END WHERE present=1 "
         "AND path LIKE '%/StoryArcs/%'"
     )
     inactive_marks = ','.join('?' for _ in actions)
@@ -839,21 +1031,33 @@ def discover_candidates(database=None):
         "UPDATE library_quality SET available_count=0,candidate_title=NULL,"
         "candidate_url=NULL,candidate_provider=NULL,candidate_variant=NULL,"
         "candidate_bytes=NULL,candidate_options_json=NULL,"
-        "automation_status=upgrade_action WHERE present=1 "
+        "automation_status=CASE "
+        "WHEN ownership_status IN ('alternate_copy','story_arc_copy') "
+        "THEN COALESCE(local_comparison,ownership_status) "
+        "ELSE upgrade_action END WHERE present=1 "
         "AND path NOT LIKE '%%/StoryArcs/%%' AND upgrade_action NOT IN (%s)"
         % inactive_marks,
         actions,
+    )
+    database.action(
+        "UPDATE library_quality SET available_count=0,candidate_title=NULL,"
+        "candidate_url=NULL,candidate_provider=NULL,candidate_variant=NULL,"
+        "candidate_bytes=NULL,candidate_options_json=NULL,"
+        "automation_status=COALESCE(local_comparison,'alternate_copy') "
+        "WHERE present=1 AND ownership_status='alternate_copy'"
     )
     marks = ','.join('?' for _ in actions)
     candidate_issueids = (
         "SELECT IssueID FROM library_quality WHERE present=1 "
         "AND IssueID IS NOT NULL AND scan_status='ok' "
+        "AND COALESCE(ownership_status,'tracked_primary')='tracked_primary' "
         "AND path NOT LIKE '%%/StoryArcs/%%' AND upgrade_action IN (%s)"
         % marks
     )
     rows = database.select(
         "SELECT * FROM library_quality WHERE present=1 AND IssueID IS NOT NULL "
         "AND scan_status='ok' AND path NOT LIKE '%%/StoryArcs/%%' "
+        "AND COALESCE(ownership_status,'tracked_primary')='tracked_primary' "
         "AND IssueID IN (%s) ORDER BY IssueID, "
         "CASE WHEN year IS NULL OR TRIM(year)='' THEN 1 ELSE 0 END, "
         "median_short_edge DESC,scanned_at DESC" % candidate_issueids,
@@ -873,7 +1077,9 @@ def discover_candidates(database=None):
             "UPDATE library_quality SET last_checked_at=?,available_count=0,"
             "candidate_title=NULL,candidate_url=NULL,candidate_provider=NULL,"
             "candidate_variant=NULL,candidate_bytes=NULL,"
-            "candidate_options_json=NULL,automation_status='duplicate_copy' "
+            "candidate_options_json=NULL,automation_status=CASE "
+            "WHEN local_comparison='exact_duplicate' THEN "
+            "'story_arc_duplicate' ELSE 'story_arc_copy' END "
             "WHERE IssueID=? AND present=1 AND path LIKE '%/StoryArcs/%'",
             [checked, issueid],
         )
@@ -882,8 +1088,10 @@ def discover_candidates(database=None):
                 "UPDATE library_quality SET last_checked_at=?,available_count=0,"
                 "candidate_title=NULL,candidate_url=NULL,candidate_provider=NULL,"
                 "candidate_variant=NULL,candidate_bytes=NULL,"
-                "candidate_options_json=NULL,automation_status='local_duplicate' "
-                "WHERE IssueID=? AND present=1 AND path NOT LIKE '%/StoryArcs/%'",
+                "candidate_options_json=NULL,automation_status="
+                "COALESCE(local_comparison,'alternate_copy') "
+                "WHERE IssueID=? AND present=1 "
+                "AND ownership_status='alternate_copy'",
                 [checked, issueid],
             )
             continue
@@ -944,7 +1152,8 @@ def discover_candidates(database=None):
             "candidate_title=?,candidate_url=?,candidate_provider=?,"
             "candidate_variant=?,candidate_bytes=?,candidate_options_json=?,"
             "automation_status=? WHERE IssueID=? AND present=1 "
-            "AND path NOT LIKE '%/StoryArcs/%'",
+            "AND COALESCE(ownership_status,'tracked_primary')="
+            "'tracked_primary' AND path NOT LIKE '%/StoryArcs/%'",
             [checked, len(matches), best['title'] if best else None, best['source_url'] if best else None,
              best['provider'] if best else None,
              prior['candidate_variant'] if prior else None,
@@ -969,6 +1178,7 @@ def refresh_candidate_paths(
     database = ensure_schema(database)
     where = [
         "q.present=1",
+        "COALESCE(q.ownership_status,'tracked_primary')='tracked_primary'",
         "q.candidate_url IS NOT NULL",
         "q.candidate_provider IN ('DDL(GetComics)','GetComics')",
         "q.upgrade_action IN ('upgrade_first','upgrade_likely','compare_release')",
@@ -1069,6 +1279,8 @@ def refresh_candidate_paths(
             database.action(
                 'UPDATE library_quality SET automation_status=? '
                 "WHERE IssueID=? AND present=1 AND path NOT LIKE '%/StoryArcs/%' "
+                "AND COALESCE(ownership_status,'tracked_primary')="
+                "'tracked_primary' "
                 "AND COALESCE(automation_status,'') NOT IN ("
                 "'cooldown','searching','snatched','validating',"
                 "'local_duplicate','duplicate_copy')",
@@ -1159,6 +1371,7 @@ def queue_upgrade(issueid, database=None):
     row = database.selectone(
         "SELECT q.*,c.ComicName,c.ComicYear,c.Type FROM library_quality q "
         "JOIN comics c ON c.ComicID=q.ComicID WHERE q.IssueID=? AND q.present=1 "
+        "AND COALESCE(q.ownership_status,'tracked_primary')='tracked_primary' "
         "ORDER BY CASE WHEN q.path LIKE '%/StoryArcs/%' THEN 1 ELSE 0 END, "
         "CASE WHEN q.year IS NULL OR TRIM(q.year)='' THEN 1 ELSE 0 END, "
         "q.scanned_at DESC LIMIT 1",
@@ -1232,7 +1445,8 @@ def queue_upgrade(issueid, database=None):
         )
         database.action(
             "UPDATE library_quality SET automation_status='snatched',"
-            'last_attempt_at=? WHERE IssueID=? AND present=1',
+            'last_attempt_at=? WHERE IssueID=? AND present=1 '
+            "AND COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
             [_now(), str(issueid)],
         )
         mylar.PP_QUEUE.put({
@@ -1262,7 +1476,8 @@ def queue_upgrade(issueid, database=None):
     database.action("UPDATE quality_upgrade_attempts SET state='searching' WHERE id=?", [attempt_id])
     database.action(
         "UPDATE library_quality SET automation_status='searching',last_attempt_at=? "
-        "WHERE IssueID=? AND present=1",
+        "WHERE IssueID=? AND present=1 AND "
+        "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
         [_now(), str(issueid)],
     )
     return {'queued': True, 'attempt_id': attempt_id, 'backup_path': backup}
@@ -1277,7 +1492,8 @@ def search_finished(issueid, found, database=None):
         database.action("UPDATE quality_upgrade_attempts SET state='snatched' WHERE id=?", [attempt['id']])
         database.action(
             "UPDATE library_quality SET automation_status='snatched' "
-            "WHERE IssueID=? AND present=1",
+            "WHERE IssueID=? AND present=1 AND "
+            "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
             [str(issueid)],
         )
     else:
@@ -1303,7 +1519,8 @@ def search_finished(issueid, found, database=None):
         )
         database.action(
             'UPDATE library_quality SET automation_status=? '
-            "WHERE IssueID=? AND present=1",
+            "WHERE IssueID=? AND present=1 AND "
+            "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
             [state, str(issueid)],
         )
         full_attempt = database.selectone('SELECT backup_path FROM quality_upgrade_attempts WHERE id=?', [attempt['id']]).fetchone()
@@ -1528,7 +1745,8 @@ def _adopt_candidate_url(issueid, candidate_url, attempt, database):
     )
     database.action(
         'UPDATE library_quality SET candidate_url=?,candidate_provider=? '
-        'WHERE IssueID=? AND present=1',
+        "WHERE IssueID=? AND present=1 AND "
+        "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
         [candidate_url, 'DDL(GetComics)', str(issueid)],
     )
     logger.info(
@@ -1546,6 +1764,7 @@ def record_pack_candidate_siblings(
     database = ensure_schema(database)
     current = database.selectone(
         'SELECT ComicID FROM library_quality WHERE IssueID=? AND present=1 '
+        "AND COALESCE(ownership_status,'tracked_primary')='tracked_primary' "
         'ORDER BY CASE WHEN path LIKE \'%/StoryArcs/%\' THEN 1 ELSE 0 END '
         'LIMIT 1',
         [str(issueid)],
@@ -1562,6 +1781,7 @@ def record_pack_candidate_siblings(
     rows = database.select(
         'SELECT path,IssueID,issue_number,candidate_url,automation_status '
         'FROM library_quality WHERE ComicID=? AND present=1 '
+        "AND COALESCE(ownership_status,'tracked_primary')='tracked_primary' "
         "AND upgrade_action IN ('upgrade_first','upgrade_likely',"
         "'compare_release') AND path NOT LIKE '%/StoryArcs/%'",
         [current['ComicID']],
@@ -1625,7 +1845,8 @@ def record_candidate_options(
     )
     database.action(
         'UPDATE library_quality SET candidate_options_json=? '
-        'WHERE IssueID=? AND present=1',
+        "WHERE IssueID=? AND present=1 AND "
+        "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
         [payload, str(issueid)],
     )
     if paths:
@@ -1661,7 +1882,8 @@ def record_candidate_selection(
     )
     database.action(
         'UPDATE library_quality SET candidate_variant=?,candidate_bytes=? '
-        'WHERE IssueID=? AND present=1',
+        "WHERE IssueID=? AND present=1 AND "
+        "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
         [variant, candidate_bytes, str(issueid)],
     )
     logger.info(
@@ -1704,7 +1926,8 @@ def download_failed(issueid, reason, database=None):
     )
     database.action(
         'UPDATE library_quality SET automation_status=? '
-        "WHERE IssueID=? AND present=1",
+        "WHERE IssueID=? AND present=1 AND "
+        "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
         [state, str(issueid)],
     )
     _discard_backup(attempt['backup_path'])
@@ -1767,7 +1990,8 @@ def validate_replacement(issueid, candidate_path, database=None):
         _restore_downloaded(issueid, database)
         database.action(
             "UPDATE library_quality SET automation_status='rejected' "
-            "WHERE IssueID=? AND present=1",
+            "WHERE IssueID=? AND present=1 AND "
+            "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
             [str(issueid)],
         )
         _discard_backup(attempt['backup_path'])
@@ -1787,15 +2011,14 @@ def complete_replacement(issueid, destination, database=None):
         extra={
             'automation_status': 'upgraded',
             'last_upgraded_at': _now(),
+            'ownership_status': 'tracked_primary',
+            'canonical_path': os.path.normpath(str(destination)),
+            'local_comparison': 'canonical',
         },
     )
     if os.path.normpath(attempt['baseline_path']) != os.path.normpath(str(destination)):
         database.action('UPDATE library_quality SET present=0 WHERE path=?', [attempt['baseline_path']])
-    database.action(
-        "UPDATE library_quality SET automation_status='duplicate_copy' "
-        "WHERE IssueID=? AND present=1 AND path!=?",
-        [str(issueid), str(destination)],
-    )
+    _classify_local_copies(database)
     cleanup_reason = _remove_replaced_baseline(attempt, destination)
     reason = 'replacement installed and re-audited'
     if cleanup_reason:
@@ -1809,6 +2032,13 @@ def complete_replacement(issueid, destination, database=None):
 def record_archive_quality(path, issueid, comicid=None, database=None, extra=None):
     """Immediately add an accepted archive to the duplicate/quality inventory."""
     database = ensure_schema(database)
+    if comicid is None:
+        issue = database.selectone(
+            'SELECT ComicID FROM issues WHERE IssueID=? UNION ALL '
+            'SELECT ComicID FROM annuals WHERE IssueID=? AND NOT Deleted LIMIT 1',
+            [str(issueid), str(issueid)],
+        ).fetchone()
+        comicid = issue['ComicID'] if issue else None
     candidate = audit_archive(path)
     values = {
         key: candidate.get(key)
@@ -1867,7 +2097,8 @@ def _recover_shared_pack_attempts(database):
             )
             database.action(
                 "UPDATE library_quality SET automation_status='available' "
-                'WHERE IssueID=? AND present=1',
+                "WHERE IssueID=? AND present=1 AND "
+                "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
                 [str(attempt['IssueID'])],
             )
             _discard_backup(attempt['backup_path'])
@@ -1927,12 +2158,190 @@ def fail_replacement(issueid, reason, database=None):
     database.action("UPDATE quality_upgrade_attempts SET state='failed',reason=?,finished_at=? WHERE id=?", [str(reason), _now(), attempt['id']])
     database.action(
         "UPDATE library_quality SET automation_status='failed' "
-        "WHERE IssueID=? AND present=1",
+        "WHERE IssueID=? AND present=1 AND "
+        "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
         [str(issueid)],
     )
     _restore_downloaded(issueid, database)
     _enqueue_drain_refill(database)
     return True
+
+
+def _fully_readable_cbz(path):
+    """Inflate and decode every comic page before allowing local cleanup."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            bad_member = archive.testzip()
+            if bad_member:
+                return False, 'CRC failure in %s' % bad_member
+            pages = [
+                item for item in archive.infolist()
+                if not item.is_dir() and _archive_page_image(item)
+            ]
+            if not pages:
+                return False, 'archive contains no comic pages'
+            for item in pages:
+                with archive.open(item) as source, warnings.catch_warnings():
+                    warnings.simplefilter('ignore')
+                    with Image.open(source) as image:
+                        image.load()
+        return True, ''
+    except Exception as error:
+        return False, '%s: %s' % (type(error).__name__, error)
+
+
+def _local_copy_cleanup_check(row, canonical):
+    """Prove that an alternate can be removed without reducing the library."""
+    if row['ownership_status'] != 'alternate_copy':
+        return False, 'only primary-library alternate copies are eligible'
+    if row['local_comparison'] not in ('exact_duplicate', 'local_inferior'):
+        return False, 'copy is not proven identical or lower quality'
+    if not row['IssueID'] or str(row['IssueID']) != str(canonical['IssueID']):
+        return False, 'canonical ComicVine identity does not match'
+    if canonical['ownership_status'] not in ('tracked_primary', 'tracked_archived'):
+        return False, 'canonical copy is not tracked by Mylar'
+    source = Path(row['path'])
+    target = Path(canonical['path'])
+    if not source.is_file() or not target.is_file():
+        return False, 'source or canonical archive is missing'
+    if '/StoryArcs/' in os.path.normpath(str(source)):
+        return False, 'StoryArc copies are retained'
+    source_audit = audit_archive(source)
+    target_audit = audit_archive(target)
+    if source_audit['scan_status'] != 'ok' or target_audit['scan_status'] != 'ok':
+        return False, 'source or canonical archive did not pass its audit'
+    if (
+        str(source_audit['IssueID']) != str(row['IssueID'])
+        or str(target_audit['IssueID']) != str(row['IssueID'])
+    ):
+        return False, 'live ComicVine identity does not match the inventory'
+    if row['local_comparison'] == 'exact_duplicate':
+        if _archive_page_signature(source) != _archive_page_signature(target):
+            return False, 'page payloads are no longer identical'
+    else:
+        if _quality_dimensions(source_audit) >= _quality_dimensions(target_audit):
+            return False, 'canonical archive is not measurably higher quality'
+        source_story_pages = max(
+            1,
+            source_audit['page_count'] - _archive_obvious_extra_pages(source),
+        )
+        target_story_pages = max(
+            0,
+            target_audit['page_count'] - _archive_obvious_extra_pages(target),
+        )
+        if target_story_pages < max(1, int(source_story_pages * 0.8)):
+            return False, 'canonical archive may contain materially fewer pages'
+    readable, reason = _fully_readable_cbz(target)
+    if not readable:
+        return False, 'canonical archive failed full decode: %s' % reason
+    return True, ''
+
+
+def local_copy_cleanup_candidates(database=None):
+    """Return a verified dry-run list of removable local alternates."""
+    database = ensure_schema(database)
+    rows = database.select(
+        "SELECT * FROM library_quality WHERE present=1 AND "
+        "ownership_status='alternate_copy' AND local_comparison IN "
+        "('exact_duplicate','local_inferior') ORDER BY IssueID,path"
+    )
+    results = []
+    for row in rows:
+        canonical = database.selectone(
+            'SELECT * FROM library_quality WHERE path=? AND present=1',
+            [row['canonical_path']],
+        ).fetchone()
+        eligible, reason = (
+            _local_copy_cleanup_check(row, canonical)
+            if canonical else (False, 'canonical inventory row is missing')
+        )
+        results.append({
+            'path': row['path'],
+            'IssueID': row['IssueID'],
+            'canonical_path': row['canonical_path'],
+            'comparison': row['local_comparison'],
+            'archive_bytes': int(row['archive_bytes'] or 0),
+            'eligible': eligible,
+            'reason': reason,
+        })
+    return results
+
+
+def cleanup_local_copies(confirm=False, database=None):
+    """Back up, verify, and remove only proven redundant primary-library files."""
+    database = ensure_schema(database)
+    candidates = local_copy_cleanup_candidates(database)
+    if not confirm:
+        return {
+            'dry_run': True,
+            'eligible': sum(item['eligible'] for item in candidates),
+            'bytes': sum(
+                item['archive_bytes'] for item in candidates if item['eligible']
+            ),
+            'candidates': candidates,
+        }
+    library_root = Path(mylar.CONFIG.DESTINATION_DIR).resolve()
+    run_name = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    backup_root = (
+        Path(mylar.DATA_DIR) / 'backups' / 'quality-copy-cleanup' / run_name
+    )
+    removed = []
+    skipped = []
+    for item in candidates:
+        if not item['eligible']:
+            skipped.append(item)
+            continue
+        source = Path(item['path']).resolve()
+        try:
+            relative = source.relative_to(library_root)
+        except ValueError:
+            item['reason'] = 'source is outside the configured comics root'
+            skipped.append(item)
+            continue
+        backup = backup_root / relative
+        try:
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, backup)
+            if source.stat().st_size != backup.stat().st_size:
+                raise OSError('backup size does not match')
+            source_hash = _sha256(source)
+            if source_hash != _sha256(backup):
+                raise OSError('backup checksum does not match')
+            source.unlink()
+            database.action(
+                "UPDATE library_quality SET present=0,automation_status='cleaned' "
+                'WHERE path=?',
+                [str(source)],
+            )
+            item.update({
+                'backup_path': str(backup),
+                'sha256': source_hash,
+                'removed_at': _now(),
+            })
+            removed.append(item)
+        except Exception as error:
+            if not source.exists() and backup.is_file():
+                try:
+                    shutil.copy2(backup, source)
+                except OSError:
+                    pass
+            item['reason'] = '%s: %s' % (type(error).__name__, error)
+            skipped.append(item)
+    if removed or skipped:
+        backup_root.mkdir(parents=True, exist_ok=True)
+        manifest = backup_root / 'manifest.json'
+        manifest.write_text(
+            json.dumps({'removed': removed, 'skipped': skipped}, indent=2),
+            encoding='utf-8',
+        )
+    return {
+        'dry_run': False,
+        'removed': len(removed),
+        'bytes': sum(item['archive_bytes'] for item in removed),
+        'skipped': len(skipped),
+        'backup_root': str(backup_root) if (removed or skipped) else None,
+        'items': removed + skipped,
+    }
 
 
 def prune_backups(database=None):
@@ -1998,6 +2407,7 @@ def automatic_candidates(database=None, limit=3):
         "WHERE q.present=1 AND (q.available_count>0 OR "
         "(q.candidate_url IS NULL AND q.automation_status='not_available')) "
         "AND q.upgrade_action IN ('upgrade_first','upgrade_likely','compare_release') "
+        "AND COALESCE(q.ownership_status,'tracked_primary')='tracked_primary' "
         "AND q.path NOT LIKE '%/StoryArcs/%' "
         "GROUP BY q.IssueID "
         "ORDER BY CASE q.upgrade_action WHEN 'upgrade_first' THEN 0 "
@@ -2268,7 +2678,9 @@ def snapshot(database=None, limit=1000):
     database = ensure_schema(database)
     counts = {row['quality_tier']: row['count'] for row in database.select('SELECT quality_tier,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY quality_tier')}
     actions = {row['upgrade_action']: row['count'] for row in database.select('SELECT upgrade_action,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY upgrade_action')}
-    rows = [dict(row) for row in database.select("SELECT * FROM library_quality WHERE present=1 AND upgrade_action IN ('repair_first','upgrade_first','upgrade_likely','compare_release') ORDER BY CASE upgrade_action WHEN 'repair_first' THEN 0 WHEN 'upgrade_first' THEN 1 WHEN 'upgrade_likely' THEN 2 ELSE 3 END,available_count DESC,median_short_edge ASC LIMIT ?", [int(limit)])]
+    ownership = {row['ownership_status']: row['count'] for row in database.select('SELECT COALESCE(ownership_status,\'unknown\') ownership_status,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY ownership_status')}
+    comparisons = {row['local_comparison']: row['count'] for row in database.select('SELECT COALESCE(local_comparison,\'none\') local_comparison,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY local_comparison')}
+    rows = [dict(row) for row in database.select("SELECT * FROM library_quality WHERE present=1 AND upgrade_action IN ('repair_first','review_copy','upgrade_first','upgrade_likely','compare_release') ORDER BY CASE upgrade_action WHEN 'repair_first' THEN 0 WHEN 'review_copy' THEN 1 WHEN 'upgrade_first' THEN 2 WHEN 'upgrade_likely' THEN 3 ELSE 4 END,available_count DESC,median_short_edge ASC LIMIT ?", [int(limit)])]
     latest = database.selectone('SELECT * FROM quality_scan_runs ORDER BY id DESC LIMIT 1').fetchone()
     attempts = [dict(row) for row in database.select('SELECT * FROM quality_upgrade_attempts ORDER BY id DESC LIMIT 50')]
     paths = [dict(row) for row in database.select(
@@ -2305,6 +2717,8 @@ def snapshot(database=None, limit=1000):
         'settings': settings(database),
         'tier_counts': counts,
         'action_counts': actions,
+        'ownership_counts': ownership,
+        'local_comparison_counts': comparisons,
         'path_counts': dict(path_counts),
         'candidates': rows,
         'latest_scan': dict(latest) if latest else None,

@@ -4,6 +4,7 @@
 <div id="subhead_container"><div id="subhead_menu">
     <a href="#" id="quality_scan">Scan collection</a>
     <a href="#" id="quality_discover">Check candidates</a>
+    <a href="#" id="quality_cleanup">Clean verified copies</a>
     <a href="#" id="quality_refresh">Refresh</a>
 </div></div>
 </%def>
@@ -19,6 +20,7 @@
     <div><strong id="q_compare">0</strong><span>compare release</span></div>
     <div class="quality-available"><strong id="q_available">0</strong><span>available now</span></div>
     <div><strong id="q_live_paths">0</strong><span>external paths</span></div>
+    <div><strong id="q_copies">0</strong><span>copies to review</span></div>
   </section>
   <section class="quality-panel">
     <h2>Automatic monitoring</h2>
@@ -36,7 +38,7 @@
   </section>
   <section class="quality-panel">
     <div class="quality-heading"><div><h2>Upgrade candidates</h2><p>Includes obvious upgrades and standard-resolution releases worth comparing.</p></div>
-      <select id="quality_filter"><option value="">All candidates</option><option value="available">Available now</option><option value="live_unhandled">External paths</option><option value="upgrade_first">Upgrade first</option><option value="upgrade_likely">Upgrade likely</option><option value="compare_release">Compare release</option></select>
+      <select id="quality_filter"><option value="">All candidates</option><option value="available">Available now</option><option value="live_unhandled">External paths</option><option value="review_copy">Local copies</option><option value="repair_first">Needs repair</option><option value="upgrade_first">Upgrade first</option><option value="upgrade_likely">Upgrade likely</option><option value="compare_release">Compare release</option></select>
     </div>
     <div class="quality-table-scroll"><table class="quality-table"><thead><tr><th>Comic</th><th>Current</th><th>Pages</th><th>Candidate</th><th>State</th><th></th></tr></thead><tbody id="quality_rows"></tbody></table></div>
   </section>
@@ -56,7 +58,7 @@
   function render(data){
     payload=data; var tiers=data.tier_counts||{}, actions=data.action_counts||{};
     var total=0; $.each(tiers,function(_,n){total+=Number(n||0);});
-    $('#q_total').text(total); $('#q_urgent').text(actions.upgrade_first||0); $('#q_likely').text(actions.upgrade_likely||0); $('#q_compare').text(actions.compare_release||0);
+    $('#q_total').text(total); $('#q_urgent').text(actions.upgrade_first||0); $('#q_likely').text(actions.upgrade_likely||0); $('#q_compare').text(actions.compare_release||0); $('#q_copies').text(actions.review_copy||0);
     var available=0; $.each(data.candidates||[],function(_,r){if(Number(r.available_count)>0)available++;}); $('#q_available').text(available); $('#q_live_paths').text((data.path_counts||{}).live_unhandled||0);
     var s=data.settings||{}; $.each(['monitor_enabled','include_compare','auto_upgrade'],function(_,k){ $('[name="'+k+'"]').prop('checked',!!Number(s[k])); });
     $.each(['scan_interval_hours','candidate_retry_hours','max_auto_upgrades','backup_retention_days'],function(_,k){ $('[name="'+k+'"]').val(s[k]); });
@@ -65,7 +67,7 @@
       if(filter==='available' && !Number(r.available_count))return; if(filter==='live_unhandled' && r.automation_status!=='live_unhandled')return; if(filter && filter!=='available' && filter!=='live_unhandled' && r.upgrade_action!==filter)return;
       var title=safe(r.series)+' #'+safe(r.issue_number)+(r.year?' ('+safe(r.year)+')':'');
       var current=badge(r.quality_tier)+'<small>'+safe(r.median_short_edge||'?')+' × '+safe(r.median_long_edge||'?')+' · '+safe(Math.round((r.archive_bytes||0)/1048576))+' MB</small>';
-      var variants=optionSummary(r.candidate_options_json); var candidate=r.candidate_url?'<a href="'+safe(r.candidate_url)+'" target="_blank" rel="noopener">'+safe(r.candidate_title||'GetComics candidate')+'</a><small>'+safe(r.candidate_provider||'')+(Number(r.available_count)?' · '+safe(r.available_count)+' match'+(Number(r.available_count)===1?'':'es'):'')+(variants?' · '+variants:(r.candidate_variant?' · '+safe(r.candidate_variant):''))+'</small>'+pathSummary(r.candidate_paths):'<span class="quality-muted">None currently indexed</span>';
+      var variants=optionSummary(r.candidate_options_json); var local=r.upgrade_action==='review_copy'?badge(r.local_comparison||r.ownership_status)+'<small>Canonical: '+safe(r.canonical_path||'not found')+'</small>':''; var candidate=local||(r.candidate_url?'<a href="'+safe(r.candidate_url)+'" target="_blank" rel="noopener">'+safe(r.candidate_title||'GetComics candidate')+'</a><small>'+safe(r.candidate_provider||'')+(Number(r.available_count)?' · '+safe(r.available_count)+' match'+(Number(r.available_count)===1?'':'es'):'')+(variants?' · '+variants:(r.candidate_variant?' · '+safe(r.candidate_variant):''))+'</small>'+pathSummary(r.candidate_paths):'<span class="quality-muted">None currently indexed</span>');
       var button=(r.IssueID && Number(r.available_count)?'<button class="quality-upgrade" data-issue="'+safe(r.IssueID)+'">Try upgrade</button>':'')+(r.IssueID && r.candidate_url?'<button class="quality-probe" data-issue="'+safe(r.IssueID)+'">Check paths</button>':'');
       rows.push('<tr data-action="'+safe(r.upgrade_action)+'"><td><strong>'+title+'</strong><small>IssueID '+safe(r.IssueID||'unmatched')+'</small></td><td>'+current+'</td><td>'+safe(r.page_count)+'</td><td>'+candidate+'</td><td>'+badge(r.automation_status||r.upgrade_action)+'</td><td>'+button+'</td></tr>');
     });
@@ -77,6 +79,7 @@
   function load(){ $.getJSON('qualityData',render).fail(function(x){message('Unable to load quality data: '+x.statusText);}); }
   function post(url,data,done){ message('Working…'); $.post(url,data||{}).done(function(){message('Queued. The page will refresh as work progresses.'); if(done)done();}).fail(function(x){message('Request failed: '+x.responseText);}); }
   $('#quality_scan').click(function(e){e.preventDefault();post('qualityScan');}); $('#quality_discover').click(function(e){e.preventDefault();post('qualityDiscover');}); $('#quality_refresh').click(function(e){e.preventDefault();load();}); $('#quality_filter').change(function(){if(payload)render(payload);});
+  $('#quality_cleanup').click(function(e){e.preventDefault();if(confirm('Back up and remove every fully verified exact or lower-quality alternate outside StoryArcs?'))post('qualityCleanupCopies',{confirm:1},load);});
   $('#quality_settings').submit(function(e){e.preventDefault();var data={}; $(this).find('input').each(function(){data[this.name]=this.type==='checkbox'?($(this).is(':checked')?1:0):this.value;}); post('qualitySettings',data,load);});
   $(document).on('click','.quality-upgrade',function(){var issue=$(this).data('issue'); if(confirm('Back up the current comic and search for a verified upgrade for IssueID '+issue+'?'))post('qualityQueue',{IssueID:issue},load);});
   $(document).on('click','.quality-probe',function(){post('qualityProbePaths',{IssueID:$(this).data('issue')},load);});
