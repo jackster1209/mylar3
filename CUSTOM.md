@@ -346,7 +346,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   A one-minute scheduler keeps the configured number of upgrades in flight and
   refills open slots until no eligible candidate remains. A terminal success,
   rejection, or provider failure also requests an immediate durable refill;
-  the minute schedule remains the missed-event fallback. Fresh failures may
+  the minute schedule remains the missed-event fallback.
+  Automatic refills yield while any primary issue or annual remains `Wanted`
+  or `Snatched`, keeping repair and back-catalog acquisition ahead of optional
+  quality replacements without discarding discovered upgrade candidates.
+  Fresh failures may
   bypass their normal retry window only when a live, native, previously untried
   TeraBox path has since appeared; measured non-upgrades keep their longer
   rejection cooldown. Known SD-only pages remain visible for manual comparison

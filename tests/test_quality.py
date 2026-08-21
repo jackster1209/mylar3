@@ -2162,6 +2162,49 @@ def test_continuous_drain_fills_only_open_concurrency_slots(monkeypatch):
     assert queued == ['1', '2', '3']
 
 
+def test_automatic_drain_yields_to_wanted_and_snatched_acquisitions(
+    monkeypatch,
+):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'UPDATE quality_settings SET auto_upgrade=1,max_auto_upgrades=4 '
+        'WHERE id=1'
+    )
+    database.action(
+        "INSERT INTO issues VALUES('wanted','10',NULL,'Wanted')"
+    )
+    database.action(
+        "INSERT INTO annuals VALUES('snatched','10',NULL,'Snatched',0)"
+    )
+    database.action(
+        "INSERT INTO annuals VALUES('deleted','10',NULL,'Wanted',1)"
+    )
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'upgrade_first', 'available_count': 1,
+            'candidate_url': 'https://example/upgrade',
+            'automation_status': 'available',
+        },
+        {'path': '/comics/123.cbz'},
+    )
+    queued = []
+    monkeypatch.setattr(
+        quality, 'queue_upgrade',
+        lambda *args, **kwargs: queued.append((args, kwargs)),
+    )
+
+    result = quality.drain(database)
+
+    assert result == {
+        'status': 'primary_backlog', 'primary_backlog': 2,
+        'active': 0, 'capacity': 4, 'queued': [], 'remaining': 0,
+    }
+    assert queued == []
+
+
 def test_empty_drain_rotates_discovery_and_queues_next_release(monkeypatch):
     database = Database()
     quality.ensure_schema(database)

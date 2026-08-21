@@ -2735,6 +2735,18 @@ def active_upgrade_count(database=None):
     return int(row['count'] if row else 0)
 
 
+def _primary_acquisition_backlog(database):
+    """Count Wanted/Snatched library work that must outrank upgrades."""
+    row = database.selectone(
+        "SELECT SUM(pending) count FROM ("
+        "SELECT COUNT(*) pending FROM issues "
+        "WHERE Status IN ('Wanted','Snatched') UNION ALL "
+        "SELECT COUNT(*) pending FROM annuals "
+        "WHERE Status IN ('Wanted','Snatched') AND NOT Deleted)"
+    ).fetchone()
+    return int(row['count'] if row and row['count'] is not None else 0)
+
+
 def drain(database=None):
     """Continuously fill open upgrade slots without imposing a daily quota."""
     database = ensure_schema(database)
@@ -2743,6 +2755,19 @@ def drain(database=None):
     if not config['monitor_enabled'] or not config['auto_upgrade']:
         return {
             'status': 'disabled', 'active': 0, 'capacity': 0,
+            'queued': [], 'remaining': 0,
+        }
+    primary_backlog = _primary_acquisition_backlog(database)
+    if primary_backlog:
+        active = active_upgrade_count(database)
+        logger.info(
+            '[QUALITY-UPGRADE] Deferring automatic drain while %s Wanted or '
+            'Snatched primary acquisition(s) remain.', primary_backlog,
+        )
+        return {
+            'status': 'primary_backlog', 'primary_backlog': primary_backlog,
+            'active': active,
+            'capacity': max(1, int(config['max_auto_upgrades'])),
             'queued': [], 'remaining': 0,
         }
     with _DRAIN_LOCK:
