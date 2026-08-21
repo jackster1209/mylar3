@@ -687,7 +687,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Exact remote-archive members are keyed by provider release, watched series,
   and ComicVine IssueID. Multiple requested issues extracted from one pack can
   therefore retain independent queue histories instead of a later member
-  overwriting an active or completed sibling row.
+  overwriting an active or completed sibling row. If a failed native full-pack
+  route falls through to an exact remote member, the superseded parent row is
+  closed before the child continues so restart recovery cannot replay a phantom
+  pack download.
 - Series rescans use an archive's explicit ComicVine IssueID to disambiguate
   annuals that reuse issue number `#1` across yearly release volumes. A newer
   annual can no longer overwrite an older annual's database location merely

@@ -94,6 +94,30 @@ def test_finalize_exhausted_getcomics_tolerates_missing_runtime_entry():
         )
 
 
+def test_exact_member_handoff_closes_superseded_parent():
+    database = mock.Mock()
+    failures = {'pack-1': ['GC-Media']}
+
+    with (
+        mock.patch.object(ddl.mylar, 'DDL_QUEUED', ['pack-1']),
+        mock.patch.object(ddl, 'ddl_cleanup') as cleanup,
+        mock.patch.object(ddl.logger, 'info'),
+    ):
+        ddl._finalize_exact_member_handoff(
+            database,
+            {'id': 'pack-1', 'issueid': 'issue-10'},
+            {'id': 'pack-1'},
+            failures,
+        )
+
+        assert ddl.mylar.DDL_QUEUED == []
+
+    database.upsert.assert_called_once()
+    assert database.upsert.call_args.args[1]['status'] == 'Superseded'
+    cleanup.assert_called_once_with('pack-1')
+    assert failures == {}
+
+
 def test_finalize_exhausted_upgrade_restores_without_wanted_requeue():
     database = mock.Mock()
     failures = {'123': ['GC-Main']}

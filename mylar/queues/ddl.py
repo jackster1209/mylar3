@@ -1111,7 +1111,14 @@ def _ddl_worker(queue, link_type_failure):
                                 item['packinfo'],
                                 link_type_failure[item['id']],
                             )
-                            if retry_result and retry_result.get('transient'):
+                            if retry_result and retry_result.get('exact_member'):
+                                _finalize_exact_member_handoff(
+                                    myDB,
+                                    item,
+                                    ctrlval,
+                                    link_type_failure,
+                                )
+                            elif retry_result and retry_result.get('transient'):
                                 retry_after = retry_result.get(
                                     'retry_after', 120
                                 )
@@ -1157,6 +1164,30 @@ def _ddl_worker(queue, link_type_failure):
             record_lock.release()
         else:
             time.sleep(5)
+
+
+def _finalize_exact_member_handoff(myDB, item, ctrlval, link_type_failure):
+    """Close a full-pack parent after retry routing queues an exact child."""
+    myDB.upsert(
+        'ddl_info',
+        {
+            'status': 'Superseded',
+            'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
+        },
+        ctrlval,
+    )
+    link_type_failure.pop(item['id'], None)
+    try:
+        mylar.DDL_QUEUED.remove(item['id'])
+    except ValueError:
+        pass
+    ddl_cleanup(item['id'])
+    logger.info(
+        '[DDL-REMOTE-ZIP] Closed superseded parent %s after handing '
+        'IssueID %s to an exact-member child.',
+        item['id'],
+        item['issueid'],
+    )
 
 
 def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
