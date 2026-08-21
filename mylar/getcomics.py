@@ -6884,6 +6884,7 @@ class GC(object):
                     )
                     self.headers['Range'] = 'bytes=%d-' % resume
 
+                fresh_direct_response = False
                 t = self.session.get(
                     link,
                     verify=True,
@@ -6916,6 +6917,7 @@ class GC(object):
                             'throttled.'
                         )
                         t = retry
+                        fresh_direct_response = True
                     else:
                         retry.close()
                         logger.warn(
@@ -7100,7 +7102,7 @@ class GC(object):
                     or t.headers.get('Accept-Ranges', '').lower() == 'bytes'
                 )
                 mode = 'ab' if resume is not None else 'wb'
-                if supports_ranges and total:
+                if supports_ranges and total and not fresh_direct_response:
                     response_url = t.url
                     t.close()
                     remaining = total - start

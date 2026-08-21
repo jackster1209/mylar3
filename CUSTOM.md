@@ -88,7 +88,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   or native direct-download redirect once through a fresh connection before
   deferring the affected issue for a bounded retry. This avoids cookie- or
   connection-specific 429 loops without blocking the worker or turning a
-  source outage into a false not-found result.
+  source outage into a false not-found result. A recovered direct response is
+  streamed immediately instead of being discarded for a second range request.
 - Pack-enabled Wanted scans seed the oldest gap in each series, prefer an exact
   provider-indexed range before probing one issue at a time, and automatically
   advance after each successful post-process. A terminal provider miss or an

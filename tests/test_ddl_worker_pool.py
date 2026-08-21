@@ -543,9 +543,15 @@ def test_getcomics_http_429_retries_with_fresh_download_session(
     class FreshSession:
         def __init__(self):
             self.proxies = {}
+            self.calls = 0
 
         def get(self, *args, **kwargs):
-            return Response(200, b'archive', {'Content-Length': '7'})
+            self.calls += 1
+            return Response(
+                200,
+                b'archive',
+                {'Content-Length': '7', 'Accept-Ranges': 'bytes'},
+            )
 
     initial = SimpleNamespace(
         proxies={'https': 'https://proxy.example'},
@@ -586,6 +592,7 @@ def test_getcomics_http_429_retries_with_fresh_download_session(
     assert result['filename'] == 'Series 001[__issue__].cbz'
     assert (tmp_path / result['filename']).read_bytes() == b'archive'
     assert gc.session.proxies == {'https': 'https://proxy.example'}
+    assert gc.session.calls == 1
     initial.close.assert_called_once_with()
 
 
