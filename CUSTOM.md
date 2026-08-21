@@ -287,8 +287,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   outcomes, allowing releases discovered before the current path-state model
   to use newly verified exact-member or TeraBox routes without waiting a day.
 - Replacement validation rejects archives explicitly labeled `upscaled` or
-  `AI-####p` in their filenames, matching the source-quality policy even when
-  a provider page incorrectly categorizes the release as a normal variant.
+  `AI-####p` unless the library's **Allow verified AI-upscaled replacements**
+  setting is enabled. The opt-in is captured on each attempt, while ComicVine
+  identity, archive integrity, page count, and measured-resolution gates stay
+  mandatory.
 - The TeraBox downloader accepts already-probed direct HTTPS share URLs on its
   strict official-host allowlist as well as GetComics redirect wrappers. This
   lets issue-scoped path probes hand a verified native route to acquisition.
@@ -309,8 +311,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   comic's older filesystem timestamp.
 - GetComics upgrade searches persist every advertised variant and size for the
   Quality comparison view. When a page offers HD-Digital, mirror retries remain
-  restricted to that source release and never fall through to SD-Digital or an
-  upscaled file. Unlabelled releases can still pass the measured final gate.
+  restricted to that source release and never fall through to SD-Digital.
+  HD-Upscaled is considered after HD-Digital only when the explicit library
+  setting is enabled. Unlabelled releases can still pass the measured final gate.
 - Every advertised GetComics mirror is also persisted as an independent path,
   including its exact wrapper URL, host, variant, advertised size, native
   downloader support, availability observation, and last download outcome.
@@ -341,10 +344,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   the minute schedule remains the missed-event fallback. Fresh failures may
   bypass their normal retry window only when a live, native, previously untried
   TeraBox path has since appeared; measured non-upgrades keep their longer
-  rejection cooldown. Known SD/upscaled-only pages remain visible for manual
-  comparison but do not consume automatic drain slots. Once one member proves
-  a shared pack is SD/upscaled-only, uninspected sibling rows inherit that
-  source classification instead of downloading the same unsuitable release.
+  rejection cooldown. Known SD-only pages remain visible for manual comparison
+  but do not consume automatic drain slots. Upscaled-only pages follow that
+  policy unless the explicit AI-upscale setting is enabled. Once one member
+  proves a shared pack is SD-only, uninspected sibling rows inherit that source
+  classification instead of downloading the same unsuitable release.
   Terminal searches with paths still advertised or available enter the normal
   retry cooldown. A stale untried sibling mirror cannot bypass that cooldown;
   only a native path observed after the failed attempt is recovery evidence,

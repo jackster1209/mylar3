@@ -41,6 +41,7 @@ DEFAULT_SETTINGS = {
     'monitor_enabled': 1,
     'auto_upgrade': 0,
     'include_compare': 1,
+    'allow_ai_upscaled': 0,
     'scan_interval_hours': 168,
     'candidate_retry_hours': 24,
     'max_auto_upgrades': 3,
@@ -86,7 +87,8 @@ def ensure_schema(database=None):
         'candidate_variant TEXT, candidate_bytes INTEGER, '
         'candidate_release_key TEXT, candidate_options_json TEXT, '
         'baseline_path TEXT NOT NULL, backup_path TEXT, baseline_json TEXT, '
-        'candidate_json TEXT, reason TEXT, created_at TEXT NOT NULL, finished_at TEXT)'
+        'candidate_json TEXT, reason TEXT, allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, '
+        'created_at TEXT NOT NULL, finished_at TEXT)'
     )
     database.action(
         'CREATE TABLE IF NOT EXISTS quality_candidate_paths('
@@ -104,6 +106,7 @@ def ensure_schema(database=None):
         'CREATE TABLE IF NOT EXISTS quality_settings('
         'id INTEGER PRIMARY KEY CHECK(id=1), monitor_enabled INTEGER NOT NULL DEFAULT 1, '
         'auto_upgrade INTEGER NOT NULL DEFAULT 0, include_compare INTEGER NOT NULL DEFAULT 1, '
+        'allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, '
         'scan_interval_hours INTEGER NOT NULL DEFAULT 168, '
         'candidate_retry_hours INTEGER NOT NULL DEFAULT 24, '
         'max_auto_upgrades INTEGER NOT NULL DEFAULT 3, '
@@ -125,12 +128,14 @@ def ensure_schema(database=None):
             ('candidate_bytes', 'INTEGER'),
             ('candidate_release_key', 'TEXT'),
             ('candidate_options_json', 'TEXT'),
+            ('allow_ai_upscaled', 'INTEGER NOT NULL DEFAULT 0'),
         )),
         ('quality_candidate_paths', (
             ('release_section', 'TEXT'),
         )),
         ('quality_settings', (
             ('candidate_retry_hours', 'INTEGER NOT NULL DEFAULT 24'),
+            ('allow_ai_upscaled', 'INTEGER NOT NULL DEFAULT 0'),
         )),
     ):
         existing = {
@@ -145,9 +150,10 @@ def ensure_schema(database=None):
                 )
     database.action(
         'INSERT OR IGNORE INTO quality_settings('
-        'id,monitor_enabled,auto_upgrade,include_compare,scan_interval_hours,'
+        'id,monitor_enabled,auto_upgrade,include_compare,allow_ai_upscaled,'
+        'scan_interval_hours,'
         'candidate_retry_hours,max_auto_upgrades,backup_retention_days) '
-        'VALUES(1,1,0,1,168,24,3,30)'
+        'VALUES(1,1,0,1,0,168,24,3,30)'
     )
     database.action('CREATE INDEX IF NOT EXISTS library_quality_action ON library_quality(present,upgrade_action,available_count)')
     database.action('CREATE INDEX IF NOT EXISTS library_quality_issue ON library_quality(IssueID)')
@@ -173,7 +179,10 @@ def settings(database=None):
 def update_settings(values, database=None):
     database = ensure_schema(database)
     clean = {}
-    for key in ('monitor_enabled', 'auto_upgrade', 'include_compare'):
+    for key in (
+        'monitor_enabled', 'auto_upgrade', 'include_compare',
+        'allow_ai_upscaled',
+    ):
         if key in values:
             clean[key] = int(str(values[key]).lower() in ('1', 'true', 'yes', 'on'))
     for key, minimum, maximum in (
@@ -1226,7 +1235,8 @@ def refresh_candidate_paths(
         args,
     )
     checked = recorded = live_unhandled = 0
-    retry_hours = settings(database)['candidate_retry_hours']
+    config = settings(database)
+    retry_hours = config['candidate_retry_hours']
     cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
         hours=retry_hours
     )
@@ -1415,9 +1425,10 @@ def queue_upgrade(issueid, database=None):
     if row['candidate_url']:
         _rearm_exhausted_getcomics(issueid, row['candidate_url'], database)
     backup = _backup(row['path'], issueid)
+    allow_ai_upscaled = int(bool(settings(database)['allow_ai_upscaled']))
     cursor = database.action(
-        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_provider,candidate_url,candidate_title,baseline_path,backup_path,baseline_json,created_at) VALUES(?,'prepared',?,?,?,?,?,?,?)",
-        [str(issueid), row['candidate_provider'], row['candidate_url'], row['candidate_title'], row['path'], backup, json.dumps(dict(row), default=str), _now()],
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_provider,candidate_url,candidate_title,baseline_path,backup_path,baseline_json,allow_ai_upscaled,created_at) VALUES(?,'prepared',?,?,?,?,?,?,?,?)",
+        [str(issueid), row['candidate_provider'], row['candidate_url'], row['candidate_title'], row['path'], backup, json.dumps(dict(row), default=str), allow_ai_upscaled, _now()],
     )
     attempt_id = cursor.lastrowid
     allow_packs = not row['candidate_url'] or _pack_release_matches(
@@ -1565,6 +1576,12 @@ def active_upgrade(issueid, database=None):
         "SELECT * FROM quality_upgrade_attempts WHERE IssueID=? AND state IN ('searching','snatched','validating') ORDER BY id DESC LIMIT 1",
         [str(issueid)],
     ).fetchone()
+
+
+def ai_upscaled_allowed(issueid, database=None):
+    """Return the opt-in captured by the active replacement attempt."""
+    attempt = active_upgrade(issueid, database)
+    return bool(attempt and int(attempt['allow_ai_upscaled'] or 0))
 
 
 def _size_bytes(value):
@@ -1980,7 +1997,10 @@ def validate_replacement(issueid, candidate_path, database=None):
     candidate = audit_archive(candidate_path)
     reasons = []
     candidate_label = Path(candidate_path).name.casefold()
-    if re.search(r'\bupscaled\b|\bai[- _]?\d{3,4}p\b', candidate_label):
+    if (
+        not int(attempt['allow_ai_upscaled'] or 0)
+        and re.search(r'\bupscaled\b|\bai[- _]?\d{3,4}p\b', candidate_label)
+    ):
         reasons.append('candidate is explicitly AI-upscaled')
     if candidate['scan_status'] != 'ok': reasons.append(candidate['error'] or 'archive scan failed')
     if not candidate['IssueID']:
@@ -2542,7 +2562,8 @@ def automatic_candidates(database=None, limit=3):
         "ORDER BY CASE q.upgrade_action WHEN 'upgrade_first' THEN 0 "
         "WHEN 'upgrade_likely' THEN 1 ELSE 2 END,q.median_short_edge ASC"
     )
-    retry_hours = settings(database)['candidate_retry_hours']
+    config = settings(database)
+    retry_hours = config['candidate_retry_hours']
     eligible = []
     selected_urls = set()
     selected_unscoped_comics = {
@@ -2586,7 +2607,8 @@ def automatic_candidates(database=None, limit=3):
     for row in rows:
         candidate_url = str(row['candidate_url'] or '').rstrip('/')
         if not _known_source_upgrade(
-            row, observed_variants.get(candidate_url)
+            row, observed_variants.get(candidate_url),
+            allow_ai_upscaled=bool(config['allow_ai_upscaled']),
         ):
             continue
         if candidate_url and (
@@ -2642,12 +2664,15 @@ def automatic_candidates(database=None, limit=3):
     return eligible
 
 
-def _known_source_upgrade(row, observed_variants=None):
-    """Exclude a catalog page once it is known to offer only SD/upscaled files.
+def _known_source_upgrade(
+    row, observed_variants=None, allow_ai_upscaled=False
+):
+    """Exclude pages known to offer only disallowed source variants.
 
     Discovery keeps these pages visible for manual comparison, but the
-    automatic drain must agree with GetComics' source-quality gate. Unknown or
-    malformed observations remain eligible so their links can be inspected.
+    automatic drain must agree with GetComics' source-quality gate. Upscaled
+    releases are eligible only after the library opts in. Unknown or malformed
+    observations remain eligible so their links can be inspected.
     """
     variants = []
     try:
@@ -2662,7 +2687,10 @@ def _known_source_upgrade(row, observed_variants=None):
     variants = [variant for variant in variants if variant]
     if not variants:
         return True
-    return any(variant in ('HD-Digital', 'normal') for variant in variants)
+    accepted = {'HD-Digital', 'normal'}
+    if allow_ai_upscaled:
+        accepted.add('HD-Upscaled')
+    return any(variant in accepted for variant in variants)
 
 
 def _native_recovery_available(database, issueid, candidate_url):

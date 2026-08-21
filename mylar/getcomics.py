@@ -1527,13 +1527,12 @@ def _without_failed_getcomics_links(downloads, link_type_failure):
     ]
 
 
-def _quality_upgrade_downloads(downloads):
+def _quality_upgrade_downloads(downloads, allow_ai_upscaled=False):
     """Keep automatic upgrades on a genuine HD source when one is advertised.
 
-    HD-Upscaled is intentionally not treated as a source-quality improvement.
-    An unlabelled release remains eligible for the final image-dimension gate,
-    but a page that advertises only SD/upscaled variants is not downloaded as
-    an automatic upgrade.
+    HD-Upscaled is eligible only when the library explicitly opts in. An
+    unlabelled release remains eligible for the final image-dimension gate,
+    but SD-only pages are never downloaded as automatic upgrades.
     """
     # Path probing is issue-scoped and verifies the actual release section.
     # Once it has found native paths, do not mix in links scraped from nearby
@@ -1549,6 +1548,13 @@ def _quality_upgrade_downloads(downloads):
     ]
     if hd:
         return _largest_quality_release_group(hd), 'HD-Digital'
+    if allow_ai_upscaled:
+        upscaled = [
+            item for item in downloads
+            if str(item.get('site_type', '')).startswith('HD-Upscaled:')
+        ]
+        if upscaled:
+            return _largest_quality_release_group(upscaled), 'HD-Upscaled'
     normal = [
         item for item in downloads
         if str(item.get('site_type', '')).startswith('normal:')
@@ -5614,7 +5620,11 @@ class GC(object):
 
         if quality_upgrade and pack is not True:
             original_links = tmp_links
-            tmp_links, required_variant = _quality_upgrade_downloads(tmp_links)
+            from mylar import quality
+            tmp_links, required_variant = _quality_upgrade_downloads(
+                tmp_links,
+                allow_ai_upscaled=quality.ai_upscaled_allowed(self.issueid),
+            )
             if not tmp_links:
                 if original_links:
                     _record_quality_selection(
@@ -5622,9 +5632,9 @@ class GC(object):
                         only_if_empty=True,
                     )
                 logger.info(
-                    '[QUALITY-UPGRADE] No source HD-Digital or unlabelled '
-                    'candidate is available on %s; refusing SD/upscaled '
-                    'fallback.',
+                    '[QUALITY-UPGRADE] No allowed HD-Digital, HD-Upscaled, or '
+                    'unlabelled candidate is available on %s; refusing '
+                    'lower-source fallback.',
                     mainlink,
                 )
                 return {

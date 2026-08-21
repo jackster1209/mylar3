@@ -261,6 +261,22 @@ def test_quality_upgrade_allows_unlabelled_but_refuses_sd_or_upscaled_only():
 
 
 @pytest.mark.unit
+def test_quality_upgrade_allows_upscaled_when_explicitly_enabled():
+    downloads = [
+        {'site_type': 'SD-Digital:mediafire', 'site': 'mediafire'},
+        {'site_type': 'HD-Upscaled:mega', 'site': 'mega'},
+        {'site_type': 'HD-Upscaled:pixeldrain', 'site': 'pixeldrain'},
+    ]
+
+    selected, variant = getcomics._quality_upgrade_downloads(
+        downloads, allow_ai_upscaled=True
+    )
+
+    assert variant == 'HD-Upscaled'
+    assert [item['site'] for item in selected] == ['mega', 'pixeldrain']
+
+
+@pytest.mark.unit
 def test_quality_upgrade_keeps_only_largest_repeated_release_group():
     larger = [
         {

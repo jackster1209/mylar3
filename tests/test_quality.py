@@ -114,6 +114,7 @@ def test_startup_dbcheck_upgrades_existing_quality_settings(
         row[1] for row in connection.execute('PRAGMA table_info(quality_settings)')
     }
     assert 'candidate_retry_hours' in columns
+    assert 'allow_ai_upscaled' in columns
     assert connection.execute(
         'SELECT candidate_retry_hours FROM quality_settings WHERE id=1'
     ).fetchone()[0] == 24
@@ -583,6 +584,29 @@ def test_replacement_rejects_explicit_ai_upscale_filename(tmp_path):
 
     assert accepted['accepted'] is False
     assert accepted['reason'] == 'candidate is explicitly AI-upscaled'
+
+
+def test_replacement_allows_explicit_ai_upscale_when_enabled(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    baseline_path = tmp_path / 'Example 1.cbz'
+    candidate_path = tmp_path / 'Example 001 (AI-4320p upscaled).cbz'
+    make_cbz(baseline_path, dimensions=(1000, 1500), issueid='123')
+    make_cbz(candidate_path, dimensions=(2880, 4320), issueid='123')
+    baseline = quality.audit_archive(baseline_path)
+    database.action(
+        "INSERT INTO quality_upgrade_attempts("
+        "IssueID,state,baseline_path,baseline_json,allow_ai_upscaled,created_at) "
+        "VALUES('123','snatched',?,?,1,?)",
+        [str(baseline_path), json.dumps(baseline), quality._now()],
+    )
+
+    accepted = quality.validate_replacement(
+        '123', candidate_path, database
+    )
+
+    assert accepted['accepted'] is True
+    assert accepted['reason'] == ''
 
 
 def test_replacement_rejects_implausible_page_expansion(tmp_path):
@@ -2006,6 +2030,30 @@ def test_automatic_candidates_excludes_known_upscaled_only_release():
     )
 
     assert quality.automatic_candidates(database, 10) == []
+
+
+def test_automatic_candidates_include_upscaled_release_when_enabled():
+    database = Database()
+    quality.ensure_schema(database)
+    quality.update_settings({'allow_ai_upscaled': 1}, database)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'present': 1, 'scan_status': 'ok',
+            'upgrade_action': 'compare_release', 'available_count': 1,
+            'candidate_url': 'https://example/upscaled',
+            'candidate_variant': 'HD-Upscaled',
+            'candidate_options_json': json.dumps([
+                {'variant': 'HD-Upscaled'}, {'variant': 'SD-Digital'},
+            ]),
+            'automation_status': 'available',
+        },
+        {'path': '/comics/example.cbz'},
+    )
+
+    assert [
+        row['IssueID'] for row in quality.automatic_candidates(database, 10)
+    ] == ['123']
 
 
 def test_automatic_candidates_share_upscaled_only_pack_observation():

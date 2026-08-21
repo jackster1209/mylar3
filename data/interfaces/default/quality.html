@@ -28,13 +28,14 @@
       <label><input type="checkbox" name="monitor_enabled"> Check daily</label>
       <label><input type="checkbox" name="include_compare"> Include compare-release books</label>
       <label><input type="checkbox" name="auto_upgrade"> Automatically upgrade verified candidates</label>
+      <label><input type="checkbox" name="allow_ai_upscaled"> Allow verified AI-upscaled replacements</label>
       <label>Full scan every <input type="number" name="scan_interval_hours" min="24" max="720"> hours</label>
       <label>Retry candidates every <input type="number" name="candidate_retry_hours" min="24" max="168"> hours</label>
       <label>Maximum concurrent upgrades <input type="number" name="max_auto_upgrades" min="1" max="20"></label>
       <label>Keep backups <input type="number" name="backup_retention_days" min="1" max="365"> days</label>
       <button type="submit">Save settings</button>
     </form>
-    <p class="quality-note">Mylar checks GetComics paths separately and no longer treats a reachable external path as unavailable. TeraBox becomes native after the official CLI is authorized. Automatic replacement still requires a natively downloadable HD source whose ComicVine identity, archive integrity, page count, and measured page dimensions beat the checksum-backed original.</p>
+    <p class="quality-note">Mylar checks GetComics paths separately and no longer treats a reachable external path as unavailable. TeraBox becomes native after the official CLI is authorized. Automatic replacement still requires a natively downloadable source whose ComicVine identity, archive integrity, page count, and measured page dimensions beat the checksum-backed original. Explicitly labelled AI upscales are considered only when enabled above.</p>
   </section>
   <section class="quality-panel">
     <div class="quality-heading"><div><h2>Upgrade candidates</h2><p>Includes obvious upgrades and standard-resolution releases worth comparing.</p></div>
@@ -60,7 +61,7 @@
     var total=0; $.each(tiers,function(_,n){total+=Number(n||0);});
     $('#q_total').text(total); $('#q_urgent').text(actions.upgrade_first||0); $('#q_likely').text(actions.upgrade_likely||0); $('#q_compare').text(actions.compare_release||0); $('#q_copies').text(Number(actions.review_copy||0)+Number(actions.review_identity||0));
     var available=0; $.each(data.candidates||[],function(_,r){if(Number(r.available_count)>0)available++;}); $('#q_available').text(available); $('#q_live_paths').text((data.path_counts||{}).live_unhandled||0);
-    var s=data.settings||{}; $.each(['monitor_enabled','include_compare','auto_upgrade'],function(_,k){ $('[name="'+k+'"]').prop('checked',!!Number(s[k])); });
+    var s=data.settings||{}; $.each(['monitor_enabled','include_compare','auto_upgrade','allow_ai_upscaled'],function(_,k){ $('[name="'+k+'"]').prop('checked',!!Number(s[k])); });
     $.each(['scan_interval_hours','candidate_retry_hours','max_auto_upgrades','backup_retention_days'],function(_,k){ $('[name="'+k+'"]').val(s[k]); });
     var filter=$('#quality_filter').val(), rows=[];
     $.each(data.candidates||[],function(_,r){
