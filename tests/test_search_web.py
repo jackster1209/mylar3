@@ -26,6 +26,30 @@ def test_series_search_renders_before_comicvine_lookup(monkeypatch):
     assert response['query'] == 'Absolute Superman'
 
 
+def test_force_search_bypasses_recorded_provider_cooldown(monkeypatch):
+    issue = {
+        'Type': 'Print',
+        'ComicYear': '2014',
+        'ComicName': 'The Amazing Spider-Man',
+        'Issue_Number': '1.5',
+        'ComicID': '73420',
+        'IssueID': '466322',
+    }
+    database = mock.Mock()
+    database.selectone.return_value.fetchone.return_value = issue
+    queued = []
+    monkeypatch.setattr(webserve.db, 'DBConnection', lambda: database)
+    monkeypatch.setattr(
+        webserve, 'enqueue_search', lambda item: queued.append(item) or True
+    )
+
+    result = json.loads(webserve.WebInterface().forceSearch('466322'))
+
+    assert result['status'] == 'success'
+    assert queued[0]['issueid'] == '466322'
+    assert queued[0]['manual'] is True
+
+
 def test_search_results_fetch_only_requested_page(monkeypatch):
     database = mock.Mock()
     database.upsert = mock.Mock()

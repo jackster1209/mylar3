@@ -7,6 +7,9 @@ from mylar import search
 from mylar import search_filer
 
 
+REAL_FILE_CHECKER = search_filer.filechecker.FileChecker
+
+
 class DummyFileChecker:
     def __init__(self, *args, **kwargs):
         pass
@@ -217,6 +220,48 @@ def test_fractional_getcomics_issue_reaches_exact_member_inspection(monkeypatch)
     assert result is not None
     assert result['pack_issuelist']['exact_member_required'] is True
     assert result['pack_issuelist']['issues'][0]['issueid'] == '187422'
+
+
+@pytest.mark.unit
+def test_decimal_getcomics_catalog_alias_is_accepted(monkeypatch):
+    monkeypatch.setattr(search_filer.filechecker, 'FileChecker', REAL_FILE_CHECKER)
+    mylar.CONFIG.CUSTOM_ISSUE_EXCEPTIONS = []
+    mylar.CONFIG.ZERO_LEVEL_N = '0'
+    mylar.CONFIG.ANNUALS_ON = False
+    info = search_info(allow_packs=False)
+    info.update({
+        'ComicName': 'The Amazing Spider-Man',
+        'ComicYear': '2014',
+        'SeriesYear': '2014',
+        'ComicVersion': 'v3',
+        'IssueID': '466322',
+        'ComicID': '73420',
+        'IssueNumber': '1.5',
+        'findcomiciss': '1.5',
+        'intIss': 1500,
+        'StoreDate': '2014-09-10',
+        'IssueDate': '2014-11-01',
+    })
+    entry = {
+        'title': 'The Amazing Spider-Man #1.5 (2014)',
+        'pubdate': 'Wed, 25 May 2016 00:00:00',
+        'filename': 'The Amazing Spider-Man #1.5 (2014)',
+        'size': '0M',
+        'pack': False,
+        'series': 'The Amazing Spider-Man',
+        'volume': None,
+        'gc_booktype': 'issue',
+        'issues': '1.5',
+        'link': 'https://getcomics.org/marvel/amazing-spider-man-1-5/',
+        'year': '2014',
+        'id': 'catalog-decimal',
+        'site': 'DDL(GetComics)',
+        'catalog': True,
+    }
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
 
 
 @pytest.mark.unit

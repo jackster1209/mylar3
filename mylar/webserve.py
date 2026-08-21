@@ -4932,7 +4932,10 @@ class WebInterface(object):
                             'comicid': issue_data['ComicID'],
                             'issuenumber': issue_data['Issue_Number'],
                             'booktype': issue_data['Type'],
-                            'manual': False}
+                            # An explicit Force Search is a user-requested retry.
+                            # It must bypass a stale provider miss/cooldown so a
+                            # newly indexed or newly matchable release is checked.
+                            'manual': True}
                 logger.fdebug(f"Adding issue {issue_data['ComicName']} #{issue_data['Issue_Number']} [{issueId}] to search queue")
                 s = enqueue_search(passInfo)
 
