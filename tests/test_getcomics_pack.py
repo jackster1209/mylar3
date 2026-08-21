@@ -598,6 +598,41 @@ def test_quality_candidate_refuses_non_getcomics_host():
 
 
 @pytest.mark.unit
+def test_quality_candidate_accepts_official_alternate_getcomics_host():
+    provider = object.__new__(getcomics.GC)
+    provider.query = {'comicname': 'Friday', 'issue': '8', 'year': '2023'}
+    provider.url = 'https://getcomics.org'
+    provider.pack_receipts = []
+    candidate = {
+        'candidate_title': 'Friday #1 - 9 (2020-2024)',
+        'candidate_url': 'https://getcomics.info/?p=278333',
+        'created_at': '2026-08-20T16:15:35+00:00',
+    }
+
+    results = list(provider.quality_candidate_results({}, candidate))
+
+    assert len(results) == 1
+    assert results[0]['link'] == candidate['candidate_url']
+    assert results[0]['pack'] is True
+    assert results[0]['issues'] == '#1 - 9'
+
+
+@pytest.mark.unit
+def test_quality_candidate_refuses_http_on_official_host():
+    provider = object.__new__(getcomics.GC)
+    provider.query = {'comicname': 'Example', 'issue': '7', 'year': '2024'}
+    provider.url = 'https://getcomics.org'
+    provider.pack_receipts = []
+    candidate = {
+        'candidate_title': 'Example #1-10',
+        'candidate_url': 'http://getcomics.info/?p=123',
+        'created_at': '2026-08-20T16:15:35+00:00',
+    }
+
+    assert list(provider.quality_candidate_results({}, candidate)) == []
+
+
+@pytest.mark.unit
 def test_weekly_pack_source_uses_wednesday_after_comicvine_store_date():
     assert getcomics._weekly_pack_source_urls({
         'StoreDate': '2023-12-05',

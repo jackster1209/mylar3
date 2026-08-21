@@ -57,10 +57,28 @@ _DIRECT_DOWNLOAD_PROGRESS_WINDOW = 30
 _DIRECT_DOWNLOAD_MIN_WINDOW_BYTES = 1024 * 1024
 _DIRECT_DOWNLOAD_PARALLEL_WORKERS = 4
 _DIRECT_DOWNLOAD_PARALLEL_SEGMENT_SIZE = 32 * 1024 * 1024
+_GETCOMICS_RELEASE_HOSTS = frozenset((
+    'getcomics.org', 'www.getcomics.org',
+    'getcomics.info', 'www.getcomics.info',
+))
 
 
 class BoundedRangeRetry(Exception):
     """A resumable direct download exhausted its immediate reconnects."""
+
+
+def _trusted_getcomics_release_url(value):
+    """Accept only HTTPS release pages on GetComics' official hostnames."""
+    try:
+        parsed = urllib.parse.urlparse(str(value or ''))
+    except (TypeError, ValueError):
+        return False
+    return bool(
+        parsed.scheme == 'https'
+        and parsed.netloc.lower() in _GETCOMICS_RELEASE_HOSTS
+        and not parsed.username
+        and not parsed.password
+    )
 
 GETCOMICS_LINK_TYPES = (
     'GC-Main',
@@ -3882,11 +3900,10 @@ class GC(object):
 
         title = quality_candidate['candidate_title'] or ''
         url = str(quality_candidate['candidate_url'])
-        expected_host = urllib.parse.urlparse(self.url).netloc.lower()
-        if urllib.parse.urlparse(url).netloc.lower() != expected_host:
+        if not _trusted_getcomics_release_url(url):
             logger.warn(
-                '[QUALITY-UPGRADE] Refusing candidate outside the configured '
-                'GetComics host: %s', url,
+                '[QUALITY-UPGRADE] Refusing candidate outside trusted '
+                'GetComics HTTPS hosts: %s', url,
             )
             return
 

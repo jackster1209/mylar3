@@ -366,7 +366,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Quality upgrade searches consume their already-validated GetComics candidate
   page before any year-scoped catalog lookup or provider search. This keeps
   later-published complete runs from being missed by the issue year and avoids
-  unnecessary provider throttling.
+  unnecessary provider throttling. Reused candidates accept HTTPS pages on
+  GetComics' official `.org` and `.info` hosts, while rejecting HTTP,
+  credentials, ports, and unrelated hosts.
   The quality-upgrade context is preserved through both RSS and API verifier
   paths so the one requested Downloaded issue remains eligible inside the
   otherwise read-only pack membership set.
