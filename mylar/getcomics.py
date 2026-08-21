@@ -68,11 +68,11 @@ class BoundedRangeRetry(Exception):
 
 def _direct_download_parallel_workers():
     """Return the bounded GetComics CDN range concurrency for this process."""
-    raw_count = os.environ.get('MYLAR_CDN_SEGMENTS', '8')
+    raw_count = os.environ.get('MYLAR_CDN_SEGMENTS', '2')
     try:
-        return max(1, min(int(raw_count), 8))
+        return max(1, min(int(raw_count), 2))
     except (TypeError, ValueError):
-        return 8
+        return 2
 
 
 def _trusted_getcomics_release_url(value):

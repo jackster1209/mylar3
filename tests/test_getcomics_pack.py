@@ -1792,16 +1792,16 @@ def test_parallel_range_batches_append_only_complete_ordered_data(
 
 def test_direct_download_parallel_workers_are_bounded(monkeypatch):
     monkeypatch.delenv('MYLAR_CDN_SEGMENTS', raising=False)
-    assert getcomics._direct_download_parallel_workers() == 8
+    assert getcomics._direct_download_parallel_workers() == 2
 
     monkeypatch.setenv('MYLAR_CDN_SEGMENTS', '100')
-    assert getcomics._direct_download_parallel_workers() == 8
+    assert getcomics._direct_download_parallel_workers() == 2
 
     monkeypatch.setenv('MYLAR_CDN_SEGMENTS', '2')
     assert getcomics._direct_download_parallel_workers() == 2
 
     monkeypatch.setenv('MYLAR_CDN_SEGMENTS', 'invalid')
-    assert getcomics._direct_download_parallel_workers() == 8
+    assert getcomics._direct_download_parallel_workers() == 2
 
 
 def test_parallel_range_batch_failure_preserves_contiguous_partial(
