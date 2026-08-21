@@ -411,26 +411,47 @@ def _write_parallel_range_batches(
             )
             os.close(handle)
             specifications.append((range_start, range_end, temp_path))
-        completed = []
         try:
             with ThreadPoolExecutor(max_workers=len(batch)) as executor:
-                completed = list(executor.map(fetch, specifications))
-            completed.sort(key=lambda item: item[0])
-            with open(destination_path, 'ab') as destination:
-                for range_start, range_end, temp_path in completed:
-                    with open(temp_path, 'rb') as source:
-                        shutil.copyfileobj(
-                            source, destination,
-                            length=_DIRECT_DOWNLOAD_CHUNK_SIZE,
-                        )
-                    expected_size = range_end + 1
-                    if destination.tell() != expected_size:
-                        raise IOError(
-                            'Parallel append ended at %s instead of %s'
-                            % (destination.tell(), expected_size)
-                        )
-                destination.flush()
-                os.fsync(destination.fileno())
+                futures = [
+                    executor.submit(fetch, specification)
+                    for specification in specifications
+                ]
+                with open(destination_path, 'ab') as destination:
+                    for position, future in enumerate(futures):
+                        try:
+                            range_start, range_end, temp_path = future.result()
+                        except Exception:
+                            for pending in futures[position + 1:]:
+                                pending.cancel()
+                            raise
+                        if destination.tell() != range_start:
+                            raise IOError(
+                                'Parallel append expected offset %s but found %s'
+                                % (range_start, destination.tell())
+                            )
+                        try:
+                            with open(temp_path, 'rb') as source:
+                                shutil.copyfileobj(
+                                    source,
+                                    destination,
+                                    length=_DIRECT_DOWNLOAD_CHUNK_SIZE,
+                                )
+                            expected_size = range_end + 1
+                            if destination.tell() != expected_size:
+                                raise IOError(
+                                    'Parallel append ended at %s instead of %s'
+                                    % (destination.tell(), expected_size)
+                                )
+                            # Make each contiguous range durable immediately so
+                            # a stalled sibling cannot discard verified work.
+                            destination.flush()
+                            os.fsync(destination.fileno())
+                        except Exception:
+                            destination.truncate(range_start)
+                            destination.flush()
+                            os.fsync(destination.fileno())
+                            raise
         finally:
             for _range_start, _range_end, temp_path in specifications:
                 try:

@@ -1856,7 +1856,7 @@ def test_parallel_range_batch_failure_preserves_contiguous_partial(
             str(destination), 20, 60, workers=4, segment_size=10,
             )
 
-    assert destination.read_bytes() == payload[:20]
+    assert destination.read_bytes() == payload[:30]
     assert not list(tmp_path.glob('*.range-*.part'))
 
 
