@@ -301,6 +301,7 @@ def queue_next_wanted(
             'comicid': comicid,
             'booktype': booktype,
             'auto_backfill': True,
+            'allow_packs': True,
         }
     )
     logger.info(

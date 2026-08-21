@@ -221,6 +221,7 @@ def test_queue_next_wanted_advances_oldest_viable_issue(monkeypatch):
     queued = search_work.get_nowait()
     assert queued['issueid'] == 'older'
     assert queued['auto_backfill'] is True
+    assert queued['allow_packs'] is True
 
 
 def test_queue_next_wanted_skips_failed_issue_in_same_pass(monkeypatch):
