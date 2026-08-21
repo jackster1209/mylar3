@@ -2829,6 +2829,68 @@ def test_main_server_pack_member_returns_range_download_metadata(monkeypatch):
 
 
 @pytest.mark.unit
+def test_persisted_remote_zip_results_reuses_proven_sibling(monkeypatch):
+    archive_url = (
+        'https://one.comicfiles.ru/DC/U-Z/Watchmen/Watchmen.zip'
+    )
+
+    class Database:
+        @staticmethod
+        def select(query, args=None):
+            assert args == ['3622', 'Completed', 'GC-RemoteZip']
+            return [{
+                'ID': 'prior',
+                'link': archive_url,
+                'mainlink': 'https://getcomics.org/dc/watchmen-1-12/',
+            }]
+
+    monkeypatch.setattr(getcomics.db, 'DBConnection', lambda: Database())
+    monkeypatch.setattr(
+        getcomics,
+        '_pixeldrain_pack_issue_member',
+        lambda *args, **kwargs: {
+            'remote_zip_url': archive_url,
+            'remote_zip_member': 'Watchmen 09 (of 12) (1987).cbr',
+            'remote_zip_crc': '1570908911',
+            'remote_zip_member_size': 47446863,
+            'filename': 'Watchmen 09 (of 12) (1987).cbr',
+            'size': '45.2 MB',
+        },
+    )
+    provider = getcomics.GC.__new__(getcomics.GC)
+    provider.query = {
+        'comicname': 'Watchmen', 'issue': '9', 'year': '1987'
+    }
+    provider.comicid = '3622'
+    provider.session = object()
+    provider.headers = {}
+
+    results = list(provider.persisted_remote_zip_results({
+        'ComicID': '3622', 'IssueDate': '1987-01-01'
+    }))
+
+    assert len(results) == 1
+    assert results[0]['pack'] is False
+    assert results[0]['remote_zip_url'] == archive_url
+    assert results[0]['remote_zip_member'].startswith('Watchmen 09 ')
+    assert results[0]['link'] == (
+        'https://getcomics.org/dc/watchmen-1-12/'
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('url', [
+    'http://one.comicfiles.ru/Watchmen.zip',
+    'https://comicfiles.ru.evil.example/Watchmen.zip',
+    'https://user@one.comicfiles.ru/Watchmen.zip',
+    'https://one.comicfiles.ru:8443/Watchmen.zip',
+    'https://one.comicfiles.ru',
+])
+def test_persisted_remote_zip_url_rejects_untrusted_values(url):
+    assert getcomics._trusted_persisted_remote_zip_url(url) is None
+
+
+@pytest.mark.unit
 def test_check_for_pack_does_not_crash_on_plus_suffix():
     parser = getcomics.GC.__new__(getcomics.GC)
     parser.pack_receipts = []

@@ -2698,6 +2698,33 @@ def _weekly_pack_exact_label(label, series_name, issue):
     return normalized
 
 
+def _trusted_persisted_remote_zip_url(value):
+    """Accept only provider archive hosts previously persisted by Mylar."""
+    try:
+        parsed = urllib.parse.urlparse(str(value or ''))
+    except (TypeError, ValueError):
+        return None
+    hostname = (parsed.hostname or '').lower().rstrip('.')
+    try:
+        explicit_port = parsed.port
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != 'https'
+        or not parsed.path
+        or parsed.username
+        or parsed.password
+        or explicit_port is not None
+    ):
+        return None
+    if not (
+        hostname.endswith('.comicfiles.ru')
+        or hostname.endswith('.getcomics.info')
+    ):
+        return None
+    return parsed.geturl()
+
+
 def _select_weekly_item_page(
     soup, series_name, issue, base_url='https://getcomics.org'
 ):
@@ -3699,6 +3726,35 @@ class GC(object):
                     self.query.get('issue'),
                 )
                 return quality_matches
+
+            persisted_remote_matches = []
+            if prefer_pack:
+                persisted_remote_matches = (
+                    search_filer.search_check().check_for_results(
+                        self.persisted_remote_zip_results(is_info),
+                        is_info,
+                        prefer_pack=False,
+                        deprioritize_keys=failed_releases,
+                    )
+                )
+                persisted_remote_matches = _prioritize_release_candidates(
+                    persisted_remote_matches,
+                    failed_releases,
+                    prefer_pack=False,
+                )
+            if (
+                persisted_remote_matches
+                and not _release_candidate_is_failed(
+                    persisted_remote_matches[0], failed_releases
+                )
+            ):
+                logger.info(
+                    '[DDL-REMOTE-ZIP] Reused a proven sibling archive for '
+                    '%s #%s.',
+                    self.query.get('comicname'),
+                    self.query.get('issue'),
+                )
+                return persisted_remote_matches
 
             # A series-level backfill explicitly sets allow_packs.  In that
             # mode, try the provider's exact indexed run before probing one
@@ -5044,6 +5100,89 @@ class GC(object):
                 'remote_zip_crc': str(selected['crc']),
                 'remote_zip_member_size': selected['size'],
             }
+
+    def persisted_remote_zip_results(self, is_info):
+        """Reuse a completed sibling's proven range archive for one issue."""
+        requested_issue = self.query.get('issue')
+        if requested_issue in (None, 'None'):
+            requested_issue = (is_info or {}).get(
+                'requested_issue_number', (is_info or {}).get('IssueNumber')
+            )
+        comicid = self.comicid or (is_info or {}).get('ComicID')
+        comicname = self.query.get('comicname')
+        if not comicid or not comicname or requested_issue in (None, 'None'):
+            return
+
+        expected_years = [self.query.get('year')]
+        for field in ('StoreDate', 'IssueDate', 'digitaldate', 'DigitalDate'):
+            match = re.match(
+                r'^((?:19|20)\d{2})', str((is_info or {}).get(field) or '')
+            )
+            if match and match.group(1) not in expected_years:
+                expected_years.append(match.group(1))
+
+        rows = db.DBConnection().select(
+            'SELECT ID, link, mainlink FROM ddl_info '
+            'WHERE comicid=? AND status=? AND link_type=? '
+            'AND remote_zip_member IS NOT NULL '
+            'ORDER BY updated_date DESC',
+            [str(comicid), 'Completed', 'GC-RemoteZip'],
+        )
+        seen = set()
+        for row in rows or []:
+            archive_url = _trusted_persisted_remote_zip_url(row['link'])
+            if archive_url is None or archive_url in seen:
+                continue
+            seen.add(archive_url)
+            try:
+                selected = _pixeldrain_pack_issue_member(
+                    self.session,
+                    self.headers,
+                    archive_url,
+                    comicname,
+                    requested_issue,
+                    expected_years,
+                )
+            except Exception as error:
+                logger.warn(
+                    '[DDL-REMOTE-ZIP] Unable to inspect proven sibling '
+                    'archive %s: %s',
+                    archive_url,
+                    error,
+                )
+                continue
+            if selected is None:
+                continue
+            release_url = row['mainlink']
+            if not _trusted_getcomics_release_url(release_url):
+                continue
+            yield {
+                'title': '%s #%s (%s)' % (
+                    comicname, requested_issue, self.query.get('year')
+                ),
+                'pubdate': 'Wed, 01 Jan %s 00:00:00'
+                % self.query.get('year'),
+                'filename': selected['filename'],
+                'size': selected['size'],
+                'pack': False,
+                'series': comicname,
+                'volume': None,
+                'gc_booktype': 'issue',
+                'issues': None,
+                'link': release_url,
+                'year': self.query.get('year'),
+                'id': 'persisted-%s' % hashlib.sha256(
+                    ('%s:%s' % (archive_url, requested_issue)).encode('utf-8')
+                ).hexdigest()[:16],
+                'site': 'DDL(GetComics)',
+                'remote_zip_url': selected['remote_zip_url'],
+                'remote_zip_member': selected['remote_zip_member'],
+                'remote_zip_crc': selected['remote_zip_crc'],
+                'remote_zip_member_size': selected[
+                    'remote_zip_member_size'
+                ],
+            }
+            return
 
     def fcbd_collection_results(self, is_info):
         """Yield only a proven item or bounded archive from an FCBD page."""

@@ -691,6 +691,12 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   route falls through to an exact remote member, the superseded parent row is
   closed before the child continues so restart recovery cannot replay a phantom
   pack download.
+- A completed exact-member row can prove the same range archive for a later
+  sibling issue. Mylar reopens only allowlisted HTTPS GetComics archive hosts,
+  reparses the archive directory, and requires one bounded member with the exact
+  watched series, issue number, and year before queueing it. This avoids a new
+  GetComics discovery request for every member of an already-proven run while
+  keeping the existing fail-closed identity and CRC checks.
 - Series rescans use an archive's explicit ComicVine IssueID to disambiguate
   annuals that reuse issue number `#1` across yearly release volumes. A newer
   annual can no longer overwrite an older annual's database location merely
