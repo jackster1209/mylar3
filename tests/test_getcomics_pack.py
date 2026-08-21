@@ -1946,6 +1946,12 @@ def test_collection_queue_ids_are_scoped_to_watched_series():
     assert getcomics._ddl_queue_id(
         '13045-71032-17-30', '71032', True, issue_range='#17 - 30'
     ) == '13045-71032-17-30'
+    assert getcomics._ddl_exact_member_queue_id(
+        '83452', '27642', '239443'
+    ) == '83452-27642-239443'
+    assert getcomics._ddl_exact_member_queue_id(
+        '83452', '27642', '345548'
+    ) == '83452-27642-345548'
 
 
 def test_retry_queue_ids_reuse_the_existing_record():

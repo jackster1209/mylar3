@@ -3095,6 +3095,12 @@ def _ddl_queue_id(
     return queue_id
 
 
+def _ddl_exact_member_queue_id(release_id, comicid, issueid):
+    """Scope one release page's individually addressable member by IssueID."""
+    queue_id = _ddl_queue_id(release_id, comicid, False)
+    return _ddl_queue_id(queue_id, issueid, False)
+
+
 def _ddl_retry_queue_id(record_id, position=1):
     """Reuse the persisted row for a retry instead of orphaning it."""
     if position == 1:
@@ -5669,17 +5675,10 @@ class GC(object):
         first['pack_numbers'] = None
         first['pack_issuelist'] = None
 
-        mod_id = _ddl_queue_id(
-            id,
-            comicid,
-            False,
-            None,
-            entry.get('series') or entry.get('filename'),
-        )
         # A single remote archive can provide multiple exact members for the
         # same watched series.  Scope those rows by IssueID as well as ComicID
         # so a later member cannot overwrite an active/completed sibling row.
-        mod_id = _ddl_queue_id(mod_id, issueid, False)
+        mod_id = _ddl_exact_member_queue_id(id, comicid, issueid)
         size = entry.get('size') or '0M'
         series = entry.get('series') or first.get('ComicName')
         year = entry.get('year') or first.get('comyear')
@@ -6881,6 +6880,7 @@ class GC(object):
         cnt = 1
         for x in links:
             queue_comicid = self.comicid or comicinfo[0].get('ComicID')
+            queue_issueid = self.issueid or comicinfo[0].get('IssueID')
             if link_type_failure is not None:
                 # ``id`` is already a ddl_info record ID when this parser is
                 # called after a failed link. Re-scoping it creates a second
@@ -6894,6 +6894,8 @@ class GC(object):
                     cnt if len(links) > 1 else None,
                     x.get('issues') or x.get('series'),
                 )
+                if exact_named_member:
+                    mod_id = _ddl_queue_id(mod_id, queue_issueid, False)
 
             lt_site = x['site'].lower()
             link_type = link_type_for_site(lt_site)
@@ -6902,7 +6904,7 @@ class GC(object):
                 link_type = 'Unknown'
 
             if self.issueid is None:
-                self.issueid = comicinfo[0]['IssueID']
+                self.issueid = queue_issueid
             if self.comicid is None:
                 self.comicid = comicinfo[0]['ComicID']
             if self.oneoff is None:
