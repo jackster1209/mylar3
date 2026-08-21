@@ -3,7 +3,7 @@ import zipfile
 
 import pytest
 
-from mylar import download_validation
+from mylar import download_validation, workflow_jobs
 
 
 @pytest.fixture(autouse=True)
@@ -196,6 +196,41 @@ def test_validation_failure_closes_snatched_state():
     download_validation.mark_failed_state(StateDatabase(), '1183005')
     assert connection.execute('SELECT Status FROM issues').fetchone()[0] == 'Failed'
     assert connection.execute('SELECT Status FROM snatched').fetchone()[0] == 'Failed'
+
+
+def test_rejected_ddl_is_persisted_and_requeued_for_another_candidate(
+    monkeypatch,
+):
+    actions = []
+    reversed_pack = []
+    queued = []
+
+    class RetryDatabase:
+        def action(self, query, args=None):
+            actions.append((query, args))
+
+    monkeypatch.setattr(
+        download_validation.helpers,
+        'reverse_the_pack_snatch',
+        lambda *args, **kwargs: reversed_pack.append((args, kwargs)),
+    )
+    monkeypatch.setattr(
+        workflow_jobs,
+        'enqueue_issue_search_batch',
+        lambda issueids, source: queued.append((issueids, source)) or True,
+    )
+
+    result = download_validation.retry_rejected_ddl(
+        RetryDatabase(), '1183005', '175267', 'release-1'
+    )
+
+    assert result is True
+    assert "ddl_info SET status='Failed'" in actions[0][0]
+    assert "issues SET Status='Wanted'" in actions[1][0]
+    assert reversed_pack == [(
+        ('release-1', '175267'), {'trigger_issueid': '1183005'}
+    )]
+    assert queued == [(['1183005'], 'content-validation-failure')]
 
 
 def test_prepublication_failure_is_recorded_even_for_readable_archive(tmp_path):

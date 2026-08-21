@@ -3855,6 +3855,15 @@ class PostProcessor(object):
                     issueid,
                     annual=annchk != 'no',
                 )
+                retry_queued = False
+                if self.ddl and self.download_info:
+                    retry_queued = download_validation.retry_rejected_ddl(
+                        myDB,
+                        issueid,
+                        comicid,
+                        self.download_info.get('id'),
+                        annual=annchk != 'no',
+                    )
                 logger.error(
                     '%s[ACQUISITION-VALIDATION] Refusing library publication '
                     'for IssueID %s: %s',
@@ -3866,6 +3875,8 @@ class PostProcessor(object):
                     'Acquisition validation failed: %s'
                     % acquisition_validation['reason']
                 )
+                if retry_queued:
+                    self._log('A different DDL candidate was queued automatically.')
                 self.failed_files += 1
                 self.valreturn.append({
                     'self.log': self.log,
@@ -3986,6 +3997,15 @@ class PostProcessor(object):
                     issueid,
                     annual=annchk != 'no',
                 )
+                retry_queued = False
+                if self.ddl and self.download_info:
+                    retry_queued = download_validation.retry_rejected_ddl(
+                        myDB,
+                        issueid,
+                        comicid,
+                        self.download_info.get('id'),
+                        annual=annchk != 'no',
+                    )
                 logger.error(
                     '%s[ACQUISITION-VALIDATION] Refusing Downloaded status for '
                     'IssueID %s: %s',
@@ -4002,6 +4022,13 @@ class PostProcessor(object):
                     detail='post-process identity validation failed: %s'
                     % validation['reason'],
                 )
+                if retry_queued:
+                    logger.info(
+                        '%s[ACQUISITION-VALIDATION] Queued a different DDL '
+                        'candidate for IssueID %s.',
+                        module,
+                        issueid,
+                    )
                 self.failed_files += 1
                 self.valreturn.append({
                     'self.log': self.log,

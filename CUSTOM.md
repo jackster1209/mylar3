@@ -665,7 +665,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   ComicVine IssueID. Content fingerprints ignore filenames and mutable
   ComicInfo metadata, are refreshed by library scans, and are recorded
   immediately after every accepted import so a retagged wrong book cannot hide
-  behind the expected IssueID.
+  behind the expected IssueID. A rejected DDL release is persisted as failed
+  and the issue is durably requeued so the next distinct candidate is tried
+  instead of leaving the repair stranded in `Failed`.
 - SQLite uses WAL, a 20-second busy timeout, targeted query indexes, bounded
   ephemeral retention, and consistent online-backup snapshots. Maintenance can
   checkpoint and compact reclaimable pages during an operator-chosen quiet

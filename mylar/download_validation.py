@@ -144,6 +144,37 @@ def mark_failed_state(database, issueid, annual=False):
     )
 
 
+def retry_rejected_ddl(database, issueid, comicid, ddl_id, annual=False):
+    """Persist and requeue a DDL candidate rejected by the final content gate."""
+    if not ddl_id:
+        return False
+    database.action(
+        "UPDATE ddl_info SET status='Failed',updated_date=? WHERE ID=?",
+        [
+            datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
+            str(ddl_id),
+        ],
+    )
+    try:
+        helpers.reverse_the_pack_snatch(
+            str(ddl_id),
+            str(comicid),
+            trigger_issueid=str(issueid),
+        )
+    except Exception:
+        # The failed release remains persisted even when it was not a pack.
+        pass
+    table = 'annuals' if annual else 'issues'
+    database.action(
+        "UPDATE %s SET Status='Wanted' WHERE IssueID=?" % table,
+        [str(issueid)],
+    )
+    from mylar import workflow_jobs
+    return bool(workflow_jobs.enqueue_issue_search_batch(
+        [str(issueid)], 'content-validation-failure'
+    ))
+
+
 def record_failure(path, issueid, comicid=None, reason=None, database=None):
     """Persist a fail-closed acquisition result before library publication."""
     database = database or db.DBConnection()
