@@ -21,7 +21,7 @@ import time
 from wsgiref.handlers import format_date_time
 
 import mylar
-from mylar import logger, filechecker, helpers, search
+from mylar import db, logger, filechecker, helpers, search
 
 
 class search_check(object):
@@ -247,6 +247,57 @@ class search_check(object):
             parsed.get('issue_year')
             and str(parsed['issue_year']) in watched_years
         )
+
+    @staticmethod
+    def _ddl_postdate_matches_other_watched_volume(
+        issueid, comicname, issue_number, postdate, *target_dates
+    ):
+        """Detect an exact-looking release that belongs to a sibling volume.
+
+        Providers cannot encode two identically named/year-numbered series in
+        a title reliably.  When an early post date is close to another watched
+        volume's same-number issue, it is evidence for that sibling rather
+        than permission to bypass the target's store-date gate.
+        """
+        try:
+            posted = datetime.datetime.strptime(
+                str(postdate)[:10], '%Y-%m-%d'
+            ).date()
+        except (TypeError, ValueError):
+            return False
+        parsed_targets = []
+        for value in target_dates:
+            try:
+                if value not in (None, '', '0000-00-00'):
+                    parsed_targets.append(datetime.datetime.strptime(
+                        str(value)[:10], '%Y-%m-%d'
+                    ).date())
+            except (TypeError, ValueError):
+                continue
+        if not parsed_targets or min(parsed_targets) - posted < datetime.timedelta(days=21):
+            return False
+
+        try:
+            rows = db.DBConnection().select(
+                'SELECT I.IssueID,I.ReleaseDate,I.IssueDate,I.DigitalDate '
+                'FROM issues AS I JOIN comics AS C ON C.ComicID=I.ComicID '
+                'WHERE C.ComicName=? AND I.Issue_Number=? AND I.IssueID<>? '
+                'AND NOT I.Deleted',
+                [str(comicname), str(issue_number), str(issueid)],
+            ) or []
+        except Exception:
+            return False
+        for row in rows:
+            for field in ('ReleaseDate', 'IssueDate', 'DigitalDate'):
+                try:
+                    sibling = datetime.datetime.strptime(
+                        str(row[field])[:10], '%Y-%m-%d'
+                    ).date()
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if abs((sibling - posted).days) <= 7:
+                    return True
+        return False
 
     def _process_entry(self, entry, is_info):
         if is_info:
@@ -666,8 +717,19 @@ class search_check(object):
                         '%s is after DIGITAL store date of %s'
                         % (pubdate, digitaldate)
                     )
-                elif dateconv2.date() < issconv2.date() and not self._ddl_exact_issue_can_ignore_postdate(
-                    entry, IssueNumber, IssueDate, StoreDate, digitaldate
+                elif dateconv2.date() < issconv2.date() and (
+                    not self._ddl_exact_issue_can_ignore_postdate(
+                        entry, IssueNumber, IssueDate, StoreDate, digitaldate
+                    )
+                    or self._ddl_postdate_matches_other_watched_volume(
+                        IssueID,
+                        ComicName,
+                        IssueNumber,
+                        pubdate,
+                        IssueDate,
+                        StoreDate,
+                        digitaldate,
+                    )
                 ):
                     logger.fdebug(
                         '[CONV] pubdate: %s  < storedate: %s'
@@ -697,8 +759,19 @@ class search_check(object):
                         '%s is after DIGITAL store date of %s'
                         % (pubdate, digitaldate)
                     )
-                elif postdate_int < issuedate_int and not self._ddl_exact_issue_can_ignore_postdate(
-                    entry, IssueNumber, IssueDate, StoreDate, digitaldate
+                elif postdate_int < issuedate_int and (
+                    not self._ddl_exact_issue_can_ignore_postdate(
+                        entry, IssueNumber, IssueDate, StoreDate, digitaldate
+                    )
+                    or self._ddl_postdate_matches_other_watched_volume(
+                        IssueID,
+                        ComicName,
+                        IssueNumber,
+                        pubdate,
+                        IssueDate,
+                        StoreDate,
+                        digitaldate,
+                    )
                 ):
                     logger.fdebug(
                         '[INT]pubdate: %s  < storedate: %s'

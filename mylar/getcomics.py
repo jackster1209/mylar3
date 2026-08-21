@@ -2926,6 +2926,12 @@ def _release_candidate_is_failed(candidate, failed_release_keys):
         post_id = entry.get('id')
     except AttributeError:
         post_id = None
+    if post_id is not None:
+        # Search-page article IDs use ``post-123`` while persisted DDL rows
+        # and page parsing use ``123``.  Normalize the presentation prefix so
+        # a rejected page cannot re-enter as a supposedly fresh candidate and
+        # prevent bounded weekly/collection fallbacks from running.
+        post_id = re.sub(r'^post-', '', str(post_id)).strip()
     return bool(
         (key is not None and key in failed_release_keys)
         or (post_id is not None and 'id:%s' % post_id in failed_release_keys)

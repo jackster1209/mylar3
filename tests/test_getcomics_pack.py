@@ -2860,6 +2860,20 @@ def test_failed_catalog_queue_id_keeps_its_release_hash():
 
 
 @pytest.mark.unit
+def test_failed_numeric_post_matches_search_article_prefix():
+    candidate = {
+        'entry': {
+            'id': 'post-326895',
+            'link': 'https://getcomics.org/dc/action-annual/',
+        }
+    }
+
+    assert getcomics._release_candidate_is_failed(
+        candidate, {'id:326895'}
+    )
+
+
+@pytest.mark.unit
 def test_collection_decimal_issue_does_not_select_integer_pack():
     downloads = [
         {'issues': '#0 - 36', 'series': 'Justice League #0 - 36'},

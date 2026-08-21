@@ -660,6 +660,40 @@ def test_exact_getcomics_issue_can_ignore_stale_postdate(monkeypatch):
 
 
 @pytest.mark.unit
+def test_early_exact_release_is_scoped_to_matching_sibling_volume(monkeypatch):
+    class FakeDatabase:
+        def select(self, query, args):
+            assert args == ['Legends of the Dark Knight', '4', '880306']
+            return [{
+                'IssueID': '843939',
+                'ReleaseDate': '2021-04-23',
+                'IssueDate': '2021-04-23',
+                'DigitalDate': '0000-00-00',
+            }]
+
+    monkeypatch.setattr(
+        search_filer.db, 'DBConnection', lambda: FakeDatabase()
+    )
+
+    assert search_filer.search_check._ddl_postdate_matches_other_watched_volume(
+        '880306',
+        'Legends of the Dark Knight',
+        '4',
+        '2021-04-27',
+        '2021-10-01',
+        '2021-08-17',
+    )
+    assert not search_filer.search_check._ddl_postdate_matches_other_watched_volume(
+        '880306',
+        'Legends of the Dark Knight',
+        '4',
+        '2021-08-18',
+        '2021-10-01',
+        '2021-08-17',
+    )
+
+
+@pytest.mark.unit
 def test_getcomics_explicit_dual_number_is_narrowly_recognized():
     checker = search_filer.search_check()
     entry = {

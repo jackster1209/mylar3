@@ -630,6 +630,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   page and range-inspects the canonical publisher archive instead. Unnumbered
   standalone annual labels can prove issue `#1`, and alternate WebP publisher
   packs do not make the canonical JPG pack falsely ambiguous.
+- Exact-looking GetComics issues no longer bypass the store-date gate when the
+  early post date instead matches another watched volume with the same series
+  name and issue number. Failed numeric post IDs also normalize the search
+  page's `post-` prefix, preventing a rejected page from reappearing under an
+  alias and blocking the weekly-pack fallback.
 - TeraBox, Rootz, VikingFile, DataNodes, and FileQ mirrors are recognized and
   passed to JDownloader when JD2 is configured. TeraBox uses its native official
   CLI route instead once local authorization is present; the remaining external
