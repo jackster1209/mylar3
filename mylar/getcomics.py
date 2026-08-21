@@ -1967,6 +1967,67 @@ def _parse_legacy_issue_pack_links(
     return links
 
 
+def _response_download_filename(response):
+    """Return a decoded filename from a streamed direct-download response."""
+    disposition = str(
+        getattr(response, 'headers', {}).get('Content-Disposition') or ''
+    )
+    match = re.search(
+        r"filename\*?=(?:UTF-8'')?[\"']?([^\"';]+)",
+        disposition,
+        re.IGNORECASE,
+    )
+    if match is not None:
+        filename = match.group(1).strip()
+    else:
+        filename = os.path.basename(
+            urllib.parse.urlparse(getattr(response, 'url', '') or '').path
+        )
+    previous = None
+    while filename and filename != previous:
+        previous = filename
+        filename = urllib.parse.unquote(filename)
+    return filename or None
+
+
+def _select_named_legacy_pack_member(links, issue_title, resolve_filename):
+    """Resolve a uniquely named file hidden behind an advertised pack range.
+
+    Some legacy GetComics pages place several individual graphic novels under
+    one ``#1-4`` heading.  Their wrapper links are indistinguishable in HTML,
+    but the main server exposes each actual filename in redirect headers.  A
+    unique title-token match is positive exact-member evidence.
+    """
+    title_tokens = {
+        token for token in re.findall(r'[a-z0-9]+', str(issue_title).casefold())
+        if token not in ('a', 'an', 'the', 'and', 'of')
+    }
+    candidates = [
+        link for link in links
+        if link_type_for_site(link.get('site')) == 'GC-Main'
+    ]
+    if not title_tokens or len(candidates) < 2:
+        return None
+    matches = []
+    for link in candidates:
+        try:
+            filename = resolve_filename(link.get('links'))
+        except Exception:
+            continue
+        filename_tokens = set(
+            re.findall(r'[a-z0-9]+', str(filename or '').casefold())
+        )
+        if title_tokens.issubset(filename_tokens):
+            selected = dict(link)
+            selected.update({
+                'series': os.path.splitext(str(filename))[0],
+                'issues': None,
+                'pack': False,
+            })
+            matches.append(selected)
+    return matches[0] if len(matches) == 1 else None
+
+
 def _parse_legacy_exact_issue_links(soup):
     """Parse exact issue downloads embedded beside a broader legacy pack."""
     links = []
@@ -5710,6 +5771,7 @@ class GC(object):
         }
 
     def parse_downloadresults(self, id, mainlink, comicinfo=None, packinfo=None, link_type_failure=None):
+        exact_named_member = False
         try:
             remote_entry = comicinfo[0].get('entry', {})
         except (IndexError, TypeError, AttributeError):
@@ -5944,13 +6006,82 @@ class GC(object):
                 requested_series = comicinfo[0].get('ComicName')
             except (IndexError, TypeError, AttributeError):
                 requested_series = None
-            selected_legacy_link = _select_split_legacy_pack_download(
+            legacy_links = _parse_legacy_issue_pack_links(
                 soup,
-                requested_issue,
-                requested_series,
+                include_mirrors=True,
                 include_jd2=getattr(self, 'jd2', None) is not None,
             )
-            if selected_legacy_link is not None:
+            matching_issue_links = _matching_pack_downloads(
+                legacy_links, requested_issue, requested_series
+            )
+            issue = myDB.selectone(
+                'SELECT IssueName,IssueDate,ReleaseDate FROM issues '
+                'WHERE IssueID=? UNION ALL SELECT IssueName,IssueDate,'
+                'ReleaseDate FROM annuals WHERE IssueID=? AND NOT Deleted LIMIT 1',
+                [str(self.issueid), str(self.issueid)],
+            ).fetchone()
+
+            def resolve_filename(wrapper_url):
+                response = self._get(
+                    wrapper_url,
+                    verify=True,
+                    headers=self.headers,
+                    allow_redirects=True,
+                    stream=True,
+                    timeout=(30, 30),
+                )
+                try:
+                    if response.status_code not in (200, 206):
+                        return None
+                    return _response_download_filename(response)
+                finally:
+                    response.close()
+
+            named_member = _select_named_legacy_pack_member(
+                matching_issue_links,
+                issue['IssueName'] if issue is not None else None,
+                resolve_filename,
+            )
+            if named_member is not None:
+                if issue is not None:
+                    for date_value in (issue['IssueDate'], issue['ReleaseDate']):
+                        if re.match(r'^(?:19|20)\d{2}', str(date_value or '')):
+                            named_member['year'] = str(date_value)[:4]
+                            break
+                named_member = _without_failed_getcomics_links(
+                    [named_member], link_type_failure
+                )
+                if not named_member:
+                    return {
+                        'success': False,
+                        'links_exhausted': link_type_failure,
+                    }
+                logger.info(
+                    '[DDL-PACK-SAFETY] Resolved individually named legacy '
+                    'member for IssueID %s: %s',
+                    self.issueid,
+                    named_member[0]['series'],
+                )
+                valid_links = {
+                    'normal': {
+                        'series': named_member[0]['series'],
+                        'links': named_member,
+                    }
+                }
+                pack = False
+                packinfo = None
+                exact_named_member = True
+                comicinfo[0]['pack'] = False
+                comicinfo[0]['pack_numbers'] = None
+                comicinfo[0]['pack_issuelist'] = None
+            else:
+                selected_legacy_link = _select_split_legacy_pack_download(
+                    soup,
+                    requested_issue,
+                    requested_series,
+                    include_jd2=getattr(self, 'jd2', None) is not None,
+                )
+            if not exact_named_member and selected_legacy_link is not None:
                 selected_range = _issue_range_from_release(
                     selected_legacy_link.get('issues'),
                     selected_legacy_link.get('series'),
@@ -6002,14 +6133,9 @@ class GC(object):
                         'links': matching_legacy_links,
                     }
                 }
-            elif not any(
+            elif not exact_named_member and not any(
                 section.get('links') for section in valid_links.values()
             ):
-                legacy_links = _parse_legacy_issue_pack_links(
-                    soup,
-                    include_mirrors=True,
-                    include_jd2=getattr(self, 'jd2', None) is not None,
-                )
                 legacy_links = _matching_pack_downloads(
                     legacy_links, requested_issue, requested_series
                 )
@@ -6855,7 +6981,11 @@ class GC(object):
                 mylar.DDL_QUEUE.put(queue_payload)
             cnt += 1
 
-        return {'success': True, 'site': link_type}
+        return {
+            'success': True,
+            'site': link_type,
+            'exact_member': exact_named_member,
+        }
 
     def downloadit(self, id, link, mainlink, resume=None, issueid=None, remote_filesize=0, link_type=None):
         #logger.fdebug('[%s] %s -- mainlink: %s' % (id, link, mainlink))

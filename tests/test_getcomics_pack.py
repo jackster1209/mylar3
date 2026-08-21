@@ -4321,3 +4321,46 @@ def test_failed_pack_subrange_still_suppresses_covered_issue():
 
     assert 'https://getcomics.test/chew-1-60' in keys
     assert 'id:58263' in keys
+def test_named_legacy_pack_member_uses_unique_redirect_filename():
+    links = [
+        {
+            'series': "Richard Stark's Parker #1 - 4",
+            'site': 'download now',
+            'links': 'wrapper-%s' % number,
+            'issues': '#1 - 4',
+            'pack': True,
+        }
+        for number in range(1, 5)
+    ]
+    filenames = {
+        'wrapper-1': "Richard Stark's Parker - The Hunter (2009).cbr",
+        'wrapper-2': "Richard Stark's Parker - The Outfit (2010).cbr",
+        'wrapper-3': "Richard Stark's Parker - The Score (2012).cbr",
+        'wrapper-4': "Richard Stark's Parker - Slayground (2013).cbr",
+    }
+
+    selected = getcomics._select_named_legacy_pack_member(
+        links, 'The Outfit', filenames.get
+    )
+
+    assert selected['links'] == 'wrapper-2'
+    assert selected['series'].endswith('The Outfit (2010)')
+    assert selected['issues'] is None
+    assert selected['pack'] is False
+
+
+def test_named_legacy_pack_member_fails_closed_on_ambiguous_title():
+    links = [
+        {
+            'series': 'Example #1 - 2',
+            'site': 'download now',
+            'links': 'wrapper-%s' % number,
+            'issues': '#1 - 2',
+            'pack': True,
+        }
+        for number in range(1, 3)
+    ]
+
+    assert getcomics._select_named_legacy_pack_member(
+        links, 'Finale', lambda unused: 'Example - Finale.cbr'
+    ) is None
