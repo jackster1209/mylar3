@@ -162,6 +162,17 @@ def test_cover_only_archive_is_repair_first_even_at_high_resolution(tmp_path):
     assert result['content_fingerprint']
 
 
+def test_audit_missing_snapshot_path_is_reported_without_raising(tmp_path):
+    missing = tmp_path / 'removed-after-snapshot.cbz'
+
+    result = quality.audit_archive(missing)
+
+    assert result['exists'] is False
+    assert result['archive_bytes'] is None
+    assert result['scan_status'] == 'error'
+    assert 'FileNotFoundError' in result['error']
+
+
 def test_scan_persists_tracked_quality_and_compare_candidate(tmp_path):
     database = Database()
     quality.ensure_schema(database)

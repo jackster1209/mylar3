@@ -265,7 +265,7 @@ def audit_archive(path, root=None):
     path = Path(path)
     result = {
         'path': str(path), 'IssueID': None, 'series': '', 'issue_number': '',
-        'year': '', 'publisher': '', 'archive_bytes': path.stat().st_size,
+        'year': '', 'publisher': '', 'archive_bytes': None, 'exists': True,
         'page_count': 0, 'sample_count': 0, 'median_short_edge': None,
         'median_long_edge': None, 'minimum_short_edge': None,
         'minimum_long_edge': None, 'median_megapixels': None, 'density': None,
@@ -273,6 +273,7 @@ def audit_archive(path, root=None):
         'content_fingerprint': None, 'error': '',
     }
     try:
+        result['archive_bytes'] = path.stat().st_size
         with zipfile.ZipFile(path) as archive:
             infos = [i for i in archive.infolist() if not i.is_dir()]
             metadata_files = [i for i in infos if Path(i.filename).name.lower() == 'comicinfo.xml']
@@ -310,6 +311,8 @@ def audit_archive(path, root=None):
                 'dominant_format': Counter(x[4] for x in samples).most_common(1)[0][0],
             })
     except Exception as error:
+        if isinstance(error, FileNotFoundError):
+            result['exists'] = False
         result['scan_status'] = 'error'
         result['error'] = '%s: %s' % (type(error).__name__, error)
     if result['scan_status'] == 'ok' and result['page_count'] <= 3:
@@ -350,6 +353,11 @@ def scan_library(root=None, workers=6, context=None, database=None):
     try:
         with ThreadPoolExecutor(max_workers=max(1, int(workers))) as executor:
             for index, row in enumerate(executor.map(audit_archive, paths), 1):
+                # Cleanup can remove a file after the initial path snapshot.
+                # It is absent, not a present broken archive, and must not
+                # abort or poison the otherwise valid inventory run.
+                if row.get('exists') is False:
+                    continue
                 mapped = path_map.get(os.path.normpath(row['path']))
                 if mapped:
                     row['IssueID'], row['ComicID'] = mapped

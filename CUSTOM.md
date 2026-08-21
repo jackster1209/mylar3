@@ -195,6 +195,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   remain visible as repair work but cannot abort or enter the automatic drain.
 - A durable daily monitor refreshes provider-catalog availability and performs
   a full collection rescan on the configured cadence (weekly by default).
+  If verified cleanup removes a comic after the scan's initial path snapshot,
+  the vanished path is skipped as absent instead of aborting the inventory.
   Compare-release candidates are included by default, and automatic upgrades
   are opt-in with a configurable concurrency limit. Candidate retry cooldown is a
   separate setting (24 hours by default), so failed mirrors can be reconsidered
