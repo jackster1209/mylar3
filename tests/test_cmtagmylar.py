@@ -127,6 +127,25 @@ def test_rar_fallback_rejects_crc_warning(monkeypatch, tmp_path):
     assert not (tmp_path / 'Issue 019.cbz').exists()
 
 
+def test_rar_fallback_uses_cached_error_type_when_module_alias_is_missing(
+    monkeypatch, tmp_path
+):
+    cbr = tmp_path / 'Issue 019.cbr'
+    cbr.write_bytes(b'Rar! unreadable archive')
+
+    def unreadable(*args, **kwargs):
+        raise cmtagmylar._RARFILE_ERROR('unreadable')
+
+    monkeypatch.setattr(
+        cmtagmylar.rarfile,
+        'RarFile',
+        unreadable,
+    )
+    monkeypatch.delattr(cmtagmylar.rarfile, 'Error')
+
+    assert cmtagmylar._fallback_rar_to_cbz(cbr, unrar_cmd='unrar') is None
+
+
 def test_comictagger_version_is_cached(monkeypatch):
     calls = []
     monkeypatch.setattr(cmtagmylar, '_comictagger_versions', {})

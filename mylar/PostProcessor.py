@@ -307,7 +307,7 @@ def _ddl_pack_member_volume_issue(
         return None
     issue = myDB.selectone(
         'SELECT Issue_Number, Status FROM issues '
-        'WHERE ComicID=? AND Int_IssueNumber=? AND NOT Deleted',
+        'WHERE ComicID=? AND Int_IssueNumber=?',
         [comicid, member_number],
     ).fetchone()
     if issue is None or issue['Status'] not in ('Wanted', 'Snatched'):

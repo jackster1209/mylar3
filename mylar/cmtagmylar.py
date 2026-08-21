@@ -15,6 +15,10 @@ import zipfile
 import subprocess
 import xml.etree.ElementTree as ET
 import rarfile
+if not hasattr(rarfile, 'RarFile'):
+    # The bundled dependency is laid out as ``rarfile/rarfile.py`` with an
+    # empty package initializer, which otherwise shadows the installed module.
+    from rarfile import rarfile as rarfile
 from PIL import Image
 from packaging.version import parse as parse_version
 from subprocess import CalledProcessError, check_output
@@ -22,6 +26,9 @@ import mylar
 
 from mylar import logger, notifiers
 from mylar.release_identity import normalize_series
+
+
+_RARFILE_ERROR = getattr(rarfile, 'Error', Exception)
 
 
 COMICVINE_BACKOFF_SECONDS = 15 * 60
@@ -145,7 +152,7 @@ def _fallback_rar_to_cbz(filepath, unrar_cmd=None):
         return None
     try:
         expected_images = _safe_rar_image_members(filepath)
-    except (OSError, rarfile.Error, ValueError):
+    except (OSError, _RARFILE_ERROR, ValueError):
         return None
     if len(expected_images) < 4:
         return None
