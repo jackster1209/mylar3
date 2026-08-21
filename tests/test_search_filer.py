@@ -527,7 +527,7 @@ def test_series_start_year_pack_accepts_later_issue(monkeypatch):
     info = search_info(allow_packs=True)
     info.update({
         'ComicName': 'Ultimate X', 'ComicID': '31375',
-        'ComicVersion': None, 'ComicYear': '2010', 'SeriesYear': '2011',
+        'ComicVersion': None, 'ComicYear': '2011', 'SeriesYear': '2010',
         'IssueID': '267090', 'IssueNumber': '4', 'findcomiciss': '4',
         'intIss': 4000, 'IssueDate': '2011-05-01',
         'StoreDate': '2011-03-30',

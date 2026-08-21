@@ -1192,7 +1192,7 @@ class search_check(object):
                             % IssueNumber
                         )
                         if not self._ddl_pack_years_overlap(
-                            entry.get('year'), issueid_info, ComicYear
+                            entry.get('year'), issueid_info, SeriesYear
                         ):
                             logger.warn(
                                 '[DDL-PACKS] Pack years %s do not overlap the '
