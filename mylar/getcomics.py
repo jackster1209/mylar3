@@ -6892,6 +6892,48 @@ class GC(object):
                     timeout=(30,30)
                 )
 
+                if t.status_code == 429:
+                    retry_after = _rate_limit_retry_after(t)
+                    proxies = dict(getattr(self.session, 'proxies', {}) or {})
+                    t.close()
+                    close_session = getattr(self.session, 'close', None)
+                    if callable(close_session):
+                        close_session()
+                    self.session = requests.Session()
+                    if proxies:
+                        self.session.proxies.update(proxies)
+                    retry = self.session.get(
+                        link,
+                        verify=True,
+                        headers=self.headers,
+                        stream=True,
+                        timeout=(30,30)
+                    )
+                    if retry.status_code in (200, 206):
+                        logger.info(
+                            '[DDL-RATE-LIMIT] Fresh direct-download session '
+                            'succeeded after the persistent session was '
+                            'throttled.'
+                        )
+                        t = retry
+                    else:
+                        retry.close()
+                        logger.warn(
+                            '[DDL-RATE-LIMIT] GetComics returned HTTP 429. '
+                            'Pausing direct-download workers for %s seconds '
+                            'without failing or rotating the queued item.',
+                            retry_after,
+                        )
+                        mylar.DDL_LOCK = False
+                        return {
+                            'success': False,
+                            'filename': filename,
+                            'path': None,
+                            'link_type': link_type,
+                            'transient': True,
+                            'retry_after': retry_after,
+                        }
+
                 # Some GetComics "Download Now" links redirect to a
                 # PixelDrain HTML landing page even though the archive itself
                 # remains available from PixelDrain's file endpoint.  Feeding

@@ -468,6 +468,14 @@ def test_getcomics_http_429_is_reported_as_transient(monkeypatch, tmp_path):
             pass
 
     class Session:
+        proxies = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
         def get(self, *args, **kwargs):
             return Response()
 
@@ -488,6 +496,7 @@ def test_getcomics_http_429_is_reported_as_transient(monkeypatch, tmp_path):
         lambda: SimpleNamespace(upsert=lambda *args, **kwargs: None),
     )
     monkeypatch.setattr(getcomics.logger, 'warn', lambda *args, **kwargs: None)
+    monkeypatch.setattr(getcomics.requests, 'Session', Session)
 
     result = gc.downloadit(
         'release-comic',
@@ -500,6 +509,84 @@ def test_getcomics_http_429_is_reported_as_transient(monkeypatch, tmp_path):
     assert result['transient'] is True
     assert result['retry_after'] == 45
     assert result['success'] is False
+
+
+def test_getcomics_http_429_retries_with_fresh_download_session(
+    monkeypatch, tmp_path
+):
+    class Response:
+        def __init__(self, status_code, body=b'', headers=None):
+            self.status_code = status_code
+            self.url = 'https://files.example/Series%20001.cbz'
+            self.headers = headers or {}
+            self.body = body
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.exceptions.HTTPError(
+                    '%s response' % self.status_code, response=self
+                )
+
+        def close(self):
+            pass
+
+        def iter_content(self, chunk_size):
+            yield self.body
+
+    class ContextSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    class FreshSession:
+        def __init__(self):
+            self.proxies = {}
+
+        def get(self, *args, **kwargs):
+            return Response(200, b'archive', {'Content-Length': '7'})
+
+    initial = SimpleNamespace(
+        proxies={'https': 'https://proxy.example'},
+        get=lambda *args, **kwargs: Response(
+            429, headers={'Retry-After': '45'}
+        ),
+        close=mock.Mock(),
+    )
+    sessions = iter((ContextSession(), FreshSession()))
+    gc = getcomics.GC.__new__(getcomics.GC)
+    gc.headers = {}
+    gc.session = initial
+    gc.cookie_receipt = lambda: None
+    monkeypatch.setattr(mylar, 'DDL_LOCK', False)
+    monkeypatch.setattr(mylar, 'DDL_WORKER_COUNT', 3, raising=False)
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path)),
+    )
+    monkeypatch.setattr(
+        getcomics.db,
+        'DBConnection',
+        lambda: SimpleNamespace(upsert=lambda *args, **kwargs: None),
+    )
+    monkeypatch.setattr(getcomics.requests, 'Session', lambda: next(sessions))
+    monkeypatch.setattr(getcomics.logger, 'info', lambda *args, **kwargs: None)
+
+    result = gc.downloadit(
+        'release-comic',
+        'https://download.example/link',
+        'release-page',
+        issueid='issue',
+        link_type='GC-Main',
+    )
+
+    assert result['success'] is True
+    assert result['filename'] == 'Series 001[__issue__].cbz'
+    assert (tmp_path / result['filename']).read_bytes() == b'archive'
+    assert gc.session.proxies == {'https': 'https://proxy.example'}
+    initial.close.assert_called_once_with()
 
 
 def test_resume_keeps_exact_persisted_shared_pack_filename(tmp_path):
