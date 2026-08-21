@@ -38,7 +38,13 @@ def test_force_search_bypasses_recorded_provider_cooldown(monkeypatch):
     database = mock.Mock()
     database.selectone.return_value.fetchone.return_value = issue
     queued = []
+    reopened = []
     monkeypatch.setattr(webserve.db, 'DBConnection', lambda: database)
+    monkeypatch.setattr(
+        webserve.provider_outcomes,
+        'make_issue_eligible',
+        lambda issueid, database=None: reopened.append((issueid, database)),
+    )
     monkeypatch.setattr(
         webserve, 'enqueue_search', lambda item: queued.append(item) or True
     )
@@ -46,8 +52,9 @@ def test_force_search_bypasses_recorded_provider_cooldown(monkeypatch):
     result = json.loads(webserve.WebInterface().forceSearch('466322'))
 
     assert result['status'] == 'success'
+    assert reopened == [('466322', database)]
     assert queued[0]['issueid'] == '466322'
-    assert queued[0]['manual'] is True
+    assert queued[0]['manual'] is False
 
 
 def test_search_results_fetch_only_requested_page(monkeypatch):

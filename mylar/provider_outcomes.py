@@ -73,6 +73,15 @@ def eligible(issueid, release_key, provider, source_key="", database=None, now=N
     return current >= boundary
 
 
+def make_issue_eligible(issueid, database=None):
+    """Reopen provider retries for an explicit issue without erasing history."""
+    database = database or db.DBConnection()
+    database.action(
+        "UPDATE provider_outcomes SET next_eligible_at=NULL WHERE IssueID=?",
+        [str(issueid or "")],
+    )
+
+
 def issue_summary(issueid, database=None):
     database = database or db.DBConnection()
     return [

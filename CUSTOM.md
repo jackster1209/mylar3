@@ -595,10 +595,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Wanted issue management shows the last provider outcome, reason, retry
   boundary, active acquisition job, final archive validation, and bounded
   decision history.
-- An issue-scoped **Force Search** is treated as an explicit manual retry and
-  bypasses a recorded provider miss boundary. Scheduled Wanted scans still
-  honor the boundary, avoiding provider churn while allowing newly indexed or
-  newly matchable releases to be checked immediately on operator request.
+- An issue-scoped **Force Search** reopens recorded provider miss boundaries
+  while preserving their history, then runs the normal automatic acquisition.
+  Scheduled Wanted scans still honor the boundary, avoiding provider churn
+  while allowing newly indexed or newly matchable releases to be checked
+  immediately on operator request.
 
 ## Acquisition coordination and database performance
 

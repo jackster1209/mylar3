@@ -4925,6 +4925,11 @@ class WebInterface(object):
                 issueIds = [issueIds]
 
             for issueId in issueIds:
+                # Force Search is an automatic acquisition requested now, not
+                # the interactive candidate-list mode represented by
+                # ``manual=True``. Preserve outcome history while reopening
+                # any provider retry boundaries for this issue.
+                provider_outcomes.make_issue_eligible(issueId, database=myDB)
                 issue_data = myDB.selectone("SELECT C.Type, C.ComicYear, I.ComicName, I.Issue_Number, I.ComicID, I.IssueID FROM comics as C INNER JOIN issues as I on C.ComicID = I.ComicID WHERE I.IssueID=?", [issueId]).fetchone()
                 passInfo = {'issueid': issueId,
                             'comicname': issue_data['ComicName'],
@@ -4932,10 +4937,7 @@ class WebInterface(object):
                             'comicid': issue_data['ComicID'],
                             'issuenumber': issue_data['Issue_Number'],
                             'booktype': issue_data['Type'],
-                            # An explicit Force Search is a user-requested retry.
-                            # It must bypass a stale provider miss/cooldown so a
-                            # newly indexed or newly matchable release is checked.
-                            'manual': True}
+                            'manual': False}
                 logger.fdebug(f"Adding issue {issue_data['ComicName']} #{issue_data['Issue_Number']} [{issueId}] to search queue")
                 s = enqueue_search(passInfo)
 
