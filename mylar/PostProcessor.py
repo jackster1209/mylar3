@@ -3852,7 +3852,11 @@ class PostProcessor(object):
                 comicid=comicid,
                 expected_series=series,
                 expected_issue=issuenumOG,
-                expected_title=issuenzb['IssueName'],
+                expected_title=(
+                    (self.download_info or {}).get('series')
+                    or issuenzb['IssueName']
+                ),
+                expected_booktype=comicnzb['Type'],
                 annual=annchk != 'no',
                 require_metadata=bool(mylar.CONFIG.ENABLE_META),
                 database=myDB,
@@ -3994,7 +3998,11 @@ class PostProcessor(object):
                 comicid=comicid,
                 expected_series=series,
                 expected_issue=issuenumOG,
-                expected_title=issuenzb['IssueName'],
+                expected_title=(
+                    (self.download_info or {}).get('series')
+                    or issuenzb['IssueName']
+                ),
+                expected_booktype=comicnzb['Type'],
                 annual=annchk != 'no',
                 require_metadata=bool(mylar.CONFIG.ENABLE_META),
                 database=myDB,

@@ -625,8 +625,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   legacy decimal slugs also regain their punctuation before final matching, so
   `1-5` is not misread as issue `#5` or a range when ComicVine requests `#1.5`.
 - Dated weekly pages follow a uniquely matched issue's own GetComics release
-  page before considering a multi-title publisher pack. Pack range inspection
-  remains the fail-closed fallback when no exact issue page is advertised.
+  page before considering a multi-title publisher pack. Once ordinary release
+  candidates are exhausted, the weekly fallback skips that possibly broken
+  page and range-inspects the canonical publisher archive instead. Unnumbered
+  standalone annual labels can prove issue `#1`, and alternate WebP publisher
+  packs do not make the canonical JPG pack falsely ambiguous.
 - TeraBox, Rootz, VikingFile, DataNodes, and FileQ mirrors are recognized and
   passed to JDownloader when JD2 is configured. TeraBox uses its native official
   CLI route instead once local authorization is present; the remaining external

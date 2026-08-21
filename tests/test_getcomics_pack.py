@@ -753,6 +753,50 @@ def test_weekly_result_returns_issue_page_without_inspecting_pack():
 
 
 @pytest.mark.unit
+def test_weekly_annual_without_number_uses_archive_after_page_exhausted():
+    weekly_url = (
+        'https://getcomics.org/other-comics/2023-12-27-weekly-pack/'
+    )
+    response = mock.Mock(
+        status_code=200,
+        text='''
+        <html><head>
+          <meta property="og:url" content="%s">
+          <meta property="og:title" content="2023.12.27 Weekly Pack - GetComics">
+        </head><body class="postid-12345">
+          <h3>JPG</h3><ul><li>2023.12.27 DC Week (1.8 GB):
+            <a href="https://getcomics.org/dls/pack">PIXELDRAIN</a>
+          </li><li>2023.12.27 DC Week (WebP) (337 MB):
+            <a href="https://getcomics.org/dls/webp-pack">PIXELDRAIN</a>
+          </li></ul>
+          <h3>DC COMICS:</h3><ul><li>Action Comics 2023 Annual :
+            <a href="https://getcomics.org/dc/wrong-page/">Download</a>
+          </li></ul>
+        </body></html>
+        ''' % weekly_url,
+    )
+    client = object.__new__(getcomics.GC)
+    client.query = {
+        'comicname': 'Action Comics 2023 Annual',
+        'issue': '1',
+        'year': '2023',
+    }
+    client.url = 'https://getcomics.org'
+    client.headers = {}
+    client.session = mock.Mock()
+    client.session.get.return_value = response
+
+    results = list(client.weekly_pack_results(
+        {'StoreDate': '2023-12-26'}, prefer_archive=True
+    ))
+
+    assert len(results) == 1
+    assert results[0]['weekly_pack'] is True
+    assert results[0]['filename'] == 'Action Comics 2023 Annual'
+    assert results[0]['link'] == weekly_url
+
+
+@pytest.mark.unit
 def test_catalog_result_handles_provider_year_inside_annual_title(monkeypatch):
     monkeypatch.setattr(
         provider_catalog,

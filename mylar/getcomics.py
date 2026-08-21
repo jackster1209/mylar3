@@ -2583,6 +2583,15 @@ def _weekly_pack_exact_label(label, series_name, issue):
     normalized = _normalize_getcomics_text(label).split(':', 1)[0].strip()
     match = re.match(r'^(.*?)\s+#\s*([^\s(]+)', normalized)
     if match is None:
+        # Standalone annuals are commonly listed without an explicit ``#1``
+        # on weekly pages.  Require the exact annual release name and issue 1;
+        # never extend this omission to ordinary series or later issues.
+        if (
+            normalize_issue(issue) == normalize_issue('1')
+            and re.search(r'\bannual\b', series_name, re.IGNORECASE)
+            and _pack_series_key(normalized) == _pack_series_key(series_name)
+        ):
+            return normalized
         return None
     def issue_key(value):
         return normalize_issue(value)
@@ -2692,6 +2701,12 @@ def _select_weekly_pack_archive(soup, series_name, issue, source_date=None):
     for item in pack_list.find_all('li', recursive=False):
         label = item.get_text(' ', strip=True)
         if not label.casefold().startswith(wanted_prefix.casefold()):
+            continue
+        # Weekly pages can advertise the normal publisher archive alongside
+        # a separately recompressed WebP edition with the same prefix.  The
+        # normal archive is the canonical source and avoids turning one
+        # proven pack into a false ambiguity.
+        if re.search(r'\(\s*webp\s*\)', label, re.IGNORECASE):
             continue
         size_match = re.search(
             r'\(([\d.]+\s*(?:MB|GB))\)', label, re.IGNORECASE
@@ -3794,7 +3809,13 @@ class GC(object):
             if not has_fresh_match:
                 weekly_matches = (
                     search_filer.search_check().check_for_results(
-                        self.weekly_pack_results(is_info),
+                        # Ordinary candidates are exhausted at this point.
+                        # Skip the individual page advertised by the weekly
+                        # list, because it can be the same broken page, and
+                        # inspect the exact publisher-pack member instead.
+                        self.weekly_pack_results(
+                            is_info, prefer_archive=True
+                        ),
                         is_info,
                         prefer_pack=False,
                         deprioritize_keys=failed_releases,
@@ -4500,7 +4521,7 @@ class GC(object):
                 'indexed_collection': True,
             }
 
-    def weekly_pack_results(self, is_info):
+    def weekly_pack_results(self, is_info, prefer_archive=False):
         """Yield one exact issue proven inside its dated publisher pack."""
         comicname = self.query.get('comicname')
         issue = self.query.get('issue')
@@ -4527,9 +4548,11 @@ class GC(object):
                 or post_id is None
             ):
                 continue
-            item_page = _select_weekly_item_page(
-                soup, comicname, issue, base_url=self.url
-            )
+            item_page = None
+            if not prefer_archive:
+                item_page = _select_weekly_item_page(
+                    soup, comicname, issue, base_url=self.url
+                )
             if item_page is not None:
                 logger.info(
                     '[DDL-WEEKLY-ITEM] Following the exact issue page for '
