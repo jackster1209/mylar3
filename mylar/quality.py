@@ -1717,8 +1717,55 @@ def complete_replacement(issueid, destination, database=None):
     if cleanup_reason:
         reason += '; %s' % cleanup_reason
     database.action("UPDATE quality_upgrade_attempts SET state='completed',candidate_json=?,reason=?,finished_at=? WHERE id=?", [json.dumps(candidate, default=str), reason, _now(), attempt['id']])
+    _recover_shared_pack_attempts(database)
     _enqueue_drain_refill(database)
     return True
+
+
+def _recover_shared_pack_attempts(database):
+    """Defer sibling attempts superseded by a completed shared pack cache."""
+    try:
+        completed_urls = database.select(
+            'SELECT DISTINCT RTRIM(a.candidate_url,\'/\') candidate_url '
+            'FROM quality_upgrade_attempts a JOIN ddl_info d ON d.pack=1 '
+            "AND d.status='Completed' AND ("
+            "RTRIM(d.mainlink,'/')=RTRIM(a.candidate_url,'/') OR "
+            "RTRIM(d.mainlink,'/')=RTRIM(a.candidate_resolved_url,'/')) "
+            "WHERE a.state='completed' AND a.candidate_url IS NOT NULL"
+        )
+    except Exception:
+        return 0
+    recovered = 0
+    for completed in completed_urls:
+        candidate_url = completed['candidate_url']
+        attempts = database.select(
+            'SELECT * FROM quality_upgrade_attempts WHERE state IN '
+            "('prepared','searching','snatched') AND RTRIM(candidate_url,'/')=?",
+            [candidate_url],
+        )
+        for attempt in attempts:
+            database.action(
+                "UPDATE quality_upgrade_attempts SET state='deferred',reason=?,"
+                'finished_at=? WHERE id=?',
+                [
+                    'superseded by completed shared pack cache', _now(),
+                    attempt['id'],
+                ],
+            )
+            database.action(
+                "UPDATE library_quality SET automation_status='available' "
+                'WHERE IssueID=? AND present=1',
+                [str(attempt['IssueID'])],
+            )
+            _discard_backup(attempt['backup_path'])
+            _restore_downloaded(attempt['IssueID'], database)
+            recovered += 1
+    if recovered:
+        logger.info(
+            '[QUALITY-UPGRADE] Deferred %s duplicate active attempt(s) in '
+            'favor of completed shared pack caches.', recovered,
+        )
+    return recovered
 
 
 def _remove_replaced_baseline(attempt, destination):
@@ -1833,7 +1880,7 @@ def monitor(force_scan=False, discover=True, auto=None, context=None, database=N
 def automatic_candidates(database=None, limit=3):
     database = ensure_schema(database)
     rows = database.select(
-        "SELECT q.IssueID,q.ComicID,q.candidate_url,q.automation_status,"
+        "SELECT q.IssueID,q.ComicID,q.issue_number,q.candidate_url,q.automation_status,"
         "q.candidate_variant,q.candidate_options_json FROM library_quality q "
         "WHERE q.present=1 AND (q.available_count>0 OR "
         "(q.candidate_url IS NULL AND q.automation_status='not_available')) "
@@ -1914,7 +1961,10 @@ def automatic_candidates(database=None, limit=3):
             database, row['IssueID'], candidate_url
         )
         if candidate_url in suppressed:
-            if not recovery:
+            cached_pack = _cached_pack_extraction(
+                database, candidate_url, row['issue_number']
+            )
+            if not recovery and not cached_pack:
                 continue
         elif row['automation_status'] == 'cooldown':
             prior = database.selectone(
@@ -2000,6 +2050,7 @@ def active_upgrade_count(database=None):
 def drain(database=None):
     """Continuously fill open upgrade slots without imposing a daily quota."""
     database = ensure_schema(database)
+    _recover_shared_pack_attempts(database)
     config = settings(database)
     if not config['monitor_enabled'] or not config['auto_upgrade']:
         return {

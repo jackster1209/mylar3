@@ -356,7 +356,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   tracked series are serialized until their page identity is known. A verified
   bounded pack is then shared only with covered target issues from that exact
   ComicID, allowing later members to reuse the completed extraction instead of
-  downloading the same aggregate once per issue.
+  downloading the same aggregate once per issue. If older in-flight siblings
+  predate this serialization, completion of the shared pack safely defers their
+  duplicate attempts, removes their temporary backups, restores Downloaded
+  state, and lets them immediately reuse the cache even after a recent mirror
+  failure.
 - Quality upgrade searches consume their already-validated GetComics candidate
   page before any year-scoped catalog lookup or provider search. This keeps
   later-published complete runs from being missed by the issue year and avoids

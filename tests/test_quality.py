@@ -1062,6 +1062,90 @@ def test_verified_pack_is_shared_only_with_covered_series_targets():
     assert rows['14']['candidate_url'] is None
 
 
+def test_completed_pack_defers_duplicate_active_attempt(tmp_path, monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    monkeypatch.setattr(quality.mylar, 'DATA_DIR', str(tmp_path))
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT,mainlink TEXT,pack INTEGER,status TEXT)'
+    )
+    candidate_url = 'https://getcomics.info/?p=49819'
+    database.action(
+        "INSERT INTO ddl_info VALUES('pack',?,1,'Completed')",
+        [candidate_url],
+    )
+    backup = (
+        tmp_path / 'backups' / 'quality-upgrades' / '8' /
+        'sibling-backup.cbz'
+    )
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(b'baseline')
+    database.action(
+        "INSERT INTO issues VALUES('8','10','issue-8.cbz','Snatched')"
+    )
+    database.action(
+        "INSERT INTO library_quality(path,IssueID,ComicID,present,"
+        "automation_status) VALUES('/comics/8.cbz','8','10',1,'snatched')"
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_resolved_url,baseline_path,created_at,finished_at) VALUES("
+        "'11','completed',?,?,'/comics/11.cbz',?,?)",
+        [candidate_url, candidate_url, quality._now(), quality._now()],
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "baseline_path,backup_path,created_at) VALUES("
+        "'8','snatched',?,'/comics/8.cbz',?,?)",
+        [candidate_url, str(backup), quality._now()],
+    )
+
+    assert quality._recover_shared_pack_attempts(database) == 1
+
+    attempt = database.selectone(
+        "SELECT state,reason FROM quality_upgrade_attempts WHERE IssueID='8'"
+    ).fetchone()
+    assert attempt['state'] == 'deferred'
+    assert 'completed shared pack cache' in attempt['reason']
+    assert database.selectone(
+        "SELECT Status FROM issues WHERE IssueID='8'"
+    ).fetchone()['Status'] == 'Downloaded'
+    assert database.selectone(
+        "SELECT automation_status FROM library_quality WHERE IssueID='8'"
+    ).fetchone()['automation_status'] == 'available'
+    assert not backup.exists()
+
+
+def test_cached_pack_bypasses_recent_candidate_failure(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://getcomics.info/?p=49819'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '8', 'ComicID': '10', 'issue_number': '8',
+            'present': 1, 'available_count': 1,
+            'automation_status': 'download_failed',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+            'candidate_url': candidate_url,
+        },
+        {'path': '/comics/8.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "baseline_path,reason,created_at,finished_at) VALUES("
+        "'8','download_failed',?,'/comics/8.cbz','mirrors failed',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+    monkeypatch.setattr(
+        quality, '_cached_pack_extraction', lambda *args: {'path': '/cache/pack'}
+    )
+
+    assert [row['IssueID'] for row in quality.automatic_candidates(
+        database, 3
+    )] == ['8']
+
+
 def test_discovery_clears_inactive_and_storyarc_candidate_metadata():
     database = Database()
     quality.ensure_schema(database)
