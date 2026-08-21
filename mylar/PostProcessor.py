@@ -258,6 +258,63 @@ def _ddl_pack_issue_bounds(pack_numbers):
     return (min(first, last), max(first, last))
 
 
+def _ddl_pack_member_volume_issue(
+    myDB, download_info, comicid, filename, series_volume
+):
+    """Recover issue numbers from ``Series vol N`` pack member names.
+
+    Some European album packs label each ordinary issue as a volume.  The
+    generic filename parser correctly treats that wording cautiously, but a
+    completed persisted DDL pack gives us enough bounded context to map the
+    member without weakening normal filename matching.
+    """
+    if (
+        not download_info
+        or download_info.get('provider') != 'DDL'
+        or not download_info.get('id')
+        or comicid is None
+        or not filename
+        or series_volume is None
+    ):
+        return None
+
+    pack = myDB.selectone(
+        'SELECT * FROM ddl_info WHERE ID=?', [download_info['id']]
+    ).fetchone()
+    if (
+        pack is None
+        or not pack['pack']
+        or str(pack['comicid']) != str(comicid)
+        or pack['status'] != 'Completed'
+    ):
+        return None
+
+    bounds = _ddl_pack_issue_bounds(pack['issues'])
+    member_match = re.search(
+        r'(?<![A-Za-z0-9])vol(?:ume)?\.?\s*#?\s*'
+        r'([0-9]+(?:\.[0-9]+)?)(?![0-9])',
+        os.path.basename(filename),
+        re.I,
+    )
+    volume_match = re.search(r'([0-9]+(?:\.[0-9]+)?)', str(series_volume))
+    if bounds is None or member_match is None or volume_match is None:
+        return None
+    if Decimal(member_match.group(1)) != Decimal(volume_match.group(1)):
+        return None
+
+    member_number = int(Decimal(member_match.group(1)) * 1000)
+    if not bounds[0] <= member_number <= bounds[1]:
+        return None
+    issue = myDB.selectone(
+        'SELECT Issue_Number, Status FROM issues '
+        'WHERE ComicID=? AND Int_IssueNumber=? AND NOT Deleted',
+        [comicid, member_number],
+    ).fetchone()
+    if issue is None or issue['Status'] not in ('Wanted', 'Snatched'):
+        return None
+    return issue['Issue_Number']
+
+
 def _ddl_processed_source_name(nzb_name, manual_info):
     """Return the comic filename represented by a post-processing item."""
     if isinstance(manual_info, dict):
@@ -1544,6 +1601,26 @@ class PostProcessor(object):
                                 logger.warn('[Exception: %s] Unable to properly match up/retrieve issue number (or volume) for this [CS: %s] [WATCHMATCH: %s]' % (e, cs, watchmatch))
                                 nm+=1
                                 continue
+
+                            if just_the_digits is None:
+                                pack_member_issue = _ddl_pack_member_volume_issue(
+                                    myDB,
+                                    self.download_info,
+                                    cs['ComicID'],
+                                    fl.get('comicfilename'),
+                                    fl.get('series_volume'),
+                                )
+                                if pack_member_issue is not None:
+                                    just_the_digits = pack_member_issue
+                                    logger.info(
+                                        '%s[DDL-PACK-MEMBER] Treating volume label in '
+                                        '%s as issue #%s within the persisted pack.'
+                                        % (
+                                            module,
+                                            fl.get('comicfilename'),
+                                            pack_member_issue,
+                                        )
+                                    )
 
                             if just_the_digits is not None:
                                 temploc= just_the_digits.replace('_', ' ')

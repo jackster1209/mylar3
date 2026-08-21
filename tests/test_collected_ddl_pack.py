@@ -34,6 +34,16 @@ class _PackDB:
     def selectone(self, sql, args):
         if 'FROM ddl_info' in sql:
             return _Result(self.pack if args == ['pack-42'] else None)
+        if 'FROM issues' in sql and 'Int_IssueNumber=?' in sql:
+            issue = next(
+                (
+                    item
+                    for item in self.issues
+                    if item['Int_IssueNumber'] == args[1]
+                ),
+                None,
+            )
+            return _Result(issue)
         if 'COUNT(*) AS count' in sql:
             count = sum(issue['Status'] == 'Downloaded' for issue in self.issues)
             return _Result({'count': count})
@@ -67,6 +77,52 @@ def test_ddl_pack_issue_bounds_handles_common_range_formats():
     assert PostProcessor._ddl_pack_issue_bounds('3–1') == (1000, 3000)
     assert PostProcessor._ddl_pack_issue_bounds('#1.5 to #2') == (1500, 2000)
     assert PostProcessor._ddl_pack_issue_bounds('Volume 1') is None
+
+
+def test_completed_pack_recovers_issue_number_from_matching_volume_member():
+    database = _PackDB()
+
+    assert PostProcessor._ddl_pack_member_volume_issue(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'Blacksad vol 2 - Arctic Nation.cbz',
+        '2',
+    ) == '2'
+
+
+def test_pack_volume_member_recovery_is_strictly_bounded():
+    database = _PackDB()
+    database.issues[1]['Status'] = 'Downloaded'
+
+    assert PostProcessor._ddl_pack_member_volume_issue(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'Blacksad vol 2 - Arctic Nation.cbz',
+        '2',
+    ) is None
+    assert PostProcessor._ddl_pack_member_volume_issue(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'Blacksad vol 4 - Amarillo.cbz',
+        '4',
+    ) is None
+    assert PostProcessor._ddl_pack_member_volume_issue(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'other-comic',
+        'Blacksad vol 1 - Shadows.cbz',
+        '1',
+    ) is None
+    assert PostProcessor._ddl_pack_member_volume_issue(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'Blacksad 1 - Shadows.cbz',
+        '1',
+    ) is None
 
 
 def test_recovered_pack_uses_inner_comic_filename():
