@@ -508,7 +508,8 @@ def _pack_title_labels(title, source_url):
 
 
 def _pack_release_matches(
-    row, title, source_url, comic_version=None, match_years=None
+    row, title, source_url, comic_version=None, match_years=None,
+    series_year=None,
 ):
     """Match only a bounded issue archive containing the requested issue."""
     issue = str(row['issue_number'] or '').strip()
@@ -545,10 +546,18 @@ def _pack_release_matches(
         if requested_years and pack_years:
             first_year = int(pack_years[0])
             last_year = int(pack_years[-1])
-            if not any(
+            issue_year_matches = any(
                 first_year <= int(year) <= last_year
                 for year in requested_years
-            ):
+            )
+            series_start_matches = (
+                re.fullmatch(r'(?:19|20)\d{2}', str(series_year or '')[:4])
+                and first_year <= int(str(series_year)[:4]) <= last_year
+            )
+            # GetComics commonly labels a bounded full-series pack only with
+            # the series' first publication year. Later issues still belong to
+            # that pack when the exact series, volume and issue range agree.
+            if not issue_year_matches and not series_start_matches:
                 continue
         ranges = getcomics._issue_ranges_from_release(pack['normalized'])
         if any(requested in issue_range for issue_range in ranges):
@@ -564,6 +573,16 @@ def _comic_version(database, comicid):
     except Exception:
         return None
     return row['ComicVersion'] if row else None
+
+
+def _comic_year(database, comicid):
+    try:
+        row = database.selectone(
+            'SELECT ComicYear FROM comics WHERE ComicID=?', [str(comicid)]
+        ).fetchone()
+    except Exception:
+        return None
+    return row['ComicYear'] if row else None
 
 
 def _issue_match_years(database, issueid, fallback=None):
@@ -767,10 +786,12 @@ def discover_candidates(database=None):
             if _release_matches(row, item['title'], match_years)
         ]
         version = _comic_version(database, row['ComicID'])
+        series_year = _comic_year(database, row['ComicID'])
         pack_matches = [
             item for item in candidates
             if _pack_release_matches(
-                row, item['title'], item['source_url'], version, match_years
+                row, item['title'], item['source_url'], version, match_years,
+                series_year,
             )
         ]
         suppressed = _recent_candidate_attempts(
@@ -1042,6 +1063,7 @@ def queue_upgrade(issueid, database=None):
     allow_packs = _pack_release_matches(
         row, row['candidate_title'], row['candidate_url'],
         _comic_version(database, row['ComicID']),
+        series_year=row['ComicYear'],
     )
     cached_pack = (
         _cached_pack_extraction(

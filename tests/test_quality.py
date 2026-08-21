@@ -511,6 +511,18 @@ def test_pack_match_accepts_any_authoritative_issue_year():
         'https://getcomics.org/example/example-1-6-2023/',
         match_years={'2023', '2024'},
     )
+    assert quality._pack_release_matches(
+        {'series': 'Ultimate X', 'issue_number': '4', 'year': '2011'},
+        'Ultimate X Vol. 1 #1-5 (2010)',
+        'https://getcomics.org/marvel/ultimate-x-vol-1-1-5-2010/',
+        match_years={'2011'}, series_year='2010',
+    )
+    assert not quality._pack_release_matches(
+        {'series': 'Ultimate X', 'issue_number': '4', 'year': '2011'},
+        'Ultimate X Vol. 1 #1-5 (2005)',
+        'https://getcomics.org/marvel/ultimate-x-vol-1-1-5-2005/',
+        match_years={'2011'}, series_year='2010',
+    )
     assert not quality._pack_release_matches(
         {'series': 'Fantastic Four', 'issue_number': '611', 'year': '2012'},
         'Fantastic Four Vol. 3 1-70, 500-611 + Extras (1998-2012)',
@@ -524,6 +536,39 @@ def test_pack_match_accepts_any_authoritative_issue_year():
         'fantastic-four-vol-3-1-70-500-611-annuals-1998-2012/',
         'v3',
     )
+
+
+def test_discovery_uses_series_start_year_for_later_pack_issue():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO comics VALUES('10','/comics/ultimate-x',"
+        "'Ultimate X','2010','Print')"
+    )
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'ComicID': '10', 'series': 'Ultimate X',
+            'issue_number': '4', 'year': '2011', 'present': 1,
+            'scan_status': 'ok', 'upgrade_action': 'upgrade_likely',
+        },
+        {'path': '/comics/ultimate-x-4.cbz'},
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics',"
+        "'https://getcomics.org/marvel/ultimate-x-vol-1-1-5-2010/',"
+        "'Ultimate X Vol. 1 #1-5 (2010)',"
+        "'ultimate x vol 1 1 5 2010','2018-02-23')"
+    )
+
+    result = quality.discover_candidates(database)
+    row = database.selectone(
+        'SELECT candidate_url,automation_status FROM library_quality'
+    ).fetchone()
+
+    assert result['available'] == 1
+    assert row['candidate_url'].endswith('ultimate-x-vol-1-1-5-2010/')
+    assert row['automation_status'] == 'available'
 
 
 def test_pack_slug_preserves_volume_before_restoring_issue_ranges():
