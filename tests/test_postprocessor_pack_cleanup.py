@@ -98,6 +98,12 @@ def test_metadata_failure_does_not_mark_post_processing_failed():
     assert processor.failed_files == 0
 
 
+def test_manual_metadata_failure_uses_manual_source_without_auto_pp_directory():
+    manual = {'ComicLocation': '/cache/Y - The Last Man #019.cbr'}
+
+    assert PostProcessor._metadata_failure_path(manual) == manual['ComicLocation']
+
+
 def test_metadata_gate_failure_stops_before_library_publication(tmp_path):
     source = tmp_path / 'cache' / 'Issue 001.cbz'
     source.parent.mkdir()

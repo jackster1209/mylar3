@@ -267,6 +267,13 @@ def _ddl_processed_source_name(nzb_name, manual_info):
     return os.path.basename(nzb_name) if nzb_name else nzb_name
 
 
+def _metadata_failure_path(manual_info, directory=None, filename=None):
+    """Return the retained source without requiring auto-PP locals."""
+    if manual_info is not None:
+        return manual_info['ComicLocation']
+    return os.path.join(directory, filename)
+
+
 def _mark_single_file_ddl_pack(
     myDB, download_info, comicid, trigger_issueid, library_path, source_name=None
 ):
@@ -3681,16 +3688,21 @@ class PostProcessor(object):
                     pcheck = "fail"
 
                 if pcheck == "fail":
+                    metadata_failure_path = _metadata_failure_path(
+                        ml,
+                        directory=odir if ml is None else None,
+                        filename=ofilename,
+                    )
                     self._log("Unable to write metadata successfully - check mylar.log file. Stopping before library publication.")
                     logger.error(
                         '%s Unable to write metadata successfully. Retaining %s '
                         'outside the library and stopping post-processing.',
                         module,
-                        os.path.join(odir, ofilename),
+                        metadata_failure_path,
                     )
                     return self._abort_metadata_failure(
                         myDB,
-                        os.path.join(odir, ofilename),
+                        metadata_failure_path,
                         issueid,
                         comicid,
                         annual=annchk != 'no',
