@@ -2805,6 +2805,17 @@ def test_shared_issue_page_refuses_only_explicit_wrong_issue():
 
 
 @pytest.mark.unit
+def test_failed_catalog_queue_id_keeps_its_release_hash():
+    assert getcomics._failed_release_record_key(
+        'catalog-fafa77b4148cf7ae-149984'
+    ) == 'catalog-fafa77b4148cf7ae'
+    assert getcomics._failed_release_record_key(
+        'quality-817c742e4152c5f6-139644'
+    ) == 'quality-817c742e4152c5f6'
+    assert getcomics._failed_release_record_key('326895-91078') == '326895'
+
+
+@pytest.mark.unit
 def test_collection_decimal_issue_does_not_select_integer_pack():
     downloads = [
         {'issues': '#0 - 36', 'series': 'Justice League #0 - 36'},

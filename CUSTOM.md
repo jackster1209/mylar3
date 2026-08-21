@@ -662,6 +662,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Provider misses and transient failures persist per canonical release identity,
   provider, and search mode. Automatic searches respect retry boundaries while
   manual searches can override them.
+- Failed-release rotation preserves the complete hashed catalog identity. One
+  rejected catalog page cannot collapse to a generic prefix and hide every
+  other exact catalog candidate for the series.
 - Providers with sufficient recent evidence are adaptively ordered by a
   smoothed success score; configured order remains the tie-breaker and providers
   without evidence are not penalized.

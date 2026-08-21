@@ -2917,6 +2917,15 @@ def _release_candidate_is_failed(candidate, failed_release_keys):
     )
 
 
+def _failed_release_record_key(record_id):
+    """Recover the candidate ID without collapsing hashed catalog IDs."""
+    value = str(record_id or '')
+    hashed = re.match(r'^((?:catalog|quality)-[0-9a-f]{16})(?:-|$)', value)
+    if hashed:
+        return hashed.group(1)
+    return value.split('-', 1)[0]
+
+
 def _failed_release_keys(issueid, comicid, dbconn=None):
     """Return exhausted release pages relevant to this issue or series."""
     if issueid is None and comicid is None:
@@ -2956,7 +2965,7 @@ def _failed_release_keys(issueid, comicid, dbconn=None):
         except (KeyError, TypeError):
             record_id = None
         if record_id:
-            failed.add('id:%s' % str(record_id).split('-', 1)[0])
+            failed.add('id:%s' % _failed_release_record_key(record_id))
     return failed
 
 
