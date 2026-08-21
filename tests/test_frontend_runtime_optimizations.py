@@ -1,4 +1,5 @@
 import mimetypes
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -18,6 +19,20 @@ def test_linked_annual_scan_discovers_exact_sibling_folder(tmp_path):
     annuals = [{'ReleaseComicName': 'Supergirl Annual'}]
 
     assert updater._annual_scan_directories(series, annuals) == [str(annual_dir)]
+
+
+def test_comicinfo_issue_id_disambiguates_same_number_annuals(tmp_path):
+    archive = tmp_path / 'Detective Comics 2022 Annual 1 (2023).cbz'
+    metadata = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<ComicInfo><Web>'
+        'https://comicvine.gamespot.com/issue/4000-957908/'
+        '</Web><Notes>Tagged by Mylar [Issue ID 957908]</Notes></ComicInfo>'
+    )
+    with zipfile.ZipFile(archive, 'w') as target:
+        target.writestr('ComicInfo.xml', metadata)
+
+    assert updater._comicinfo_issue_id(archive) == '957908'
 
 
 def test_absolute_annual_location_is_recognized_in_scan(tmp_path):

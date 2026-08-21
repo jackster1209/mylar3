@@ -22,9 +22,45 @@ import os
 import itertools
 import sys
 import calendar
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import mylar
 from mylar import db, logger, helpers, filechecker
+
+
+def _comicinfo_issue_id(path):
+    """Return one explicit ComicVine IssueID from a CBZ, when available."""
+    if not path or not str(path).casefold().endswith('.cbz'):
+        return None
+    try:
+        with zipfile.ZipFile(path) as archive:
+            metadata = [
+                info for info in archive.infolist()
+                if Path(info.filename).name.casefold() == 'comicinfo.xml'
+            ]
+            canonical = next(
+                (
+                    info for info in metadata
+                    if info.filename.casefold() == 'comicinfo.xml'
+                ),
+                metadata[0] if metadata else None,
+            )
+            if canonical is None:
+                return None
+            root = ET.fromstring(archive.read(canonical))
+            identity = ' '.join(
+                root.findtext(field) or '' for field in ('Web', 'Notes')
+            )
+            match = re.search(
+                r'(?:4000-|Issue ID\s*|issue:)(\d+)',
+                identity,
+                flags=re.IGNORECASE,
+            )
+            return match.group(1) if match else None
+    except (OSError, IndexError, zipfile.BadZipFile, ET.ParseError):
+        return None
 
 
 def _location_exists_in_scan(file_catalog, location):
@@ -1641,6 +1677,12 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
             fcn = len(fcnew)
             n = 0
             reann = None
+            metadata_issueid = _comicinfo_issue_id(
+                os.path.join(
+                    tmpfc.get('ComicLocation') or '',
+                    tmpfc['ComicFilename'],
+                )
+            )
 
             year_check = re.findall(r'(\d{4})(?=[\s]|annual\b|$)', temploc, flags=re.I)
             if year_check:
@@ -1658,6 +1700,12 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
                     reann = reannuals[n]
                 except IndexError:
                     break
+                if (
+                    metadata_issueid
+                    and str(reann['IssueID']) != metadata_issueid
+                ):
+                    n += 1
+                    continue
                 int_iss = helpers.issue_number_parser(reann['Issue_Number']).asInt
                 #logger.fdebug(module + ' int_iss:' + str(int_iss))
                 issyear = reann['IssueDate'][:4]
@@ -1690,7 +1738,7 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
                                         else:
                                             logger.fdebug(module + ' Matched to year within filename : ' + str(issyear))
                                             multiplechk = False
-                                            ANNComicID = ack['ReleaseComicID']
+                                            ANNComicID = ma['ReleaseComicID']
                                             break
                                     else:
                                         logger.fdebug(module + ' Did not match to year within filename : ' + str(issyear))

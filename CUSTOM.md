@@ -641,6 +641,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   and ComicVine IssueID. Multiple requested issues extracted from one pack can
   therefore retain independent queue histories instead of a later member
   overwriting an active or completed sibling row.
+- Series rescans use an archive's explicit ComicVine IssueID to disambiguate
+  annuals that reuse issue number `#1` across yearly release volumes. A newer
+  annual can no longer overwrite an older annual's database location merely
+  because both years appear in the filename.
 - TeraBox, Rootz, VikingFile, DataNodes, and FileQ mirrors are recognized and
   passed to JDownloader when JD2 is configured. TeraBox uses its native official
   CLI route instead once local authorization is present; the remaining external
