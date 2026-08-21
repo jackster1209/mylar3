@@ -602,6 +602,7 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   decision history.
 - An issue-scoped **Force Search** reopens recorded provider miss boundaries
   while preserving their history, then runs the normal automatic acquisition.
+  The same route resolves both ordinary and annual IssueIDs.
   Scheduled Wanted scans still honor the boundary, avoiding provider churn
   while allowing newly indexed or newly matchable releases to be checked
   immediately on operator request.

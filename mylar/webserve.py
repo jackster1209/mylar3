@@ -4931,6 +4931,19 @@ class WebInterface(object):
                 # any provider retry boundaries for this issue.
                 provider_outcomes.make_issue_eligible(issueId, database=myDB)
                 issue_data = myDB.selectone("SELECT C.Type, C.ComicYear, I.ComicName, I.Issue_Number, I.ComicID, I.IssueID FROM comics as C INNER JOIN issues as I on C.ComicID = I.ComicID WHERE I.IssueID=?", [issueId]).fetchone()
+                if issue_data is None:
+                    issue_data = myDB.selectone(
+                        "SELECT C.Type, C.ComicYear, A.ReleaseComicName AS ComicName, "
+                        "A.Issue_Number, A.ComicID, A.IssueID FROM comics AS C "
+                        "INNER JOIN annuals AS A ON C.ComicID=A.ComicID "
+                        "WHERE A.IssueID=? AND NOT A.Deleted",
+                        [issueId],
+                    ).fetchone()
+                if issue_data is None:
+                    logger.warn(
+                        'Unable to Force Search unknown IssueID %s.', issueId
+                    )
+                    continue
                 passInfo = {'issueid': issueId,
                             'comicname': issue_data['ComicName'],
                             'seriesyear': issue_data['ComicYear'],
