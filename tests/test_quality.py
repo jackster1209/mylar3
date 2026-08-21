@@ -325,6 +325,84 @@ def test_cleanup_never_selects_storyarc_copy(monkeypatch, tmp_path):
     )
 
 
+def test_promote_local_upgrade_switches_tracked_location(monkeypatch, tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    canonical = tmp_path / 'Example 007 low.cbz'
+    alternate = tmp_path / 'Example 007 high.cbz'
+    make_cbz(canonical, dimensions=(1000, 1500))
+    make_cbz(alternate, dimensions=(2000, 3000))
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Example','2024','Print')",
+        [str(tmp_path)],
+    )
+    database.action(
+        "INSERT INTO issues VALUES('123','10',?,'Downloaded')",
+        [canonical.name],
+    )
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(DESTINATION_DIR=str(tmp_path)),
+    )
+    quality.scan_library(root=tmp_path, workers=1, database=database)
+
+    result = quality.promote_local_upgrade(str(alternate), database)
+
+    assert result['promoted'] is True
+    assert database.selectone(
+        "SELECT Location FROM issues WHERE IssueID='123'"
+    ).fetchone()[0] == alternate.name
+    rows = database.select(
+        'SELECT path,ownership_status,local_comparison FROM library_quality '
+        'ORDER BY path'
+    )
+    assert [tuple(row) for row in rows] == [
+        (str(alternate), 'tracked_primary', 'canonical'),
+        (str(canonical), 'alternate_copy', 'local_inferior'),
+    ]
+
+
+def test_local_upgrade_with_material_page_deficit_is_risky(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    canonical = tmp_path / 'Example 007 complete.cbz'
+    alternate = tmp_path / 'Example 007 short.cbz'
+    make_cbz(canonical, dimensions=(1000, 1500), pages=10)
+    make_cbz(alternate, dimensions=(2000, 3000), pages=5)
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Example','2024','Print')",
+        [str(tmp_path)],
+    )
+    database.action(
+        "INSERT INTO issues VALUES('123','10',?,'Downloaded')",
+        [canonical.name],
+    )
+
+    quality.scan_library(root=tmp_path, workers=1, database=database)
+
+    row = database.selectone(
+        'SELECT local_comparison FROM library_quality WHERE path=?',
+        [str(alternate)],
+    ).fetchone()
+    assert row[0] == 'local_upgrade_risky'
+
+
+def test_healthy_untracked_collection_is_review_not_repair(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    collection = tmp_path / 'Example collection.cbz'
+    make_cbz(collection, pages=60, issueid='999')
+
+    quality.scan_library(root=tmp_path, workers=1, database=database)
+
+    row = database.selectone(
+        'SELECT ownership_status,upgrade_action,automation_status '
+        'FROM library_quality'
+    ).fetchone()
+    assert tuple(row) == (
+        'untracked_collection', 'review_identity', 'untracked_collection',
+    )
+
+
 def test_candidate_retry_interval_is_independent_from_full_scan_interval():
     database = Database()
     settings = quality.update_settings({

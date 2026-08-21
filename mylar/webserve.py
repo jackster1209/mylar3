@@ -3714,6 +3714,17 @@ class WebInterface(object):
         ))
     qualityCleanupCopies.exposed = True
 
+    def qualityPromoteLocal(self, path=None):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Local promotion requires POST')
+        if not path:
+            raise cherrypy.HTTPError(400, 'path is required')
+        try:
+            return json.dumps(quality.promote_local_upgrade(path))
+        except ValueError as error:
+            raise cherrypy.HTTPError(400, str(error))
+    qualityPromoteLocal.exposed = True
+
     def acquisitionData(self):
         return json.dumps(operations.snapshot())
     acquisitionData.exposed = True

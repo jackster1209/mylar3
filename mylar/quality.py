@@ -408,6 +408,17 @@ def _classify_local_copies(database):
 
     for row in rows:
         ownership = row['ownership_status']
+        if ownership in (
+            'story_arc_untracked', 'untracked_collection',
+            'untracked_identity', 'unidentified',
+        ):
+            database.action(
+                "UPDATE library_quality SET upgrade_action=CASE WHEN "
+                "scan_status='ok' THEN 'review_identity' ELSE 'repair_first' END,"
+                'automation_status=? WHERE path=?',
+                [ownership, row['path']],
+            )
+            continue
         if ownership not in ('alternate_copy', 'story_arc_copy'):
             continue
         peers = [
@@ -439,7 +450,21 @@ def _classify_local_copies(database):
             ):
                 comparison = 'exact_duplicate'
             elif _quality_dimensions(row) > _quality_dimensions(canonical):
-                comparison = 'local_upgrade_available'
+                row_pages = max(
+                    1,
+                    int(row['page_count'] or 0)
+                    - _archive_obvious_extra_pages(row['path']),
+                )
+                canonical_pages = max(
+                    1,
+                    int(canonical['page_count'] or 0)
+                    - _archive_obvious_extra_pages(canonical['path']),
+                )
+                comparison = (
+                    'local_upgrade_available'
+                    if row_pages >= max(1, int(canonical_pages * 0.8))
+                    else 'local_upgrade_risky'
+                )
             elif _quality_dimensions(row) < _quality_dimensions(canonical):
                 comparison = 'local_inferior'
             elif int(row['page_count'] or 0) == int(canonical['page_count'] or 0):
@@ -539,10 +564,15 @@ def scan_library(root=None, workers=6, context=None, database=None):
                             row['error'] = ''
                     else:
                         row['ComicID'] = None
-                        row['ownership_status'] = (
-                            'untracked_identity'
-                            if row['IssueID'] else 'unidentified'
-                        )
+                        if '/StoryArcs/' in normalized_path:
+                            row['ownership_status'] = 'story_arc_untracked'
+                        elif int(row.get('page_count') or 0) >= 60:
+                            row['ownership_status'] = 'untracked_collection'
+                        else:
+                            row['ownership_status'] = (
+                                'untracked_identity'
+                                if row['IssueID'] else 'unidentified'
+                            )
                         row['canonical_path'] = None
                         row['local_comparison'] = 'unmapped'
                         row['upgrade_action'] = 'repair_first'
@@ -2190,6 +2220,103 @@ def _fully_readable_cbz(path):
         return False, '%s: %s' % (type(error).__name__, error)
 
 
+def promote_local_upgrade(path, database=None, allow_page_reduction=False):
+    """Make a verified higher-resolution alternate Mylar's canonical file."""
+    database = ensure_schema(database)
+    row = database.selectone(
+        'SELECT * FROM library_quality WHERE path=? AND present=1',
+        [str(path)],
+    ).fetchone()
+    if not row or row['ownership_status'] != 'alternate_copy':
+        raise ValueError('path is not a scanned primary-library alternate')
+    if row['local_comparison'] not in (
+        'local_upgrade_available', 'local_upgrade_risky',
+    ):
+        raise ValueError('alternate is not higher resolution than its canonical')
+    canonical = database.selectone(
+        'SELECT * FROM library_quality WHERE path=? AND present=1',
+        [row['canonical_path']],
+    ).fetchone()
+    if not canonical or canonical['ownership_status'] not in (
+        'tracked_primary', 'tracked_archived',
+    ):
+        raise ValueError('tracked canonical archive is missing')
+    source = Path(row['path'])
+    target = Path(canonical['path'])
+    source_audit = audit_archive(source)
+    target_audit = audit_archive(target)
+    if source_audit['scan_status'] != 'ok' or target_audit['scan_status'] != 'ok':
+        raise ValueError('source or canonical archive did not pass its audit')
+    if (
+        str(source_audit['IssueID']) != str(row['IssueID'])
+        or str(target_audit['IssueID']) != str(row['IssueID'])
+    ):
+        raise ValueError('live ComicVine identity does not match the inventory')
+    if _quality_dimensions(source_audit) <= _quality_dimensions(target_audit):
+        raise ValueError('alternate is no longer higher resolution')
+    source_pages = max(
+        1,
+        source_audit['page_count'] - _archive_obvious_extra_pages(source),
+    )
+    target_pages = max(
+        1,
+        target_audit['page_count'] - _archive_obvious_extra_pages(target),
+    )
+    if (
+        not allow_page_reduction
+        and source_pages < max(1, int(target_pages * 0.8))
+    ):
+        raise ValueError('higher-resolution alternate may contain fewer pages')
+    readable, reason = _fully_readable_cbz(source)
+    if not readable:
+        raise ValueError('higher-resolution alternate failed full decode: %s' % reason)
+    issue = database.selectone(
+        "SELECT 'issues' source,Location,Status,ComicID FROM issues "
+        'WHERE IssueID=? UNION ALL SELECT \'annuals\' source,Location,Status,'
+        'ComicID FROM annuals WHERE IssueID=? AND NOT Deleted LIMIT 1',
+        [str(row['IssueID']), str(row['IssueID'])],
+    ).fetchone()
+    comic = database.selectone(
+        'SELECT ComicLocation FROM comics WHERE ComicID=?',
+        [row['ComicID']],
+    ).fetchone()
+    if not issue or not comic or not comic['ComicLocation']:
+        raise ValueError('tracked Mylar issue location cannot be resolved')
+    comic_root = Path(comic['ComicLocation']).resolve()
+    try:
+        new_location = str(source.resolve().relative_to(comic_root))
+    except ValueError:
+        raise ValueError('alternate is outside the tracked comic directory')
+    current = {
+        'Location': issue['Location'], 'ComicLocation': comic['ComicLocation'],
+    }
+    if os.path.normpath(_library_path(current) or '') != os.path.normpath(str(target)):
+        raise ValueError('Mylar canonical location changed since the scan')
+    database.action(
+        'UPDATE %s SET Location=? WHERE IssueID=?' % issue['source'],
+        [new_location, str(row['IssueID'])],
+    )
+    database.action(
+        "UPDATE library_quality SET ownership_status='alternate_copy',"
+        'canonical_path=? WHERE path=?',
+        [str(source), str(target)],
+    )
+    database.action(
+        'UPDATE library_quality SET ownership_status=?,canonical_path=?, '
+        "local_comparison='canonical',automation_status='local_upgrade_promoted' "
+        'WHERE path=?',
+        [canonical['ownership_status'], str(source), str(source)],
+    )
+    _classify_local_copies(database)
+    return {
+        'promoted': True,
+        'IssueID': str(row['IssueID']),
+        'path': str(source),
+        'previous_path': str(target),
+        'page_reduction_override': bool(allow_page_reduction),
+    }
+
+
 def _local_copy_cleanup_check(row, canonical):
     """Prove that an alternate can be removed without reducing the library."""
     if row['ownership_status'] != 'alternate_copy':
@@ -2680,7 +2807,7 @@ def snapshot(database=None, limit=1000):
     actions = {row['upgrade_action']: row['count'] for row in database.select('SELECT upgrade_action,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY upgrade_action')}
     ownership = {row['ownership_status']: row['count'] for row in database.select('SELECT COALESCE(ownership_status,\'unknown\') ownership_status,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY ownership_status')}
     comparisons = {row['local_comparison']: row['count'] for row in database.select('SELECT COALESCE(local_comparison,\'none\') local_comparison,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY local_comparison')}
-    rows = [dict(row) for row in database.select("SELECT * FROM library_quality WHERE present=1 AND upgrade_action IN ('repair_first','review_copy','upgrade_first','upgrade_likely','compare_release') ORDER BY CASE upgrade_action WHEN 'repair_first' THEN 0 WHEN 'review_copy' THEN 1 WHEN 'upgrade_first' THEN 2 WHEN 'upgrade_likely' THEN 3 ELSE 4 END,available_count DESC,median_short_edge ASC LIMIT ?", [int(limit)])]
+    rows = [dict(row) for row in database.select("SELECT * FROM library_quality WHERE present=1 AND upgrade_action IN ('repair_first','review_identity','review_copy','upgrade_first','upgrade_likely','compare_release') ORDER BY CASE upgrade_action WHEN 'repair_first' THEN 0 WHEN 'review_identity' THEN 1 WHEN 'review_copy' THEN 2 WHEN 'upgrade_first' THEN 3 WHEN 'upgrade_likely' THEN 4 ELSE 5 END,available_count DESC,median_short_edge ASC LIMIT ?", [int(limit)])]
     latest = database.selectone('SELECT * FROM quality_scan_runs ORDER BY id DESC LIMIT 1').fetchone()
     attempts = [dict(row) for row in database.select('SELECT * FROM quality_upgrade_attempts ORDER BY id DESC LIMIT 50')]
     paths = [dict(row) for row in database.select(
