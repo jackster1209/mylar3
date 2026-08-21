@@ -69,7 +69,15 @@ def _cover_only_release(fl):
         'series_name', 'comicfilename', 'sub'
     ))
     normalized = re.sub(r'[\s_\.\-]+', '', text).casefold()
-    return 'coveronly' in normalized or 'coversonly' in normalized
+    if 'coveronly' in normalized or 'coversonly' in normalized:
+        return True
+    basename = os.path.basename(str(fl.get('comicfilename') or ''))
+    return bool(re.search(
+        r'\b(?:variant(?:\s+cover)?|cover\s+variant|virgin\s+cover|'
+        r'sketch\s+cover|vc)\b',
+        basename,
+        re.IGNORECASE,
+    ))
 
 
 def _quality_pack_extra_release(fl):

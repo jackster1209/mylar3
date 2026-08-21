@@ -5,6 +5,26 @@ import zipfile
 from mylar import PostProcessor
 
 
+def test_pack_cover_detection_recognizes_provider_variant_files():
+    assert PostProcessor._cover_only_release({
+        'series_name': 'Infinity Gauntlet',
+        'comicfilename': (
+            'Infinity Gauntlet 001 (2015) (Skottie Young variant).cbz'
+        ),
+        'sub': None,
+    })
+    assert PostProcessor._cover_only_release({
+        'series_name': 'Teen Titans',
+        'comicfilename': 'Teen Titans 030 (VC - Alex Garner).cbz',
+        'sub': None,
+    })
+    assert not PostProcessor._cover_only_release({
+        'series_name': 'Infinity Gauntlet',
+        'comicfilename': 'Infinity Gauntlet 001 (2015) (digital).cbz',
+        'sub': None,
+    })
+
+
 def test_completed_ddl_pack_cleanup_removes_scoped_extraction(tmp_path):
     pack = tmp_path / 'Justice League Dark [__471257__]'
     pack.mkdir()

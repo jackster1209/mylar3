@@ -2981,6 +2981,7 @@ def _select_remote_zip_label_member(members, label, max_member_size):
             continue
         if (
             not filename
+            or _cover_only_pack_member(filename)
             or os.path.splitext(filename)[1].lower()
             not in ('.cbz', '.cbr', '.cb7', '.pdf')
             or not 0 < size <= max_member_size
@@ -3005,6 +3006,17 @@ def _select_remote_zip_label_member(members, label, max_member_size):
     best_score = ranked[0][:2]
     best = [item[3] for item in ranked if item[:2] == best_score]
     return best[0] if len(best) == 1 else None
+
+
+def _cover_only_pack_member(filename):
+    """Identify provider members advertised as alternate-cover payloads."""
+    basename = os.path.basename(str(filename or ''))
+    return bool(re.search(
+        r'\b(?:variant(?:\s+cover)?|cover\s+variant|virgin\s+cover|'
+        r'sketch\s+cover|covers?\s+only|vc)\b',
+        basename,
+        re.IGNORECASE,
+    ))
 
 
 def _select_remote_zip_issue_member(
@@ -3048,6 +3060,7 @@ def _select_remote_zip_issue_member(
             not in ('.cbz', '.cbr', '.cb7', '.pdf')
             or not 0 < size <= max_member_size
             or not crc
+            or _cover_only_pack_member(basename)
             or re.search(
                 r'\b(?:panini|omnibus|deluxe|hardcover|collection|tpb|hc)\b',
                 basename,
@@ -3103,7 +3116,8 @@ def _select_remote_zip_issue_member(
         # digital companion such as ``Avengers vs. X-Men 006 Infinite``.
         # Both parse to the watched series/number, but only the regular issue
         # is a valid replacement candidate. Keep ambiguity fail-closed unless
-        # removing explicit companion/cover-only labels leaves exactly one.
+        # removing explicit companion labels leaves exactly one. Explicit
+        # cover-only/variant members were already excluded before parsing.
         primary = [
             member for member in matches
             if not re.search(

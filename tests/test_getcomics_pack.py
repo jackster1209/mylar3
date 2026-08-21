@@ -2339,6 +2339,51 @@ def test_remote_pack_member_prefers_regular_issue_over_infinite_companion(
 
 
 @pytest.mark.unit
+def test_remote_pack_member_rejects_variant_cover_payload(monkeypatch):
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(
+            IGNORE_SEARCH_WORDS=[],
+            CUSTOM_ISSUE_EXCEPTIONS=[],
+            ZERO_LEVEL_N='0',
+        ),
+    )
+    cover_only = SimpleNamespace(
+        filename=(
+            'Infinity Gauntlet 001 (2015) (digital) '
+            '(Skottie Young variant).cbz'
+        ),
+        file_size=1_782_817,
+        CRC=123,
+        is_dir=lambda: False,
+    )
+    regular = SimpleNamespace(
+        filename='Infinity Gauntlet 001 (2015) (digital).cbz',
+        file_size=42_000_000,
+        CRC=456,
+        is_dir=lambda: False,
+    )
+
+    selected = getcomics._select_remote_zip_issue_member(
+        [cover_only, regular],
+        'Infinity Gauntlet',
+        '1',
+        {'2015'},
+        128 * 1024 * 1024,
+    )
+
+    assert selected is regular
+    assert getcomics._select_remote_zip_issue_member(
+        [cover_only],
+        'Infinity Gauntlet',
+        '1',
+        {'2015'},
+        128 * 1024 * 1024,
+    ) is None
+
+
+@pytest.mark.unit
 def test_remote_pack_member_decodes_provider_fraction_escape(monkeypatch):
     monkeypatch.setattr(
         mylar,
