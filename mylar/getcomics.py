@@ -3025,9 +3025,25 @@ def _failed_release_keys(issueid, comicid, dbconn=None):
     if issueid is None and comicid is None:
         return set()
     myDB = dbconn or db.DBConnection()
+    requested_issue = None
+    if issueid is not None:
+        for table in ('issues', 'annuals'):
+            try:
+                issue_row = myDB.selectone(
+                    'SELECT Int_IssueNumber FROM %s WHERE IssueID=?' % table,
+                    [issueid],
+                ).fetchone()
+            except Exception:
+                issue_row = None
+            if issue_row is not None:
+                requested_issue = _issue_base_number(
+                    issue_row['Int_IssueNumber']
+                )
+                break
     try:
         rows = myDB.select(
-            "SELECT ID, mainlink, updated_date FROM ddl_info WHERE "
+            "SELECT ID, mainlink, updated_date, pack, issues, series "
+            "FROM ddl_info WHERE "
             "status='Failed' AND (comicid=? OR issueid=?)",
             [comicid, issueid],
         )
@@ -3040,6 +3056,18 @@ def _failed_release_keys(issueid, comicid, dbconn=None):
     failed = set()
     cooldown_start = datetime.datetime.now() - datetime.timedelta(hours=6)
     for row in rows:
+        try:
+            failed_pack = bool(row['pack'])
+        except (KeyError, TypeError, IndexError):
+            failed_pack = False
+        if failed_pack and requested_issue is not None:
+            failed_range = _issue_range_from_release(
+                row['issues'], row['series']
+            )
+            if failed_range and requested_issue not in failed_range:
+                # One GetComics page can expose several independent bounded
+                # downloads. Exhausting #21-40 must not suppress #41-60.
+                continue
         try:
             updated_date = row['updated_date']
         except (KeyError, TypeError, IndexError):

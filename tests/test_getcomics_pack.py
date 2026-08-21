@@ -4180,3 +4180,50 @@ def test_resume_at_remote_eof_recognizes_complete_local_file(tmp_path):
     assert getcomics._response_total_size(Response()) == 20
     assert getcomics._resume_is_already_complete(Response(), 20, path)
     assert not getcomics._resume_is_already_complete(Response(), 19, path)
+
+
+class _FailedRangeResult:
+    def __init__(self, row):
+        self.row = row
+
+    def fetchone(self):
+        return self.row
+
+
+class _FailedRangeDB:
+    def __init__(self, failed_issues):
+        self.failed_issues = failed_issues
+
+    def selectone(self, sql, args):
+        if 'FROM issues' in sql:
+            return _FailedRangeResult({'Int_IssueNumber': 42000})
+        return _FailedRangeResult(None)
+
+    def select(self, sql, args):
+        return [
+            {
+                'ID': '58263-26611-21-40',
+                'mainlink': 'https://getcomics.test/chew-1-60/',
+                'updated_date': getcomics.datetime.datetime.now().strftime(
+                    '%Y-%m-%d %H:%M'
+                ),
+                'pack': 1,
+                'issues': self.failed_issues,
+                'series': 'Chew %s' % self.failed_issues,
+            }
+        ]
+
+
+def test_failed_pack_subrange_does_not_suppress_distinct_range_on_same_page():
+    assert getcomics._failed_release_keys(
+        'issue-42', 'comic-chew', _FailedRangeDB('#21 - 40')
+    ) == set()
+
+
+def test_failed_pack_subrange_still_suppresses_covered_issue():
+    keys = getcomics._failed_release_keys(
+        'issue-42', 'comic-chew', _FailedRangeDB('#41 - 60')
+    )
+
+    assert 'https://getcomics.test/chew-1-60' in keys
+    assert 'id:58263' in keys
