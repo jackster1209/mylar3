@@ -35,6 +35,9 @@ class Database:
         )
         self.connection.commit()
 
+    def select(self, query, args=None):
+        return self.connection.execute(query, args or []).fetchall()
+
 
 def _archive(path, issueid='1183005', pages=True):
     comicinfo = (
@@ -45,7 +48,8 @@ def _archive(path, issueid='1183005', pages=True):
     with zipfile.ZipFile(path, 'w') as archive:
         archive.writestr('ComicInfo.xml', comicinfo)
         if pages:
-            archive.writestr('001.jpg', b'page')
+            for page in range(1, 5):
+                archive.writestr('%03d.jpg' % page, ('page-%d' % page).encode())
 
 
 def test_verified_archive_records_page_and_identity(tmp_path):
@@ -64,7 +68,7 @@ def test_verified_archive_records_page_and_identity(tmp_path):
     assert result['status']
     row = database.connection.execute('SELECT * FROM acquisition_validation').fetchone()
     assert row['status'] == 'verified'
-    assert row['page_count'] == 1
+    assert row['page_count'] == 4
     assert row['metadata_ok'] == 1
 
 
@@ -87,7 +91,63 @@ def test_archive_without_pages_is_rejected(tmp_path):
     _archive(path, pages=False)
     result = download_validation.validate(str(path), '1183005')
     assert not result['status']
-    assert result['reason'] == 'archive contains no comic pages'
+    assert result['reason'] == 'archive contains only 0 comic page(s); minimum is 4'
+
+
+def test_cover_only_archive_is_rejected(tmp_path):
+    path = tmp_path / 'cover-only.cbz'
+    with zipfile.ZipFile(path, 'w') as archive:
+        archive.writestr('001 Variant Cover.jpg', b'cover')
+
+    result = download_validation.validate(str(path), '1183005')
+
+    assert not result['status']
+    assert result['page_count'] == 1
+    assert 'minimum is 4' in result['reason']
+
+
+def test_different_issue_with_identical_pages_is_rejected(tmp_path):
+    existing = tmp_path / 'existing.cbz'
+    candidate = tmp_path / 'candidate.cbz'
+    _archive(existing, issueid='111')
+    _archive(candidate, issueid='222')
+    database = Database()
+    database.connection.execute(
+        'CREATE TABLE library_quality('
+        'IssueID TEXT, path TEXT, content_fingerprint TEXT, present INTEGER)'
+    )
+    with zipfile.ZipFile(existing) as archive:
+        fingerprint = download_validation.quality.archive_content_fingerprint(
+            archive.infolist()
+        )
+    database.connection.execute(
+        'INSERT INTO library_quality VALUES(?,?,?,1)',
+        ('111', str(existing), fingerprint),
+    )
+    database.connection.commit()
+
+    result = download_validation.validate(
+        str(candidate),
+        '222',
+        database=database,
+    )
+
+    assert not result['status']
+    assert 'different IssueID(s): 111' in result['reason']
+
+
+def test_short_collected_edition_is_rejected(tmp_path):
+    path = tmp_path / 'trade.cbz'
+    _archive(path)
+
+    result = download_validation.validate(
+        str(path),
+        '1183005',
+        expected_title='Vol. 3: The Complete Story',
+    )
+
+    assert not result['status']
+    assert result['reason'] == 'collected edition has only 4 comic pages'
 
 
 def test_series_punctuation_is_canonicalized(tmp_path):

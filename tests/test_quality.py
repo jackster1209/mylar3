@@ -149,6 +149,19 @@ def test_audit_ignores_macos_resource_forks_with_image_extensions(tmp_path):
     assert result['sample_count'] == 3
 
 
+def test_cover_only_archive_is_repair_first_even_at_high_resolution(tmp_path):
+    archive_path = tmp_path / 'variant-cover.cbz'
+    make_cbz(archive_path, dimensions=(2400, 3600), pages=1)
+
+    result = quality.audit_archive(archive_path)
+
+    assert result['quality_tier'] == 'very_high'
+    assert result['scan_status'] == 'incomplete'
+    assert result['upgrade_action'] == 'repair_first'
+    assert 'only 1 comic page' in result['error']
+    assert result['content_fingerprint']
+
+
 def test_scan_persists_tracked_quality_and_compare_candidate(tmp_path):
     database = Database()
     quality.ensure_schema(database)
@@ -367,6 +380,26 @@ def test_replacement_rejects_implausible_page_expansion(tmp_path):
     assert rejected['accepted'] is False
     assert 'implausibly more pages' in rejected['reason']
     assert database.selectone('SELECT state FROM quality_upgrade_attempts').fetchone()[0] == 'rejected'
+
+
+def test_replacement_allows_full_book_to_replace_cover_only_baseline(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    baseline_path = tmp_path / 'cover-only.cbz'
+    candidate_path = tmp_path / 'full-book.cbz'
+    make_cbz(baseline_path, dimensions=(1000, 1500), pages=1, issueid='123')
+    make_cbz(candidate_path, dimensions=(1600, 2400), pages=131, issueid='123')
+    baseline = quality.audit_archive(baseline_path)
+    database.action(
+        "INSERT INTO quality_upgrade_attempts("
+        "IssueID,state,baseline_path,baseline_json,created_at) "
+        "VALUES('123','snatched',?,?,?)",
+        [str(baseline_path), json.dumps(baseline), quality._now()],
+    )
+
+    accepted = quality.validate_replacement('123', candidate_path, database)
+
+    assert accepted['accepted'] is True
 
 
 def test_replacement_rejects_wrong_identity(tmp_path):

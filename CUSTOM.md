@@ -657,6 +657,12 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   issue number, series, and ComicVine IssueID checks pass when metadata is
   enabled. A failed gate closes both the issue and snatch state as `Failed` and
   records the exact reason.
+- The final publication gate now rejects cover-only archives, implausibly short
+  collected editions, and page payloads that exactly duplicate a different
+  ComicVine IssueID. Content fingerprints ignore filenames and mutable
+  ComicInfo metadata, are refreshed by library scans, and are recorded
+  immediately after every accepted import so a retagged wrong book cannot hide
+  behind the expected IssueID.
 - SQLite uses WAL, a 20-second busy timeout, targeted query indexes, bounded
   ephemeral retention, and consistent online-backup snapshots. Maintenance can
   checkpoint and compact reclaimable pages during an operator-chosen quiet

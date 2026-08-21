@@ -3838,6 +3838,43 @@ class PostProcessor(object):
                 })
                 return self.queue.put(self.valreturn)
 
+            acquisition_validation = download_validation.validate_and_record(
+                src,
+                issueid,
+                comicid=comicid,
+                expected_series=series,
+                expected_issue=issuenumOG,
+                expected_title=issuenzb['IssueName'],
+                annual=annchk != 'no',
+                require_metadata=bool(mylar.CONFIG.ENABLE_META),
+                database=myDB,
+            )
+            if not acquisition_validation['status']:
+                download_validation.mark_failed_state(
+                    myDB,
+                    issueid,
+                    annual=annchk != 'no',
+                )
+                logger.error(
+                    '%s[ACQUISITION-VALIDATION] Refusing library publication '
+                    'for IssueID %s: %s',
+                    module,
+                    issueid,
+                    acquisition_validation['reason'],
+                )
+                self._log(
+                    'Acquisition validation failed: %s'
+                    % acquisition_validation['reason']
+                )
+                self.failed_files += 1
+                self.valreturn.append({
+                    'self.log': self.log,
+                    'mode': 'stop',
+                    'issueid': issueid,
+                    'comicid': comicid,
+                })
+                return self.queue.put(self.valreturn)
+
             if ml is None:
                 #downtype = for use with updater on history table to set status to 'Downloaded'
                 downtype = 'True'
@@ -3912,8 +3949,6 @@ class PostProcessor(object):
                 if any([mylar.CONFIG.FILE_OPTS == 'move', mylar.CONFIG.FILE_OPTS == 'copy']):
                     self.tidyup(odir, True, subpath, filename=os.path.basename(orig_filename))
 
-            quality.complete_replacement(issueid, dst, myDB)
-
             #Hopefully set permissions on downloaded file
             if mylar.CONFIG.ENFORCE_PERMS:
                 if mylar.OS_DETECT != 'windows':
@@ -3940,6 +3975,7 @@ class PostProcessor(object):
                 comicid=comicid,
                 expected_series=series,
                 expected_issue=issuenumOG,
+                expected_title=issuenzb['IssueName'],
                 annual=annchk != 'no',
                 require_metadata=bool(mylar.CONFIG.ENABLE_META),
                 database=myDB,
@@ -3974,6 +4010,14 @@ class PostProcessor(object):
                     'comicid': comicid,
                 })
                 return self.queue.put(self.valreturn)
+
+            if not quality.complete_replacement(issueid, dst, myDB):
+                quality.record_archive_quality(
+                    dst,
+                    issueid,
+                    comicid=comicid,
+                    database=myDB,
+                )
 
             #delete entry from nzblog table
             myDB.action('DELETE from nzblog WHERE issueid=?', [issueid])

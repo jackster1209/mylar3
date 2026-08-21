@@ -62,7 +62,8 @@ def ensure_schema(database=None):
         'page_count INTEGER, sample_count INTEGER, median_short_edge INTEGER, '
         'median_long_edge INTEGER, minimum_short_edge INTEGER, minimum_long_edge INTEGER, '
         'median_megapixels REAL, density REAL, dominant_format TEXT, '
-        'comicinfo_status TEXT, scan_status TEXT, error TEXT, quality_tier TEXT, '
+        'comicinfo_status TEXT, content_fingerprint TEXT, scan_status TEXT, '
+        'error TEXT, quality_tier TEXT, '
         'upgrade_action TEXT, present INTEGER DEFAULT 1, scanned_at TEXT, '
         'last_checked_at TEXT, available_count INTEGER DEFAULT 0, '
         'candidate_title TEXT, candidate_url TEXT, candidate_provider TEXT, '
@@ -112,6 +113,7 @@ def ensure_schema(database=None):
             ('candidate_variant', 'TEXT'),
             ('candidate_bytes', 'INTEGER'),
             ('candidate_options_json', 'TEXT'),
+            ('content_fingerprint', 'TEXT'),
         )),
         ('quality_upgrade_attempts', (
             ('candidate_resolved_url', 'TEXT'),
@@ -145,6 +147,7 @@ def ensure_schema(database=None):
     )
     database.action('CREATE INDEX IF NOT EXISTS library_quality_action ON library_quality(present,upgrade_action,available_count)')
     database.action('CREATE INDEX IF NOT EXISTS library_quality_issue ON library_quality(IssueID)')
+    database.action('CREATE INDEX IF NOT EXISTS library_quality_fingerprint ON library_quality(content_fingerprint,present)')
     database.action('CREATE INDEX IF NOT EXISTS quality_attempt_issue_state ON quality_upgrade_attempts(IssueID,state)')
     database.action(
         'CREATE UNIQUE INDEX IF NOT EXISTS quality_candidate_path_identity '
@@ -241,6 +244,23 @@ def _archive_obvious_extra_pages(path):
         return 0
 
 
+def archive_content_fingerprint(infos):
+    """Hash comic page payloads while ignoring names and mutable metadata.
+
+    ZIP CRC and uncompressed size identify the page bytes without inflating the
+    archive.  ComicTagger may rewrite ComicInfo.xml and member names, so neither
+    is part of this identity.  Page order is retained to avoid conflating books
+    assembled from the same images in a different sequence.
+    """
+    pages = [info for info in infos if not info.is_dir() and _archive_page_image(info)]
+    if not pages:
+        return None
+    digest = hashlib.sha256()
+    for info in pages:
+        digest.update(('%08x:%d\n' % (info.CRC, info.file_size)).encode('ascii'))
+    return digest.hexdigest()
+
+
 def audit_archive(path, root=None):
     path = Path(path)
     result = {
@@ -250,7 +270,7 @@ def audit_archive(path, root=None):
         'median_long_edge': None, 'minimum_short_edge': None,
         'minimum_long_edge': None, 'median_megapixels': None, 'density': None,
         'dominant_format': '', 'comicinfo_status': 'missing', 'scan_status': 'ok',
-        'error': '',
+        'content_fingerprint': None, 'error': '',
     }
     try:
         with zipfile.ZipFile(path) as archive:
@@ -266,6 +286,7 @@ def audit_archive(path, root=None):
                 result['comicinfo_status'] = 'multiple'
             images = [i for i in infos if _archive_page_image(i)]
             result['page_count'] = len(images)
+            result['content_fingerprint'] = archive_content_fingerprint(images)
             if not images:
                 raise ValueError('archive contains no image pages')
             samples = []
@@ -291,6 +312,9 @@ def audit_archive(path, root=None):
     except Exception as error:
         result['scan_status'] = 'error'
         result['error'] = '%s: %s' % (type(error).__name__, error)
+    if result['scan_status'] == 'ok' and result['page_count'] <= 3:
+        result['scan_status'] = 'incomplete'
+        result['error'] = 'archive contains only %d comic page(s)' % result['page_count']
     result['quality_tier'] = _tier(result['median_short_edge'], result['median_long_edge'])
     result['upgrade_action'] = 'repair_first' if result['scan_status'] != 'ok' else ACTIONS[result['quality_tier']]
     return result
@@ -343,7 +367,7 @@ def scan_library(root=None, workers=6, context=None, database=None):
                     'IssueID','ComicID','series','issue_number','year','publisher','archive_bytes',
                     'page_count','sample_count','median_short_edge','median_long_edge','minimum_short_edge',
                     'minimum_long_edge','median_megapixels','density','dominant_format','comicinfo_status',
-                    'scan_status','error','quality_tier','upgrade_action','present','scanned_at')}
+                    'content_fingerprint','scan_status','error','quality_tier','upgrade_action','present','scanned_at')}
                 database.upsert('library_quality', values, {'path': row['path']})
                 if context and (index % 100 == 0 or index == len(paths)):
                     context.heartbeat(progress=min(90, int(index * 90 / max(1, len(paths)))), result={'scanned': index, 'total': len(paths)})
@@ -1713,7 +1737,14 @@ def validate_replacement(issueid, candidate_path, database=None):
     )
     if candidate_story_pages < max(1, int(baseline_story_pages * 0.8)):
         reasons.append('candidate has materially fewer pages')
-    if candidate['page_count'] > max(baseline_pages * 2, baseline_pages + 50):
+    baseline_incomplete = (
+        baseline.get('scan_status') in ('error', 'incomplete')
+        or baseline_pages <= 3
+    )
+    if (
+        not baseline_incomplete
+        and candidate['page_count'] > max(baseline_pages * 2, baseline_pages + 50)
+    ):
         reasons.append('candidate has implausibly more pages than the issue')
     old_short, old_long = baseline.get('median_short_edge') or 0, baseline.get('median_long_edge') or 0
     new_short, new_long = candidate.get('median_short_edge') or 0, candidate.get('median_long_edge') or 0
@@ -1741,10 +1772,15 @@ def complete_replacement(issueid, destination, database=None):
     attempt = database.selectone("SELECT * FROM quality_upgrade_attempts WHERE IssueID=? AND state='validating' ORDER BY id DESC LIMIT 1", [str(issueid)]).fetchone()
     if not attempt:
         return False
-    candidate = audit_archive(destination)
-    values = {key: candidate.get(key) for key in ('archive_bytes','page_count','sample_count','median_short_edge','median_long_edge','minimum_short_edge','minimum_long_edge','median_megapixels','density','dominant_format','comicinfo_status','scan_status','error','quality_tier','upgrade_action')}
-    values.update({'IssueID': str(issueid), 'present': 1, 'scanned_at': _now(), 'automation_status': 'upgraded', 'last_upgraded_at': _now()})
-    database.upsert('library_quality', values, {'path': str(destination)})
+    candidate = record_archive_quality(
+        destination,
+        issueid,
+        database=database,
+        extra={
+            'automation_status': 'upgraded',
+            'last_upgraded_at': _now(),
+        },
+    )
     if os.path.normpath(attempt['baseline_path']) != os.path.normpath(str(destination)):
         database.action('UPDATE library_quality SET present=0 WHERE path=?', [attempt['baseline_path']])
     database.action(
@@ -1760,6 +1796,32 @@ def complete_replacement(issueid, destination, database=None):
     _recover_shared_pack_attempts(database)
     _enqueue_drain_refill(database)
     return True
+
+
+def record_archive_quality(path, issueid, comicid=None, database=None, extra=None):
+    """Immediately add an accepted archive to the duplicate/quality inventory."""
+    database = ensure_schema(database)
+    candidate = audit_archive(path)
+    values = {
+        key: candidate.get(key)
+        for key in (
+            'series', 'issue_number', 'year', 'publisher', 'archive_bytes',
+            'page_count', 'sample_count', 'median_short_edge',
+            'median_long_edge', 'minimum_short_edge', 'minimum_long_edge',
+            'median_megapixels', 'density', 'dominant_format',
+            'comicinfo_status', 'content_fingerprint', 'scan_status', 'error',
+            'quality_tier', 'upgrade_action',
+        )
+    }
+    values.update({
+        'IssueID': str(issueid),
+        'ComicID': None if comicid is None else str(comicid),
+        'present': 1,
+        'scanned_at': _now(),
+    })
+    values.update(extra or {})
+    database.upsert('library_quality', values, {'path': str(path)})
+    return candidate
 
 
 def _recover_shared_pack_attempts(database):
