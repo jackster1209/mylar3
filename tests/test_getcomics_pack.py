@@ -3450,6 +3450,38 @@ def test_legacy_pack_heading_selects_following_download_button():
 
 
 @pytest.mark.unit
+def test_legacy_pack_heading_retains_supported_adjacent_mirrors():
+    soup = BeautifulSoup(
+        '''
+        <p><strong>Watchmen #1 - 12 (1986-1987)</strong>
+           <br><strong>Size:</strong> 605 MB</p>
+        <p>
+          <a title="Download Now" href="https://getcomics.org/dls/main">Download Now</a>
+          <a title="Mirror Download" href="https://getcomics.org/dls/mirror">Mirror Download</a>
+          <a title="MEGA" href="https://getcomics.org/dls/mega">MEGA</a>
+        </p>
+        <hr>
+        <p><a title="Download Now" href="https://getcomics.org/dls/unrelated">Download Now</a></p>
+        ''',
+        'html.parser',
+    )
+
+    links = getcomics._parse_legacy_section_pack_links(soup)
+
+    assert [link['site'] for link in links] == [
+        'download now',
+        'mirror download',
+        'mega',
+    ]
+    assert [link['links'].rsplit('/', 1)[-1] for link in links] == [
+        'main',
+        'mirror',
+        'mega',
+    ]
+    assert all(link['issues'] == '#1 - 12' for link in links)
+
+
+@pytest.mark.unit
 def test_collection_contents_select_the_containing_archive():
     soup = BeautifulSoup(
         '''

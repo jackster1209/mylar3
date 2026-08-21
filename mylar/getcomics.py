@@ -2027,41 +2027,41 @@ def _parse_legacy_section_pack_links(soup):
         if parsed is None:
             continue
 
-        download_link = None
-        for node in strong.find_all_next(['strong', 'a']):
+        download_links = []
+        for node in strong.find_all_next(['strong', 'a', 'hr']):
             if node is strong:
                 continue
+            if node.name == 'hr':
+                break
             if node.name == 'strong' and _parse_issue_pack_title(
                 node.get_text(' ', strip=True)
             ) is not None:
                 break
             if node.name != 'a' or not node.get('href'):
                 continue
-            marker = '%s %s' % (
-                node.get('title', ''),
-                node.get_text(' ', strip=True),
-            )
-            if any(
-                candidate in marker.lower()
-                for candidate in ('download now', 'main server', 'link 1')
+            site = _getcomics_anchor_site(node)
+            if (
+                site is not None
+                and 'sh.st' not in node['href']
+                and queueable_link_type(site)
             ):
-                download_link = node['href']
-                break
-        if download_link is None:
+                download_links.append((node['href'], site))
+        if not download_links:
             continue
 
         details = strong.parent.get_text(' ', strip=True)
         size_match = re.search(r'([\d.]+\s*(?:MB|GB))', details, re.IGNORECASE)
-        links.append(
+        links.extend(
             {
                 'series': label,
-                'site': 'download now',
+                'site': site,
                 'year': parsed['year'],
                 'issues': parsed['issues'],
                 'size': size_match.group(1) if size_match else None,
                 'links': download_link,
                 'pack': True,
             }
+            for download_link, site in download_links
         )
     return links
 
