@@ -707,7 +707,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   unsupported selection and becomes the Premiumize fallback for Mega or
   MediaFire only after a native mirror in that release has failed. A terminal
   JD2 failure also closes the active quality attempt, restores the issue's
-  Downloaded state, and discards its temporary replacement backup.
+  Downloaded state, and discards its temporary replacement backup. For an
+  ordinary acquisition, a terminal or disappeared JD2 job returns a Snatched
+  issue or annual to Wanted when no sibling download remains active, preventing
+  the failed external route from stranding the queue.
 - Search, pull, maintenance, series-rescan, and acquisition batch work use a
   persistent SQLite worker queue with registered handlers, owner-scoped leases,
   periodic heartbeats, bounded retry delays, priorities, attempt limits, and an
