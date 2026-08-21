@@ -1726,12 +1726,14 @@ def _recover_shared_pack_attempts(database):
     """Defer sibling attempts superseded by a completed shared pack cache."""
     try:
         completed_urls = database.select(
-            'SELECT DISTINCT RTRIM(a.candidate_url,\'/\') candidate_url '
+            'SELECT RTRIM(a.candidate_url,\'/\') candidate_url,'
+            'MAX(a.finished_at) completed_at '
             'FROM quality_upgrade_attempts a JOIN ddl_info d ON d.pack=1 '
             "AND d.status='Completed' AND ("
             "RTRIM(d.mainlink,'/')=RTRIM(a.candidate_url,'/') OR "
             "RTRIM(d.mainlink,'/')=RTRIM(a.candidate_resolved_url,'/')) "
-            "WHERE a.state='completed' AND a.candidate_url IS NOT NULL"
+            "WHERE a.state='completed' AND a.candidate_url IS NOT NULL "
+            "GROUP BY RTRIM(a.candidate_url,'/')"
         )
     except Exception:
         return 0
@@ -1740,8 +1742,9 @@ def _recover_shared_pack_attempts(database):
         candidate_url = completed['candidate_url']
         attempts = database.select(
             'SELECT * FROM quality_upgrade_attempts WHERE state IN '
-            "('prepared','searching','snatched') AND RTRIM(candidate_url,'/')=?",
-            [candidate_url],
+            "('prepared','searching','snatched') AND RTRIM(candidate_url,'/')=? "
+            'AND created_at<?',
+            [candidate_url, completed['completed_at']],
         )
         for attempt in attempts:
             database.action(

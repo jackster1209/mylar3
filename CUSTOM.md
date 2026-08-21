@@ -357,10 +357,12 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   bounded pack is then shared only with covered target issues from that exact
   ComicID, allowing later members to reuse the completed extraction instead of
   downloading the same aggregate once per issue. If older in-flight siblings
-  predate this serialization, completion of the shared pack safely defers their
-  duplicate attempts, removes their temporary backups, restores Downloaded
-  state, and lets them immediately reuse the cache even after a recent mirror
-  failure.
+  predate this serialization and were created before the pack completed,
+  completion of the shared pack safely defers their duplicate attempts,
+  removes their temporary backups, restores Downloaded state, and lets them
+  immediately reuse the cache even after a recent mirror failure. Attempts
+  created after completion remain active so the cached member can finish
+  post-processing without recovery racing it.
 - Quality upgrade searches consume their already-validated GetComics candidate
   page before any year-scoped catalog lookup or provider search. This keeps
   later-published complete runs from being missed by the issue year and avoids

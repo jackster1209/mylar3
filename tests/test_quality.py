@@ -1091,13 +1091,26 @@ def test_completed_pack_defers_duplicate_active_attempt(tmp_path, monkeypatch):
         "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
         "candidate_resolved_url,baseline_path,created_at,finished_at) VALUES("
         "'11','completed',?,?,'/comics/11.cbz',?,?)",
-        [candidate_url, candidate_url, quality._now(), quality._now()],
+        [
+            candidate_url, candidate_url,
+            '2026-08-20T00:30:00+00:00',
+            '2026-08-20T01:00:00+00:00',
+        ],
     )
     database.action(
         "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
         "baseline_path,backup_path,created_at) VALUES("
         "'8','snatched',?,'/comics/8.cbz',?,?)",
-        [candidate_url, str(backup), quality._now()],
+        [
+            candidate_url, str(backup),
+            '2026-08-20T00:00:00+00:00',
+        ],
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "baseline_path,created_at) VALUES("
+        "'9','snatched',?,'/comics/9.cbz',?)",
+        [candidate_url, '2026-08-20T02:00:00+00:00'],
     )
 
     assert quality._recover_shared_pack_attempts(database) == 1
@@ -1114,6 +1127,9 @@ def test_completed_pack_defers_duplicate_active_attempt(tmp_path, monkeypatch):
         "SELECT automation_status FROM library_quality WHERE IssueID='8'"
     ).fetchone()['automation_status'] == 'available'
     assert not backup.exists()
+    assert database.selectone(
+        "SELECT state FROM quality_upgrade_attempts WHERE IssueID='9'"
+    ).fetchone()['state'] == 'snatched'
 
 
 def test_cached_pack_bypasses_recent_candidate_failure(monkeypatch):
