@@ -145,6 +145,14 @@ def _result_found(result):
     return bool(isinstance(result, dict) and result.get('status'))
 
 
+def _result_exact_member(result):
+    """Return whether a successful search queued one proven remote member."""
+    if not _result_found(result):
+        return False
+    info = result.get('info')
+    return bool(isinstance(info, dict) and info.get('exact_member'))
+
+
 def _notify_action_needed(item, detail):
     """Send one action alert per issue during the current process run."""
     issueid = str(item.get('issueid'))
@@ -191,13 +199,15 @@ def queue_next_wanted(
     exclude_issueids=None,
     reason='completion',
     preferred_issueid=None,
+    allow_active_exact_members=False,
 ):
     """Queue the next viable Wanted issue for a bounded DDL backfill.
 
     Pack-enabled scheduler scans intentionally seed only one issue per series.
     Continue that series after a successful import or terminal provider failure,
-    while avoiding concurrent downloads, post-processing, and repeated failures
-    within the same process run.
+    while avoiding overlapping whole-pack downloads, post-processing, and
+    repeated failures within the same process run. Proven remote members may be
+    pipelined because each has independent identity and integrity metadata.
     """
     if comicid in (None, '', 'None'):
         return None
@@ -227,10 +237,14 @@ def queue_next_wanted(
     if not allow_packs:
         return None
 
-    active_download = myDB.selectone(
+    active_query = (
         "SELECT ID FROM ddl_info WHERE comicid=? "
-        "AND status IN ('Queued', 'Downloading') LIMIT 1",
-        [comicid],
+        "AND status IN ('Queued', 'Downloading')"
+    )
+    if allow_active_exact_members:
+        active_query += " AND COALESCE(link_type, '') != 'GC-RemoteZip'"
+    active_download = myDB.selectone(
+        active_query + " LIMIT 1", [comicid]
     ).fetchone()
     if active_download is not None:
         return None
@@ -311,6 +325,26 @@ def queue_next_wanted(
         issue_number,
     )
     return issueid
+
+
+def resume_exact_member_backfills(database=None):
+    """Resume pipelined searches behind durable exact-member downloads."""
+    database = database or db.DBConnection()
+    resumed = 0
+    for row in database.select(
+        "SELECT DISTINCT comicid FROM ddl_info "
+        "WHERE link_type='GC-RemoteZip' "
+        "AND status IN ('Queued', 'Downloading')"
+    ):
+        resumed += int(
+            queue_next_wanted(
+                row['comicid'],
+                reason='startup exact-member pipeline',
+                allow_active_exact_members=True,
+            )
+            is not None
+        )
+    return resumed
 
 
 def _defer_transient_retry(queue, item, retry_after):
@@ -471,6 +505,7 @@ def search_queue(queue):
                                     item['comicid'],
                                     exclude_issueids=[item['issueid']],
                                     reason='search error',
+                                    allow_active_exact_members=True,
                                 )
                             _finish_search_job(item, error='provider search crashed')
                         else:
@@ -481,19 +516,24 @@ def search_queue(queue):
                                     _result_found(result),
                                 )
                             _release_backfill_series(item)
-                            if (
-                                item.get('auto_backfill')
-                                and not _result_found(result)
-                            ):
-                                _notify_action_needed(
-                                    item,
-                                    'all current provider results were exhausted; issue remains Wanted',
-                                )
-                                queue_next_wanted(
-                                    item['comicid'],
-                                    exclude_issueids=[item['issueid']],
-                                    reason='provider miss',
-                                )
+                            if item.get('auto_backfill'):
+                                if _result_exact_member(result):
+                                    queue_next_wanted(
+                                        item['comicid'],
+                                        reason='exact-member discovery',
+                                        allow_active_exact_members=True,
+                                    )
+                                elif not _result_found(result):
+                                    _notify_action_needed(
+                                        item,
+                                        'all current provider results were exhausted; issue remains Wanted',
+                                    )
+                                    queue_next_wanted(
+                                        item['comicid'],
+                                        exclude_issueids=[item['issueid']],
+                                        reason='provider miss',
+                                        allow_active_exact_members=True,
+                                    )
                             _finish_search_job(
                                 item,
                                 {

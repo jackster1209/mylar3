@@ -49,6 +49,7 @@ from mylar.queues import (
     jd2_queue_monitor,
     nzb_monitor,
     postprocess_main,
+    resume_exact_member_backfills,
     resume_search_jobs,
     search_queue,
     worker_main,
@@ -722,6 +723,7 @@ def start():
             if CONFIG.ENABLE_DDL is True:
                 queue_schedule('ddl_queue', 'start')
                 recover_persisted_downloads(DDL_QUEUE, PP_QUEUE)
+                resume_exact_member_backfills()
 
             if getattr(CONFIG, 'JD2_ENABLE', False) is True:
                 queue_schedule('jd2_queue', 'start')
