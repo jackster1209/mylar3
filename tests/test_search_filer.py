@@ -297,6 +297,56 @@ def test_print_issue_rejects_collected_release_with_matching_volume_number():
 
 
 @pytest.mark.unit
+def test_print_issue_accepts_explicit_bounded_collection_pack_when_enabled(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        search_filer.helpers,
+        'issue_find_ids',
+        lambda *args: {
+            'valid': True,
+            'issue_range': list(range(1, 6)),
+            'issues': [
+                {
+                    'issueid': '159533',
+                    'int_iss': 1000,
+                    'issuenumber': '1',
+                    'issue_date': '2000-11-01',
+                    'release_date': '2000-11-01',
+                }
+            ],
+        },
+    )
+    info = search_info(allow_packs=True)
+    info.update({
+        'ComicName': 'Blacksad',
+        'ComicYear': '2000',
+        'SeriesYear': '2000',
+        'ComicVersion': None,
+        'IssueID': '159533',
+        'ComicID': '26644',
+        'IssueNumber': '1',
+        'findcomiciss': '1',
+        'intIss': 1000,
+        'StoreDate': '2000-11-01',
+        'IssueDate': '2000-11-01',
+    })
+    entry = pack_entry(
+        'Blacksad Complete Collection',
+        'Blacksad Vol. 1 - 5 (2000-2010)',
+        '2000-2010',
+        '#1 - 5',
+        'blacksad-pack',
+    )
+    entry['series'] = 'Blacksad'
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
+    assert result['pack_numbers'] == '#1 - 5'
+
+
+@pytest.mark.unit
 def test_getcomics_dict_with_unusual_size_is_not_discarded(monkeypatch):
     monkeypatch.setattr(
         search_filer.helpers,

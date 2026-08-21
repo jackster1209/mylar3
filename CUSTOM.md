@@ -42,7 +42,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   the requested issue remain eligible; a later same-host link for a neighboring
   issue cannot overwrite it. Explicit TPB, HC, GN, omnibus, and complete-
   collection releases are never accepted for a standard watched issue merely
-  because their volume number matches the issue number.
+  because their volume number matches the issue number. The identity guard does
+  admit an already-validated bounded issue pack from a collection page when
+  pack acquisition is enabled; ordinary collected-edition candidates remain
+  fail-closed.
 - Pages containing several bounded archives select only the unique subrange
   containing the requested whole-number issue. This covers the live Justice
   League and Black Hammer gaps while decimal issues and overlapping ranges

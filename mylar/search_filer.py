@@ -547,6 +547,10 @@ class search_check(object):
             'DDL' in nzbprov
             and booktype not in ('TPB', 'HC', 'GN')
             and collected_marker
+            and not (
+                pack is True
+                and is_info.get('allow_packs', False)
+            )
         ):
             logger.info(
                 '[DDL-IDENTITY] Refusing explicitly collected release for '
