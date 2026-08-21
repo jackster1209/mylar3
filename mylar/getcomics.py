@@ -55,7 +55,6 @@ _DIRECT_DOWNLOAD_SEGMENT_ATTEMPTS = 4
 _DIRECT_DOWNLOAD_CHUNK_SIZE = 64 * 1024
 _DIRECT_DOWNLOAD_PROGRESS_WINDOW = 30
 _DIRECT_DOWNLOAD_MIN_WINDOW_BYTES = 1024 * 1024
-_DIRECT_DOWNLOAD_PARALLEL_WORKERS = 4
 _DIRECT_DOWNLOAD_PARALLEL_SEGMENT_SIZE = 32 * 1024 * 1024
 _GETCOMICS_RELEASE_HOSTS = frozenset((
     'getcomics.org', 'www.getcomics.org',
@@ -65,6 +64,15 @@ _GETCOMICS_RELEASE_HOSTS = frozenset((
 
 class BoundedRangeRetry(Exception):
     """A resumable direct download exhausted its immediate reconnects."""
+
+
+def _direct_download_parallel_workers():
+    """Return the bounded GetComics CDN range concurrency for this process."""
+    raw_count = os.environ.get('MYLAR_CDN_SEGMENTS', '8')
+    try:
+        return max(1, min(int(raw_count), 8))
+    except (TypeError, ValueError):
+        return 8
 
 
 def _trusted_getcomics_release_url(value):
@@ -345,7 +353,7 @@ def _parallel_range_host(url):
 
 def _write_parallel_range_batches(
     session, link, headers, destination_path, start, total,
-    workers=_DIRECT_DOWNLOAD_PARALLEL_WORKERS,
+    workers=None,
     segment_size=_DIRECT_DOWNLOAD_PARALLEL_SEGMENT_SIZE,
 ):
     """Append range batches concurrently without creating sparse target data.
@@ -356,6 +364,8 @@ def _write_parallel_range_batches(
     resume offset.
     """
     ranges = list(_iter_byte_ranges(start, total, segment_size))
+    if workers is None:
+        workers = _direct_download_parallel_workers()
     workers = max(1, int(workers))
     temp_root = os.path.dirname(destination_path) or None
 
@@ -6612,7 +6622,7 @@ class GC(object):
                         logger.info(
                             '[DDL-RESUME] Downloading %s remaining bytes from '
                             'the GetComics CDN in %s verified parallel ranges.',
-                            remaining, _DIRECT_DOWNLOAD_PARALLEL_WORKERS,
+                            remaining, _direct_download_parallel_workers(),
                         )
                         # An earlier interrupted process may have left only
                         # uncommitted per-range files. They are never part of

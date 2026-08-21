@@ -257,10 +257,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   provider slow-trickle responses that keep the socket alive indefinitely
   without advancing the on-disk partial; the normal resumable mirror retry
   preserves every verified byte already written.
-- Large resumable downloads from the GetComics `comicfiles.ru` CDN fetch four
-  bounded ranges concurrently. Each range is verified in a private temporary
-  file and only complete batches are appended in order, so faster transfers do
-  not turn the target into a sparse or falsely complete archive after failure.
+- Large resumable downloads from the GetComics `comicfiles.ru` CDN fetch eight
+  bounded ranges concurrently by default, configurable from one through eight
+  with `MYLAR_CDN_SEGMENTS`. Each range is verified in a private temporary file
+  and only complete batches are appended in order, so faster transfers do not
+  turn the target into a sparse or falsely complete archive after failure.
   Restart recovery retains the exact persisted partial filename after a shared
   pack row is rebound to another IssueID; if that file and byte offset do not
   agree, it safely restarts at zero instead of appending ranges past an empty
