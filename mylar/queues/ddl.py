@@ -226,10 +226,16 @@ def recover_persisted_downloads(queue, pp_queue):
         "SELECT d.* FROM ddl_info d JOIN issues i ON i.IssueID=d.issueid "
         "AND i.ComicID=d.comicid "
         "WHERE d.status='Completed' AND i.Status='Snatched' "
+        "AND NOT EXISTS (SELECT 1 FROM ddl_info active WHERE "
+        "active.issueid=d.issueid AND active.ID!=d.ID AND "
+        "active.status IN ('Queued','Downloading')) "
         "UNION ALL "
         "SELECT d.* FROM ddl_info d JOIN annuals a ON a.IssueID=d.issueid "
         "AND a.ComicID=d.comicid "
         "WHERE d.status='Completed' AND a.Status='Snatched' "
+        "AND NOT EXISTS (SELECT 1 FROM ddl_info active WHERE "
+        "active.issueid=d.issueid AND active.ID!=d.ID AND "
+        "active.status IN ('Queued','Downloading')) "
         "UNION "
         "SELECT d.* FROM ddl_info d WHERE d.status='Completed' AND EXISTS ("
         "SELECT 1 FROM quality_upgrade_attempts q WHERE q.IssueID=d.issueid "
@@ -237,7 +243,10 @@ def recover_persisted_downloads(queue, pp_queue):
         "AND (RTRIM(COALESCE(d.mainlink,''),'/')="
         "RTRIM(COALESCE(q.candidate_url,''),'/') OR "
         "RTRIM(COALESCE(d.mainlink,''),'/')="
-        "RTRIM(COALESCE(q.candidate_resolved_url,''),'/')))"
+        "RTRIM(COALESCE(q.candidate_resolved_url,''),'/'))) "
+        "AND NOT EXISTS (SELECT 1 FROM ddl_info active WHERE "
+        "active.issueid=d.issueid AND active.ID!=d.ID AND "
+        "active.status IN ('Queued','Downloading'))"
     )
     seen_paths = set()
     for item in completed:

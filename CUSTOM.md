@@ -218,7 +218,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Startup post-processing recovery binds a completed DDL row to the active
   quality attempt's exact candidate page. An older completed download for the
   same IssueID can no longer race the interrupted active release, reject the
-  attempt, and leave its real download orphaned.
+  attempt, and leave its real download orphaned. It also ignores historical
+  completed rows while another row for that IssueID is queued or downloading,
+  so a resumable partial ZIP is never mistaken for a completed pack and
+  extracted before its downloader restarts.
 - Bounded direct downloads write 64 KiB chunks and reject a connection that
   transfers less than 1 MiB in a 30-second progress window. This detects
   provider slow-trickle responses that keep the socket alive indefinitely
