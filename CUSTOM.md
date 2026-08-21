@@ -317,7 +317,7 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   one issue at a time. A full-series pack labeled only with the series' start
   year may cover later publication years when the exact series, volume, and
   requested issue range all agree; both discovery and final search filtering
-  apply that rule. The pack path admits only the requested Downloaded issue
+  preserve and apply that rule through final mirror selection. The pack path admits only the requested Downloaded issue
   and retains the existing exact-member, watched-range, ComicVine identity,
   page-count, and measured-resolution gates before replacement.
   Once every exact issue page is cooling down, discovery falls through to a

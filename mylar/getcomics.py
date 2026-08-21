@@ -5423,6 +5423,7 @@ class GC(object):
                     first.get('digitaldate'),
                     first.get('comyear'),
                     first.get('ComicYear'),
+                    first.get('SeriesYear'),
                 )
                 if re.match(r'^(?:19|20)\d{2}', str(value or ''))
             }

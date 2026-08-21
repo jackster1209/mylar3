@@ -211,6 +211,17 @@ def test_pack_download_year_filter_rejects_explicit_wrong_volume_year():
     assert getcomics._matching_download_years(links, {'2012'}) == links[1:]
 
 
+def test_pack_download_year_filter_accepts_series_start_year():
+    links = [
+        {'year': '2010', 'site': 'download now'},
+        {'year': '2012', 'site': 'download now'},
+    ]
+
+    expected_years = {'2011', '2010'}
+
+    assert getcomics._matching_download_years(links, expected_years) == links[:1]
+
+
 def test_normal_download_does_not_override_host_priority_with_terabox(
     monkeypatch,
 ):

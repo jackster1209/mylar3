@@ -537,6 +537,7 @@ def test_series_start_year_pack_accepts_later_issue(monkeypatch):
 
     assert result is not None
     assert result['nzbid'] == 'ultimate-x-pack'
+    assert result['SeriesYear'] == '2010'
 
 
 @pytest.mark.unit

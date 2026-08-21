@@ -1298,6 +1298,7 @@ class search_check(object):
                     "IssueNumber": IssueNumber,
                     "IssueDate": IssueDate,
                     "comyear": comyear,
+                    "SeriesYear": SeriesYear,
                     "pack": True,
                     "pack_numbers": pack_issuelist,
                     "pack_issuelist": issueid_info,
