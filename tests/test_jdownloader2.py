@@ -148,3 +148,53 @@ def test_terminal_jd2_failure_closes_quality_attempt(monkeypatch):
         'JDownloader reported terminal failure: FAILED',
         database,
     )
+
+
+@pytest.mark.unit
+def test_terminal_jd2_failure_restores_primary_issue_to_wanted(monkeypatch):
+    database = mock.Mock()
+    database.select.return_value = []
+    monkeypatch.setattr('mylar.quality.download_failed', mock.Mock(return_value=False))
+
+    result = jd2_queue._finalize_failed_job(
+        database,
+        {'issueid': '1004549'},
+        'record-1',
+        'job disappeared',
+    )
+
+    assert result is True
+    database.action.assert_has_calls(
+        [
+            mock.call(
+                "UPDATE issues SET Status='Wanted' "
+                "WHERE IssueID=? AND Status='Snatched'",
+                ['1004549'],
+            ),
+            mock.call(
+                "UPDATE annuals SET Status='Wanted' "
+                "WHERE IssueID=? AND Status='Snatched'",
+                ['1004549'],
+            ),
+        ]
+    )
+
+
+@pytest.mark.unit
+def test_terminal_jd2_failure_preserves_issue_with_active_sibling(monkeypatch):
+    database = mock.Mock()
+    database.select.return_value = [{'ID': 'record-2'}]
+    monkeypatch.setattr('mylar.quality.download_failed', mock.Mock(return_value=False))
+
+    result = jd2_queue._finalize_failed_job(
+        database,
+        {'issueid': '1004549'},
+        'record-1',
+        'FAILED',
+    )
+
+    assert result is False
+    assert not any(
+        call.args and 'UPDATE issues SET' in call.args[0]
+        for call in database.action.call_args_list
+    )

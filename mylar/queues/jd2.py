@@ -27,6 +27,38 @@ def _record_quality_path(myDB, item, state, reason):
         )
 
 
+def _restore_primary_wanted(myDB, issueid, record_id):
+    """Return a failed primary acquisition to Wanted when no sibling is active."""
+    active = myDB.select(
+        "SELECT ID FROM ddl_info WHERE issueid=? AND ID<>? "
+        "AND status IN ('Queued', 'Downloading', 'Processing')",
+        [str(issueid), str(record_id)],
+    )
+    if active:
+        logger.info(
+            '[JD2-QUEUE] IssueID %s still has an active sibling download; '
+            'leaving its status unchanged.',
+            issueid,
+        )
+        return False
+
+    myDB.action(
+        "UPDATE issues SET Status='Wanted' "
+        "WHERE IssueID=? AND Status='Snatched'",
+        [str(issueid)],
+    )
+    myDB.action(
+        "UPDATE annuals SET Status='Wanted' "
+        "WHERE IssueID=? AND Status='Snatched'",
+        [str(issueid)],
+    )
+    logger.info(
+        '[JD2-QUEUE] Returned failed primary acquisition IssueID %s to Wanted.',
+        issueid,
+    )
+    return True
+
+
 def _finalize_failed_job(myDB, item, record_id, job_status):
     myDB.upsert(
         'ddl_info',
@@ -56,7 +88,7 @@ def _finalize_failed_job(myDB, item, record_id, job_status):
             issueid,
         )
         return True
-    return False
+    return _restore_primary_wanted(myDB, issueid, record_id)
 
 
 def jd2_queue_monitor(queue):
