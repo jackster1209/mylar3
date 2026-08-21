@@ -2474,9 +2474,11 @@ def cleanup_local_copies(confirm=False, database=None):
 def prune_backups(database=None):
     config = settings(database)
     cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=config['backup_retention_days'])
-    root = Path(mylar.DATA_DIR) / 'backups' / 'quality-upgrades'
     removed = 0
-    if root.exists():
+    for name in ('quality-upgrades', 'quality-copy-cleanup'):
+        root = Path(mylar.DATA_DIR) / 'backups' / name
+        if not root.exists():
+            continue
         for path in root.rglob('*.cbz'):
             if datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc) < cutoff:
                 path.unlink()

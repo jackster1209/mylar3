@@ -1145,6 +1145,26 @@ def test_new_backup_of_old_archive_survives_retention_prune(tmp_path, monkeypatc
     assert backup.exists()
 
 
+def test_retention_prunes_old_local_copy_cleanup_payload(tmp_path, monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    backup = (
+        tmp_path / 'backups' / 'quality-copy-cleanup' / 'old-run'
+        / 'Example' / 'duplicate.cbz'
+    )
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(b'verified duplicate')
+    old_timestamp = (
+        quality.datetime.datetime.now(quality.datetime.timezone.utc)
+        - quality.datetime.timedelta(days=90)
+    ).timestamp()
+    os.utime(backup, (old_timestamp, old_timestamp))
+    monkeypatch.setattr(quality.mylar, 'DATA_DIR', str(tmp_path))
+
+    assert quality.prune_backups(database) == 1
+    assert not backup.exists()
+
+
 def test_automatic_candidates_skip_candidate_on_discovery_cooldown():
     database = Database()
     quality.ensure_schema(database)
