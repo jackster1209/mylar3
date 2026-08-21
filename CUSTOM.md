@@ -706,10 +706,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   UUIDs and the API's `queryParams` contract, expose finished downloads to the
   queue, normalize terminal offline/no-account states, and reject malformed job
   IDs without issuing a remote request. Native Main, Mirror, Mega, MediaFire,
-  and PixelDrain selections retain their existing downloaders; JD2 handles an
-  unsupported selection and becomes the Premiumize fallback for Mega or
-  MediaFire only after a native mirror in that release has failed. A terminal
-  JD2 failure also closes the active quality attempt, restores the issue's
+  and PixelDrain selections retain their existing downloaders even after a
+  different candidate in the release has failed; JD2 handles only a selected
+  host without a native route. A terminal JD2 failure also closes the active
+  quality attempt, restores the issue's
   Downloaded state, and discards its temporary replacement backup. For an
   ordinary acquisition, a terminal or disappeared JD2 job returns a Snatched
   issue or annual to Wanted when no sibling download remains active, preventing

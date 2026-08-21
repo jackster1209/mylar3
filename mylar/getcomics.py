@@ -177,13 +177,14 @@ def jdownloader_required(site):
 
 
 def jdownloader_fallback(site, link_type_failure=None):
-    """Use JD2 for unsupported hosts or a failed native multihost route."""
-    if jdownloader_required(site):
-        return True
-    return (
-        link_type_failure is not None
-        and link_type_for_site(site) in ('GC-Mega', 'GC-Media')
-    )
+    """Use JD2 only when the selected host has no native download route.
+
+    ``link_type_failure`` records a previous candidate failure, not a failure
+    of the newly selected candidate. Treating its mere presence as permission
+    to hand native Mega or MediaFire links to JD2 skips untried native routes
+    and can strand an otherwise healthy direct-download release.
+    """
+    return jdownloader_required(site)
 
 
 def _native_terabox_quality_candidate(links, quality_upgrade=False):
