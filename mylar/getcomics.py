@@ -509,6 +509,29 @@ def _resume_is_already_complete(response, resume, path):
         return False
 
 
+def _validated_resume_filename(database, queue_id, directory, resume):
+    """Return the exact persisted partial name only when its size is trusted."""
+    if resume is None or not directory:
+        return None
+    try:
+        row = database.selectone(
+            'SELECT filename FROM ddl_info WHERE ID=?', [queue_id]
+        ).fetchone()
+        filename = str(row['filename'] or '') if row else ''
+        basename = os.path.basename(filename)
+        path = os.path.realpath(os.path.join(directory, basename))
+        if (
+            not basename
+            or basename != filename
+            or os.path.dirname(path) != os.path.realpath(directory)
+            or os.path.getsize(path) != int(resume)
+        ):
+            return None
+        return basename
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
+
+
 def _normalize_getcomics_text(value):
     """Normalize punctuation and spacing used by GetComics titles."""
     if value is None:
@@ -6169,6 +6192,16 @@ class GC(object):
         if id not in mylar.DDL_QUEUED:
             mylar.DDL_QUEUED.append(id)
         filename = None
+        resume_filename = _validated_resume_filename(
+            myDB, id, mylar.CONFIG.DDL_LOCATION, resume
+        )
+        if resume is not None and resume_filename is None:
+            logger.warn(
+                '[DDL-RESUME] Persisted partial is missing or does not match '
+                'the recorded %s-byte offset; restarting this file safely.',
+                resume,
+            )
+            resume = None
         self.cookie_receipt()
         try:
             with requests.Session() as s:
@@ -6222,6 +6255,12 @@ class GC(object):
                 response_filename = '%s[__%s__]%s' % (
                     response_file, issueid, response_ext
                 )
+                if resume_filename is not None:
+                    # A shared pack queue row can be rebound to another issue
+                    # before restart. Continue the exact persisted partial;
+                    # injecting the new IssueID would create an empty filename
+                    # and append response ranges at the old nonzero offset.
+                    response_filename = resume_filename
                 resumed_path = os.path.join(
                     mylar.CONFIG.DDL_LOCATION, response_filename
                 )

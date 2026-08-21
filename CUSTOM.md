@@ -228,6 +228,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   bounded ranges concurrently. Each range is verified in a private temporary
   file and only complete batches are appended in order, so faster transfers do
   not turn the target into a sparse or falsely complete archive after failure.
+  Restart recovery retains the exact persisted partial filename after a shared
+  pack row is rebound to another IssueID; if that file and byte offset do not
+  agree, it safely restarts at zero instead of appending ranges past an empty
+  renamed target.
 - Exact-member inspection distinguishes a regular numbered event issue from a
   separately labeled `Infinite`, preview, program, or covers-only companion.
   It can therefore fetch the one bounded story archive instead of downloading

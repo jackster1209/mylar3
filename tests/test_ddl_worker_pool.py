@@ -502,6 +502,25 @@ def test_getcomics_http_429_is_reported_as_transient(monkeypatch, tmp_path):
     assert result['success'] is False
 
 
+def test_resume_keeps_exact_persisted_shared_pack_filename(tmp_path):
+    filename = 'Series Pack[__older-issue__].zip'
+    partial = tmp_path / filename
+    partial.write_bytes(b'partial archive')
+
+    class Cursor:
+        def fetchone(self):
+            return {'filename': filename}
+
+    database = SimpleNamespace(selectone=lambda *args, **kwargs: Cursor())
+
+    assert getcomics._validated_resume_filename(
+        database, 'shared-pack', str(tmp_path), partial.stat().st_size
+    ) == filename
+    assert getcomics._validated_resume_filename(
+        database, 'shared-pack', str(tmp_path), partial.stat().st_size + 1
+    ) is None
+
+
 def test_release_page_429_preserves_cached_html(monkeypatch, tmp_path):
     class Response:
         status_code = 429
