@@ -341,6 +341,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   external route remains, and vanished page links are retired on recheck.
   Merely visible native buttons remain `advertised` until an actual selection
   or download proves them; they are not presented as verified availability.
+- A cached pack that post-processing proved does not contain the requested
+  issue observes the normal retry cooldown even when another mirror remains
+  merely advertised, temporarily unavailable, or otherwise unverified. The
+  quality drain cannot requeue the same known-missing cache every five seconds.
 - Candidate paths retain their exact release-section identity and resolve each
   button's size from its nearest metadata block, including malformed nested
   GetComics markup. If one split-pack section is exhausted, an untried mirror

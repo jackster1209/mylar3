@@ -723,7 +723,8 @@ def _recent_cached_content_failure(database, issueid, candidate_url):
     ) - datetime.timedelta(days=30)
     rows = database.select(
         "SELECT reason,finished_at FROM quality_upgrade_attempts WHERE "
-        "IssueID=? AND state='download_failed' AND "
+        "IssueID=? AND state IN ('download_failed','paths_advertised',"
+        "'paths_available','live_unhandled','temporary') AND "
         "RTRIM(candidate_url,'/')=? ORDER BY id DESC",
         [str(issueid), str(candidate_url or '').rstrip('/')],
     )
