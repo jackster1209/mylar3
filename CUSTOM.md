@@ -46,6 +46,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   admit an already-validated bounded issue pack from a collection page when
   pack acquisition is enabled; ordinary collected-edition candidates remain
   fail-closed.
+- Exact-series catalog titles whose sitemap punctuation was flattened can seed
+  collection discovery when they begin with an explicit numeric issue run.
+  The canonical page must still prove one bounded download subrange for that
+  same series, so omnibus, book, TPB, and near-title hints remain ineligible.
 - Pages containing several bounded archives select only the unique subrange
   containing the requested whole-number issue. This covers the live Justice
   League and Black Hammer gaps while decimal issues and overlapping ranges

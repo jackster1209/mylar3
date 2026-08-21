@@ -2335,9 +2335,26 @@ def _catalog_collection_title_matches(title, comicname):
         normalized,
         re.IGNORECASE,
     )
-    return bool(
+    if bool(
         match
         and _pack_series_key(match.group(1)) == _pack_series_key(comicname)
+    ):
+        return True
+
+    # Sitemap-derived catalog titles lose range punctuation. Admit an exact
+    # series prefix followed immediately by a bounded numeric run (for
+    # example ``Y The Last Man 1 60 Volume 1 10 Extras``). This is only a
+    # discovery hint: the canonical page parser below must still prove one
+    # exact-series download subrange containing the requested issue.
+    title_slug = _getcomics_slug(normalized)
+    series_slug = _getcomics_slug(comicname)
+    if not title_slug.startswith(series_slug + '-'):
+        return False
+    remainder = title_slug[len(series_slug) + 1:]
+    range_match = re.match(r'^0*(\d+)-0*(\d+)(?:-|$)', remainder)
+    return bool(
+        range_match
+        and int(range_match.group(2)) > int(range_match.group(1))
     )
 
 
@@ -4450,6 +4467,33 @@ class GC(object):
                 )
                 for download in matches
             }
+            if len(identities) != 1:
+                # Some aggregate pages advertise both the original numbered
+                # issues and collected ``Volume 1-10`` books. If exactly one
+                # overlapping option is not explicitly a volume run, retain
+                # that issue archive. A page with multiple issue-like ranges
+                # remains ambiguous and fail-closed.
+                issue_matches = [
+                    download for download in matches
+                    if not re.search(
+                        r'\bvol(?:ume)?\.?\s*#?\d+\s*-\s*#?\d+\b',
+                        _normalize_getcomics_text(download.get('series')),
+                        re.IGNORECASE,
+                    )
+                ]
+                issue_identities = {
+                    (
+                        _catalog_collection_series_key(
+                            download.get('series')
+                        ),
+                        download.get('issues'),
+                        download.get('year'),
+                    )
+                    for download in issue_matches
+                }
+                if len(issue_identities) == 1:
+                    matches = issue_matches
+                    identities = issue_identities
             if len(identities) != 1:
                 continue
             selected = matches[0]

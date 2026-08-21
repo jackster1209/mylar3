@@ -937,6 +937,59 @@ def test_catalog_collection_inspects_exact_series_bounded_range(monkeypatch):
 
 
 @pytest.mark.unit
+def test_catalog_collection_prefers_issue_run_over_overlapping_volumes(
+    monkeypatch,
+):
+    source = (
+        'https://getcomics.org/other-comics/'
+        'y-the-last-man-1-60-volume-1-10-extras-free-download/'
+    )
+    monkeypatch.setattr(
+        provider_catalog,
+        'get_getcomics_candidates',
+        lambda year: [{
+            'source_url': source,
+            'title': (
+                'y the last man 1 60 volume 1 10 extras free download'
+            ),
+            'published_date': '2025-05-04',
+            'category': 'other-comics',
+        }],
+    )
+    response = mock.Mock(
+        status_code=200,
+        text=f'''<html><head>
+        <meta property="og:url" content="{source}">
+        </head><body class="postid-1952">
+          <p><strong>Y - The Last Man #1 - 60 (2003-2008)</strong>
+            Language: English | Year: 2003-2008 | Size: 582 MB</p>
+          <p><a href="https://getcomics.org/dls/issues">Download Now</a></p>
+          <p><strong>Y - The Last Man - Volume 1 - 10 (2003-2008)</strong>
+            Language: English | Year: 2003-2008 | Size: 1.4 GB</p>
+          <p><a href="https://getcomics.org/dls/volumes">Download Now</a></p>
+        </body></html>''',
+    )
+    client = object.__new__(getcomics.GC)
+    client.url = 'https://getcomics.org'
+    client.query = {
+        'comicname': 'Y: The Last Man', 'issue': '4', 'year': '2002',
+    }
+    client.headers = {}
+    client.session = mock.Mock()
+    client.session.get.return_value = response
+    client.jd2 = None
+
+    results = list(client.catalog_collection_results({
+        'allow_packs': True,
+        'IssueNumber': '4',
+    }))
+
+    assert len(results) == 1
+    assert results[0]['issues'] == '#1 - 60'
+    assert results[0]['catalog_collection'] is True
+
+
+@pytest.mark.unit
 def test_catalog_collection_title_requires_exact_series():
     assert getcomics._catalog_collection_title_matches(
         'Blacksad (Collection) (2000-2010)', 'Blacksad'
@@ -946,6 +999,19 @@ def test_catalog_collection_title_requires_exact_series():
     ) is True
     assert getcomics._catalog_collection_title_matches(
         'Blacksad Stories Collection', 'Blacksad'
+    ) is False
+    assert getcomics._catalog_collection_title_matches(
+        'Y The Last Man 1 60 Volume 1 10 Extras Free Download',
+        'Y: The Last Man',
+    ) is True
+    assert getcomics._catalog_collection_title_matches(
+        'Y The Last Man Omnibus Fan Made 2019', 'Y: The Last Man'
+    ) is False
+    assert getcomics._catalog_collection_title_matches(
+        'Y The Last Man Book 1 5 2014 2015', 'Y: The Last Man'
+    ) is False
+    assert getcomics._catalog_collection_title_matches(
+        'Y The Last Man Stories 1 60', 'Y: The Last Man'
     ) is False
 
 
