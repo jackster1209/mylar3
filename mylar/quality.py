@@ -427,6 +427,50 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
     return suppressed
 
 
+def _recent_unscoped_attempt(database, issueid, cooldown_hours):
+    """Return whether a candidate-less provider search is still cooling down."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ordinary_cutoff = now - datetime.timedelta(
+        hours=max(24, int(cooldown_hours))
+    )
+    measured_rejection_cutoff = now - datetime.timedelta(days=30)
+    rows = database.select(
+        "SELECT candidate_url,baseline_json,state,reason,finished_at "
+        "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
+        "('rejected','download_failed','not_available','completed','rolled_back',"
+        "'available','live_unhandled','temporary','paths_available',"
+        "'paths_advertised') ORDER BY id DESC",
+        [str(issueid)],
+    )
+    for attempt in rows:
+        started_unscoped = not attempt['candidate_url']
+        if attempt['baseline_json']:
+            try:
+                started_unscoped = not json.loads(
+                    attempt['baseline_json']
+                ).get('candidate_url')
+            except (TypeError, ValueError, AttributeError):
+                pass
+        if not started_unscoped:
+            continue
+        cutoff = ordinary_cutoff
+        if (
+            attempt['state'] == 'rejected'
+            and any(marker in str(attempt['reason'] or '') for marker in (
+                'not measurably higher resolution',
+                'ComicInfo IssueID does not match',
+                'ComicInfo is missing a ComicVine IssueID',
+                'materially fewer pages',
+                'implausibly more pages',
+            ))
+        ):
+            cutoff = measured_rejection_cutoff
+        finished = _parse_timestamp(attempt['finished_at'])
+        if finished is None or finished >= cutoff:
+            return True
+    return False
+
+
 def _release_matches(row, title, match_years=None):
     if re.search(r'\b\d+\s*[-–—]\s*\d+\b', str(title or '')):
         return False
@@ -1053,14 +1097,15 @@ def queue_upgrade(issueid, database=None):
     active = database.selectone("SELECT id FROM quality_upgrade_attempts WHERE IssueID=? AND state IN ('prepared','searching','snatched','validating')", [str(issueid)]).fetchone()
     if active:
         return {'queued': False, 'reason': 'upgrade already active', 'attempt_id': active['id']}
-    _rearm_exhausted_getcomics(issueid, row['candidate_url'], database)
+    if row['candidate_url']:
+        _rearm_exhausted_getcomics(issueid, row['candidate_url'], database)
     backup = _backup(row['path'], issueid)
     cursor = database.action(
         "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_provider,candidate_url,candidate_title,baseline_path,backup_path,baseline_json,created_at) VALUES(?,'prepared',?,?,?,?,?,?,?)",
         [str(issueid), row['candidate_provider'], row['candidate_url'], row['candidate_title'], row['path'], backup, json.dumps(dict(row), default=str), _now()],
     )
     attempt_id = cursor.lastrowid
-    allow_packs = _pack_release_matches(
+    allow_packs = not row['candidate_url'] or _pack_release_matches(
         row, row['candidate_title'], row['candidate_url'],
         _comic_version(database, row['ComicID']),
         series_year=row['ComicYear'],
@@ -1399,6 +1444,28 @@ def candidate_path_summary(issueid, candidate_url=None, database=None):
     return {'status': status, 'counts': dict(states), 'paths': rows}
 
 
+def _adopt_candidate_url(issueid, candidate_url, attempt, database):
+    """Bind a deep provider-search result to its previously unscoped attempt."""
+    candidate_url = str(candidate_url or '').strip()
+    if not candidate_url or attempt['candidate_url']:
+        return False
+    database.action(
+        'UPDATE quality_upgrade_attempts SET candidate_url=?,candidate_provider=? '
+        'WHERE id=? AND candidate_url IS NULL',
+        [candidate_url, 'DDL(GetComics)', attempt['id']],
+    )
+    database.action(
+        'UPDATE library_quality SET candidate_url=?,candidate_provider=? '
+        'WHERE IssueID=? AND present=1',
+        [candidate_url, 'DDL(GetComics)', str(issueid)],
+    )
+    logger.info(
+        '[QUALITY-UPGRADE] Bound deep provider search for IssueID %s to %s.',
+        issueid, candidate_url,
+    )
+    return True
+
+
 def record_candidate_options(
     issueid, candidate_url, options, database=None, paths=None
 ):
@@ -1406,6 +1473,7 @@ def record_candidate_options(
     attempt = active_upgrade(issueid, database)
     if not attempt:
         return False
+    _adopt_candidate_url(issueid, candidate_url, attempt, database)
     clean = []
     for option in options or []:
         clean.append({
@@ -1439,6 +1507,7 @@ def record_candidate_selection(
     attempt = active_upgrade(issueid, database)
     if not attempt:
         return False
+    _adopt_candidate_url(issueid, candidate_url, attempt, database)
     if only_if_empty and attempt['candidate_variant']:
         return False
     variant = str(variant or 'normal')
@@ -1702,7 +1771,8 @@ def automatic_candidates(database=None, limit=3):
     rows = database.select(
         "SELECT q.IssueID,q.candidate_url,q.automation_status,"
         "q.candidate_variant,q.candidate_options_json FROM library_quality q "
-        "WHERE q.present=1 AND q.available_count>0 "
+        "WHERE q.present=1 AND (q.available_count>0 OR "
+        "(q.candidate_url IS NULL AND q.automation_status='not_available')) "
         "AND q.upgrade_action IN ('upgrade_first','upgrade_likely','compare_release') "
         "AND q.path NOT LIKE '%/StoryArcs/%' "
         "GROUP BY q.IssueID "
@@ -1742,7 +1812,7 @@ def automatic_candidates(database=None, limit=3):
         if row['candidate_url']
     }
     for row in rows:
-        candidate_url = str(row['candidate_url']).rstrip('/')
+        candidate_url = str(row['candidate_url'] or '').rstrip('/')
         if not _known_source_upgrade(
             row, observed_variants.get(candidate_url)
         ):
@@ -1752,8 +1822,11 @@ def automatic_candidates(database=None, limit=3):
         ):
             continue
         if not candidate_url:
-            if row['automation_status'] == 'available':
-                eligible.append(row)
+            if _recent_unscoped_attempt(
+                database, row['IssueID'], retry_hours
+            ):
+                continue
+            eligible.append(row)
             if len(eligible) >= max(1, int(limit)):
                 break
             continue

@@ -197,8 +197,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   that setting before the startup default row is inserted, avoiding a partial
   schema migration on first deployment.
 - Every automatic upgrade checksum-verifies a private backup before search.
-  Pack results are disabled, the existing library file is not mistaken for a
-  new search result, and the downloaded candidate must pass archive, ComicVine
+  Pack results are disabled unless discovery has validated the pack or a
+  candidate-less deep provider search still needs to inspect legacy aggregate
+  pages. The existing library file is not mistaken for a new search result,
+  and the downloaded candidate must pass archive, ComicVine
   identity, bounded page-count, and measurable image-dimension checks before Mylar's
   atomic file operation can replace the current copy. Rejected candidates
   leave the original in place and restore the issue's Downloaded status.
@@ -338,6 +340,13 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   December. Series, issue number, and all final archive/ComicVine gates remain
   mandatory. Slug reconstruction likewise preserves provider year ranges so
   historical multi-year packs are checked against the real bounded span.
+- Candidate-less upgrade targets receive a bounded deep GetComics search so
+  valid release sections hidden behind aggregate page titles can enter the
+  normal pack route. Once a concrete page is found, the attempt, comparison
+  row, and all mirror outcomes are bound to that page before download. An
+  unsuccessful unscoped search observes the normal candidate retry interval,
+  including after it discovered and adopted a page, so the continuous drain
+  cannot loop on the same aggregate result.
 - Quality upgrade searches consume their already-validated GetComics candidate
   page before any year-scoped catalog lookup or provider search. This keeps
   later-published complete runs from being missed by the issue year and avoids

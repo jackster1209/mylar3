@@ -653,6 +653,43 @@ def test_queue_upgrade_enables_only_a_matched_quality_pack(
     assert queued[0]['allow_packs'] is True
 
 
+def test_queue_upgrade_deep_search_enables_packs_without_catalog_candidate(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    archive = tmp_path / 'extinction-1.cbz'
+    archive.write_bytes(b'current archive')
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Ultimate Extinction','2006','Print')",
+        [str(tmp_path)],
+    )
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'ComicID': '10', 'series': 'Ultimate Extinction',
+            'issue_number': '1', 'year': '2006', 'present': 1,
+            'scan_status': 'ok', 'upgrade_action': 'upgrade_likely',
+            'automation_status': 'not_available', 'available_count': 0,
+        },
+        {'path': str(archive)},
+    )
+    queued = []
+    monkeypatch.setattr(quality.mylar, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(
+        search_queue, 'enqueue_search', lambda item: queued.append(item) or True
+    )
+
+    result = quality.queue_upgrade('123', database)
+
+    assert result['queued'] is True
+    assert queued[0]['allow_packs'] is True
+    attempt = database.selectone(
+        'SELECT candidate_url,state FROM quality_upgrade_attempts'
+    ).fetchone()
+    assert tuple(attempt) == (None, 'searching')
+
+
 def test_queue_upgrade_reuses_safe_completed_pack_extraction(
     tmp_path, monkeypatch
 ):
@@ -889,6 +926,82 @@ def test_automatic_candidates_skip_stale_probably_keep_row():
             'median_short_edge': 2000,
         },
         {'path': '/comics/keeper.cbz'},
+    )
+
+    assert quality.automatic_candidates(database, 3) == []
+
+
+def test_automatic_candidates_include_unsearched_candidate_less_target():
+    database = Database()
+    quality.ensure_schema(database)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '1', 'present': 1, 'available_count': 0,
+            'automation_status': 'not_available',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+        },
+        {'path': '/comics/candidate-less.cbz'},
+    )
+
+    rows = quality.automatic_candidates(database, 3)
+
+    assert [row['IssueID'] for row in rows] == ['1']
+
+
+def test_automatic_candidates_cool_down_unscoped_provider_search():
+    database = Database()
+    quality.ensure_schema(database)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '1', 'present': 1, 'available_count': 0,
+            'automation_status': 'not_available',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+        },
+        {'path': '/comics/candidate-less.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "baseline_path,reason,created_at,finished_at) VALUES("
+        "'1','not_available',NULL,'/comics/candidate-less.cbz',"
+        "'provider search exhausted',?,?)",
+        [quality._now(), quality._now()],
+    )
+
+    assert quality.automatic_candidates(database, 3) == []
+
+    old = (
+        quality.datetime.datetime.now(quality.datetime.timezone.utc)
+        - quality.datetime.timedelta(hours=25)
+    ).isoformat()
+    database.action(
+        'UPDATE quality_upgrade_attempts SET created_at=?,finished_at=?',
+        [old, old],
+    )
+    assert [row['IssueID'] for row in quality.automatic_candidates(
+        database, 3
+    )] == ['1']
+
+
+def test_automatic_candidates_remember_adopted_search_started_unscoped():
+    database = Database()
+    quality.ensure_schema(database)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '1', 'present': 1, 'available_count': 0,
+            'automation_status': 'not_available',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+        },
+        {'path': '/comics/candidate-less.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "baseline_path,baseline_json,reason,created_at,finished_at) VALUES("
+        "'1','not_available','https://getcomics.org/aggregate/',"
+        "'/comics/candidate-less.cbz',?,'provider search exhausted',?,?)",
+        [json.dumps({'candidate_url': None}), quality._now(), quality._now()],
     )
 
     assert quality.automatic_candidates(database, 3) == []
@@ -1734,6 +1847,47 @@ def test_candidate_variant_observation_is_persisted():
     ).fetchone()
     assert attempt['candidate_variant'] == 'HD-Digital'
     assert attempt['candidate_bytes'] == 56 * 1024 * 1024
+
+
+def test_deep_search_adopts_concrete_candidate_and_scopes_paths():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO library_quality(path,IssueID,present,automation_status) "
+        "VALUES('/comics/example.cbz','123',1,'searching')"
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "baseline_path,created_at) VALUES('123','searching',NULL,"
+        "'/comics/example.cbz',?)",
+        [quality._now()],
+    )
+    candidate_url = 'https://getcomics.org/example-1-5/'
+
+    assert quality.record_candidate_options(
+        '123', candidate_url,
+        [{'variant': 'normal', 'size': '50 MB', 'hosts': ['download now']}],
+        database,
+        paths=[{
+            'variant': 'normal', 'size': '50 MB', 'host': 'download now',
+            'link_type': 'GC-Main', 'wrapper_url': 'https://gc/main',
+            'native_supported': True, 'availability_state': 'advertised',
+        }],
+    )
+
+    attempt = database.selectone(
+        'SELECT candidate_url,candidate_provider FROM quality_upgrade_attempts'
+    ).fetchone()
+    library = database.selectone(
+        'SELECT candidate_url,candidate_provider FROM library_quality'
+    ).fetchone()
+    path = database.selectone(
+        'SELECT candidate_url,attempt_id FROM quality_candidate_paths'
+    ).fetchone()
+    assert tuple(attempt) == (candidate_url, 'DDL(GetComics)')
+    assert tuple(library) == (candidate_url, 'DDL(GetComics)')
+    assert path['candidate_url'] == candidate_url.rstrip('/')
+    assert path['attempt_id'] is not None
 
 
 def test_candidate_paths_remain_independent_after_native_route_failure():
