@@ -1,5 +1,7 @@
 from mylar import cmtagmylar
+from types import SimpleNamespace
 import zipfile
+from PIL import Image
 from lib.comictaggerlib.options import Options
 
 
@@ -75,6 +77,54 @@ def test_mislabeled_zip_refuses_to_replace_existing_cbz(tmp_path):
 
     assert cbr.exists()
     assert cbz.read_bytes() == b'existing'
+
+
+def test_rar_fallback_accepts_complete_warning_extract(monkeypatch, tmp_path):
+    cbr = tmp_path / 'Issue 019.cbr'
+    cbr.write_bytes(b'Rar! warning archive')
+    members = ['Issue 019/%03d.jpg' % number for number in range(1, 5)]
+    monkeypatch.setattr(
+        cmtagmylar, '_safe_rar_image_members', lambda path: members
+    )
+
+    def extract(command, **kwargs):
+        destination = command[-1]
+        for member in members:
+            page = tmp_path / 'page.jpg'
+            Image.new('RGB', (4, 4), color='white').save(page)
+            target = cmtagmylar.os.path.join(destination, member)
+            cmtagmylar.os.makedirs(cmtagmylar.os.path.dirname(target), exist_ok=True)
+            cmtagmylar.shutil.copy(page, target)
+        return SimpleNamespace(returncode=3, stdout='Total errors: 8')
+
+    monkeypatch.setattr(cmtagmylar.subprocess, 'run', extract)
+
+    converted = cmtagmylar._fallback_rar_to_cbz(cbr, unrar_cmd='unrar')
+
+    assert converted == str(tmp_path / 'Issue 019.cbz')
+    with zipfile.ZipFile(converted) as archive:
+        assert archive.testzip() is None
+        assert len(archive.namelist()) == 4
+
+
+def test_rar_fallback_rejects_crc_warning(monkeypatch, tmp_path):
+    cbr = tmp_path / 'Issue 019.cbr'
+    cbr.write_bytes(b'Rar! corrupt archive')
+    monkeypatch.setattr(
+        cmtagmylar,
+        '_safe_rar_image_members',
+        lambda path: ['001.jpg', '002.jpg', '003.jpg', '004.jpg'],
+    )
+    monkeypatch.setattr(
+        cmtagmylar.subprocess,
+        'run',
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=3, stdout='CRC failed in 003.jpg'
+        ),
+    )
+
+    assert cmtagmylar._fallback_rar_to_cbz(cbr, unrar_cmd='unrar') is None
+    assert not (tmp_path / 'Issue 019.cbz').exists()
 
 
 def test_comictagger_version_is_cached(monkeypatch):

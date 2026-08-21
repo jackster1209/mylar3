@@ -4446,6 +4446,17 @@ magic_numbers = {
     '7Z' :  bytes([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C])
 }
 
+
+def _embedded_rar_signature(file_path, scan_bytes=4 * 1024 * 1024):
+    """Recognize a bounded self-extracting RAR wrapper."""
+    if not str(file_path).casefold().endswith(('.cbr', '.rar')):
+        return False
+    try:
+        with open(file_path, 'rb') as archive:
+            return magic_numbers['RAR'] in archive.read(scan_bytes)
+    except OSError:
+        return False
+
 def check_file_condition(file_path):
     """ Use magic numbers to confirm a file type, and do some sanity checks for quality of
         the file (CRC checks, etc.)
@@ -4481,7 +4492,10 @@ def check_file_condition(file_path):
             return {'status': False, 'type' : 'ZIP', 'quality': f'Error processing zip compressed file: {e}.'}
 
         return {'status': True, 'type' : 'ZIP', 'quality': 'Good condition.'}
-    elif header.startswith(magic_numbers['RAR']):
+    elif (
+        header.startswith(magic_numbers['RAR'])
+        or _embedded_rar_signature(file_path)
+    ):
         try:
             with rarfile.RarFile(file_path, mode='r') as rarf:
                 test_result = rarf.testrar()

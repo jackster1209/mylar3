@@ -689,6 +689,29 @@ def test_where_am_i(monkeypatch, expected_output, ignore_host_return, ENABLE_HTT
 # updateComicLocation
 # cleanhtml
 # checkthepub
+def test_check_file_condition_accepts_valid_sfx_rar(monkeypatch, tmp_path):
+    archive = tmp_path / 'Issue 035.cbr'
+    archive.write_bytes(b'MZP\x00stub' + helpers.magic_numbers['RAR'] + b'payload')
+
+    class RarArchive:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def testrar(self):
+            return None
+
+    monkeypatch.setattr(helpers.rarfile, 'RarFile', lambda *args, **kwargs: RarArchive())
+
+    result = helpers.check_file_condition(str(archive))
+
+    assert result == {
+        'status': True, 'type': 'RAR', 'quality': 'Good condition.'
+    }
+
+
 # annual_update
 # latestdate_fix
 # upgrade_dynamic

@@ -9,10 +9,13 @@ import glob
 import shlex
 import platform
 import shutil
+import tempfile
 import time
 import zipfile
 import subprocess
 import xml.etree.ElementTree as ET
+import rarfile
+from PIL import Image
 from packaging.version import parse as parse_version
 from subprocess import CalledProcessError, check_output
 import mylar
@@ -101,6 +104,110 @@ def _normalize_mislabeled_zip(filepath):
         )
     os.rename(filepath, cbz_path)
     return cbz_path
+
+
+_RAR_IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.gif', '.webp', '.avif')
+_RAR_FATAL_OUTPUT = (
+    'crc failed', 'checksum error', 'unexpected end of archive',
+    'data error', 'packed data checksum error',
+)
+
+
+def _safe_rar_image_members(filepath):
+    """Return bounded image members only when every RAR path is safe."""
+    members = []
+    with rarfile.RarFile(filepath, mode='r') as archive:
+        for info in archive.infolist():
+            name = str(info.filename or '').replace('\\', '/')
+            parts = [part for part in name.split('/') if part not in ('', '.')]
+            if (
+                name.startswith('/')
+                or any(part == '..' for part in parts)
+                or (parts and ':' in parts[0])
+            ):
+                raise ValueError('unsafe RAR member path: %s' % name)
+            if not info.is_dir() and name.casefold().endswith(
+                _RAR_IMAGE_EXTENSIONS
+            ):
+                members.append(name)
+    return members
+
+
+def _fallback_rar_to_cbz(filepath, unrar_cmd=None):
+    """Convert a fully decodable RAR when ComicTagger rejects its wrapper.
+
+    Some otherwise valid comic RARs use an SFX prefix or return a warning code
+    for legacy filename encoding.  Accept those only when every advertised
+    page is safely extracted and fully decoded, then atomically publish a CBZ.
+    """
+    filepath = str(filepath)
+    if not filepath.casefold().endswith('.cbr') or not os.path.isfile(filepath):
+        return None
+    try:
+        expected_images = _safe_rar_image_members(filepath)
+    except (OSError, rarfile.Error, ValueError):
+        return None
+    if len(expected_images) < 4:
+        return None
+
+    command = (
+        unrar_cmd
+        or getattr(mylar.CONFIG, 'UNRAR_CMD', None)
+        or shutil.which('unrar')
+    )
+    if not command:
+        return None
+
+    parent = os.path.dirname(filepath)
+    extraction_root = tempfile.mkdtemp(prefix='mylar_rar_', dir=parent)
+    cbz_path = os.path.splitext(filepath)[0] + '.cbz'
+    temporary_cbz = cbz_path + '.tmp'
+    try:
+        if os.path.lexists(cbz_path) or os.path.lexists(temporary_cbz):
+            return None
+        result = subprocess.run(
+            [str(command), 'x', '-o+', '-p-', filepath, extraction_root + os.sep],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
+        output = str(result.stdout or '').casefold()
+        if (
+            result.returncode not in (0, 3)
+            or any(message in output for message in _RAR_FATAL_OUTPUT)
+        ):
+            return None
+
+        extracted_images = []
+        for root, _, filenames in os.walk(extraction_root):
+            for filename in filenames:
+                path = os.path.join(root, filename)
+                if not path.casefold().endswith(_RAR_IMAGE_EXTENSIONS):
+                    continue
+                try:
+                    with Image.open(path) as image:
+                        image.verify()
+                except Exception:
+                    return None
+                extracted_images.append(path)
+        if len(extracted_images) != len(expected_images):
+            return None
+
+        with zipfile.ZipFile(
+            temporary_cbz, mode='w', compression=zipfile.ZIP_DEFLATED
+        ) as archive:
+            for path in sorted(extracted_images):
+                archive.write(path, os.path.relpath(path, extraction_root))
+        with zipfile.ZipFile(temporary_cbz, mode='r') as archive:
+            if archive.testzip() is not None:
+                return None
+        os.replace(temporary_cbz, cbz_path)
+        return cbz_path
+    finally:
+        if os.path.exists(temporary_cbz):
+            os.unlink(temporary_cbz)
+        shutil.rmtree(extraction_root, ignore_errors=True)
 
 
 def _metadata_value(value):
@@ -584,6 +691,18 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
                     tidyup(og_filepath, new_filepath, new_folder, manualmeta)
                     return 'corrupt'
                 else:
+                    fallback_path = _fallback_rar_to_cbz(filepath)
+                    if fallback_path is not None:
+                        logger.info(
+                            '%s[COMIC-TAGGER][CBR-TO-CBZ] Validated fallback '
+                            'conversion completed: %s'
+                            % (module, os.path.basename(fallback_path))
+                        )
+                        filepath = fallback_path
+                        new_filepath = fallback_path
+                        filename = os.path.basename(fallback_path)
+                        os.chmod(filepath, original_perms)
+                        continue
                     logger.fdebug('out: %s' % (out,))
                     logger.fdebug('filename: %s' % (filename,))
                     cbz_message = 'Failed to convert cbr to cbz - check permissions on folder %s and/or the location where Mylar is trying to tag the files from.' % mylar.CONFIG.CACHE_DIR
