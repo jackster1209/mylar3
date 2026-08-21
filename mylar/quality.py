@@ -454,6 +454,28 @@ def _recent_measured_rejection(database, issueid, candidate_url):
     return False
 
 
+def _recent_cached_content_failure(database, issueid, candidate_url):
+    """Return whether this release's cached content lacked the target issue."""
+    cutoff = datetime.datetime.now(
+        datetime.timezone.utc
+    ) - datetime.timedelta(days=30)
+    rows = database.select(
+        "SELECT reason,finished_at FROM quality_upgrade_attempts WHERE "
+        "IssueID=? AND state='download_failed' AND "
+        "RTRIM(candidate_url,'/')=? ORDER BY id DESC",
+        [str(issueid), str(candidate_url or '').rstrip('/')],
+    )
+    for attempt in rows:
+        if 'post-processing found no matching issue' not in str(
+            attempt['reason'] or ''
+        ):
+            continue
+        finished = _parse_timestamp(attempt['finished_at'])
+        if finished is None or finished >= cutoff:
+            return True
+    return False
+
+
 def _recent_unscoped_attempt(database, issueid, cooldown_hours):
     """Return whether a candidate-less provider search is still cooling down."""
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -1995,6 +2017,10 @@ def automatic_candidates(database=None, limit=3):
             cached_pack = _cached_pack_extraction(
                 database, candidate_url, row['issue_number']
             )
+            if cached_pack and _recent_cached_content_failure(
+                database, row['IssueID'], candidate_url
+            ):
+                continue
             if not recovery and not cached_pack:
                 continue
         elif row['automation_status'] == 'cooldown':

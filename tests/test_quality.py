@@ -1191,6 +1191,36 @@ def test_cached_pack_does_not_bypass_measured_rejection(monkeypatch):
     assert quality.automatic_candidates(database, 3) == []
 
 
+def test_cached_pack_does_not_repeat_missing_member_failure(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://getcomics.org/aggregate/'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '8', 'ComicID': '10', 'issue_number': '8',
+            'present': 1, 'available_count': 1,
+            'automation_status': 'download_failed',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+            'candidate_url': candidate_url,
+        },
+        {'path': '/comics/8.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_variant,baseline_path,reason,created_at,finished_at) VALUES("
+        "'8','download_failed',?,'normal','/comics/8.cbz',"
+        "'post-processing found no matching issue in the downloaded archive',"
+        "?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+    monkeypatch.setattr(
+        quality, '_cached_pack_extraction', lambda *args: {'path': '/cache/pack'}
+    )
+
+    assert quality.automatic_candidates(database, 3) == []
+
+
 def test_discovery_clears_inactive_and_storyarc_candidate_metadata():
     database = Database()
     quality.ensure_schema(database)

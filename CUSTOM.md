@@ -368,7 +368,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   post-processing without recovery racing it.
   Cached extraction bypasses transport failures only; a member that was
   downloaded and definitively rejected by measured quality or identity gates
-  remains suppressed for the normal monthly recheck window.
+  remains suppressed for the normal monthly recheck window. The same applies
+  when post-processing proves the cached extraction contains no matching
+  member, preventing that content failure from becoming a rapid retry loop.
 - Quality upgrade searches consume their already-validated GetComics candidate
   page before any year-scoped catalog lookup or provider search. This keeps
   later-published complete runs from being missed by the issue year and avoids
