@@ -36,7 +36,15 @@ from concurrent.futures import ThreadPoolExecutor
 import mylar
 from remotezip import RemoteZip
 from operator import itemgetter
-from mylar import db, logger, helpers, search_filer, filechecker, provider_catalog
+from mylar import (
+    db,
+    logger,
+    helpers,
+    search_filer,
+    filechecker,
+    provider_catalog,
+    provider_transport,
+)
 from mylar.downloaders.jdownloader2 import JDownloader2
 from mylar.release_identity import normalize_issue, normalize_series
 
@@ -215,13 +223,7 @@ def _jd2_priority_key(site):
 
 def _rate_limit_retry_after(response, default=120):
     """Return a bounded cooldown for a throttled HTTP response."""
-    try:
-        return max(
-            30,
-            min(int(response.headers.get('Retry-After', default)), 900),
-        )
-    except (AttributeError, TypeError, ValueError):
-        return default
+    return provider_transport.retry_after(response, default=default)
 
 
 def _iter_byte_ranges(start, total, segment_size=_DIRECT_DOWNLOAD_SEGMENT_SIZE):
@@ -248,6 +250,7 @@ def _write_bounded_range(
         progress_started = time.monotonic()
         progress_bytes = 0
         try:
+            provider_transport.wait(link)
             with session.get(
                 link,
                 verify=True,
@@ -256,6 +259,10 @@ def _write_bounded_range(
                 timeout=(30, 30),
             ) as segment:
                 if segment.status_code == 429:
+                    provider_transport.defer(
+                        getattr(segment, 'url', None) or link,
+                        _rate_limit_retry_after(segment),
+                    )
                     segment.raise_for_status()
                 if 500 <= segment.status_code <= 599:
                     raise requests.exceptions.ConnectionError(
@@ -1408,12 +1415,18 @@ def inspect_release_paths(candidate_url, session=None, headers=None, timeout=20)
     checked_at = _availability_timestamp()
     try:
         try:
-            response = request_session.get(
+            coordinated = provider_transport.coordinated_get(
+                request_session,
                 candidate_url,
+                session_factory=requests.Session,
+                close_stale=own_session,
                 headers=headers,
                 timeout=(timeout, timeout),
                 stream=True,
             )
+            request_session = coordinated['session']
+            own_session = own_session or coordinated['fresh']
+            response = coordinated['response']
         except requests.RequestException as error:
             return {
                 'success': False,
@@ -3609,6 +3622,18 @@ class GC(object):
                 logger.warn('[JD2] Unable to initialize helper: %s', err)
                 self.jd2 = None
 
+    def _get(self, url, **kwargs):
+        """Issue one host-coordinated GET and retain any clean session."""
+        coordinated = provider_transport.coordinated_get(
+            self.session,
+            url,
+            session_factory=requests.Session,
+            block=False,
+            **kwargs
+        )
+        self.session = coordinated['session']
+        return coordinated['response']
+
     def search(self,is_info=None):
 
         self.cookie_receipt()
@@ -4111,6 +4136,12 @@ class GC(object):
                     prefer_pack=prefer_pack,
                 )
 
+        except provider_transport.HostCooldown as error:
+            from mylar.search import TransientSearchError
+            raise TransientSearchError(
+                error.retry_after,
+                'GetComics host cooldown is still active',
+            )
         except requests.exceptions.Timeout as e:
             logger.warn(
                 'Timeout occured fetching data from DDL: %s' % e
@@ -4406,7 +4437,7 @@ class GC(object):
         for slug in dict.fromkeys(direct_slugs):
             for category in categories:
                 url = '%s/%s/%s/' % (self.url.rstrip('/'), category, slug)
-                response = self.session.get(
+                response = self._get(
                     url,
                     verify=True,
                     headers=self.headers,
@@ -4531,7 +4562,7 @@ class GC(object):
             if inspected > 8:
                 break
 
-            response = self.session.get(
+            response = self._get(
                 url,
                 verify=True,
                 headers=self.headers,
@@ -4637,7 +4668,7 @@ class GC(object):
         for slug in _direct_collected_slugs(comicname, year, booktype):
             for category in ('other-comics', 'marvel', 'dc'):
                 url = '%s/%s/%s/' % (self.url.rstrip('/'), category, slug)
-                response = self.session.get(
+                response = self._get(
                     url,
                     verify=True,
                     headers=self.headers,
@@ -4710,7 +4741,7 @@ class GC(object):
             return
         comicname = self.query.get('comicname')
         series_year = (is_info or {}).get('SeriesYear') or self.query.get('year')
-        response = self.session.get(
+        response = self._get(
             '%s/wp-json/wp/v2/search' % self.url.rstrip('/'),
             params={
                 'search': '%s %s' % (comicname, series_year),
@@ -4786,7 +4817,7 @@ class GC(object):
         for url in _indexed_collection_source_urls(
             comicname, self.query.get('year')
         ):
-            response = self.session.get(
+            response = self._get(
                 url,
                 verify=True,
                 headers=self.headers,
@@ -4891,7 +4922,7 @@ class GC(object):
             return
 
         for url in _weekly_pack_source_urls(is_info):
-            response = self.session.get(
+            response = self._get(
                 url, verify=True, headers=self.headers, timeout=(30, 30)
             )
             if response.status_code != 200:
@@ -4990,7 +5021,7 @@ class GC(object):
                 if download.get('site') not in ('pixeldrain', 'download now'):
                     continue
                 try:
-                    redirect = self.session.get(
+                    redirect = self._get(
                         download['links'],
                         verify=True,
                         headers=self.headers,
@@ -5197,7 +5228,7 @@ class GC(object):
             return
 
         for url in _fcbd_collection_source_urls(comicname, year):
-            response = self.session.get(
+            response = self._get(
                 url,
                 verify=True,
                 headers=self.headers,
@@ -5249,55 +5280,38 @@ class GC(object):
 
         self.cookie_receipt()
         #logger.fdebug('session cookies: %s' % (self.session.cookies,))
-        t = self.session.get(
+        coordinated = provider_transport.coordinated_get(
+            self.session,
             link,
+            session_factory=requests.Session,
             verify=True,
             headers=self.headers,
             stream=True,
-           timeout=(30,30)
+            timeout=(30, 30),
         )
+        self.session = coordinated['session']
+        t = coordinated['response']
 
-        if t.status_code == 429:
-            retry_after = _rate_limit_retry_after(t)
-            proxies = dict(getattr(self.session, 'proxies', {}) or {})
-            t.close()
-
-            # Cloudflare can throttle one persistent connection or session
-            # while accepting the same public release page immediately from
-            # a fresh connection.  Retry once without carrying session state
-            # before deferring the durable acquisition job.  A second failure
-            # still honors the original Retry-After value.
-            close_session = getattr(self.session, 'close', None)
-            if callable(close_session):
-                close_session()
-            self.session = requests.Session()
-            if proxies:
-                self.session.proxies.update(proxies)
-            retry = self.session.get(
-                link,
-                verify=True,
-                headers=self.headers,
-                stream=True,
-                timeout=(30,30)
+        if coordinated['fresh'] and t.status_code == 200:
+            logger.info(
+                '[DDL-RATE-LIMIT] Fresh release-page session succeeded '
+                'after the persistent session was throttled.'
             )
-            if retry.status_code == 200:
-                logger.info(
-                    '[DDL-RATE-LIMIT] Fresh release-page session succeeded '
-                    'after the persistent session was throttled.'
-                )
-                t = retry
-            else:
-                retry.close()
-                logger.warn(
-                    '[DDL-RATE-LIMIT] GetComics throttled release-page loading. '
-                    'Preserving any prior cache and retrying in %s seconds.',
-                    retry_after,
-                )
-                return {
-                    'success': False,
-                    'transient': True,
-                    'retry_after': retry_after,
-                }
+        if t.status_code == 429:
+            retry_after = coordinated['retry_after'] or _rate_limit_retry_after(t)
+            t.close()
+            logger.warn(
+                '[DDL-RATE-LIMIT] GetComics throttled release-page loading. '
+                'Preserving any prior cache and retrying in %s seconds.',
+                retry_after,
+            )
+            return {
+                'success': False,
+                'transient': True,
+                'retry_after': retry_after,
+                'shared_cooldown': False,
+                'throttle_key': coordinated['throttle_key'],
+            }
         if t.status_code != 200:
             logger.warn(
                 '[DDL] Unable to load release page %s (HTTP %s).',
@@ -5326,7 +5340,7 @@ class GC(object):
             else:
                 logger.fdebug('[PROVIDER-SEARCH-DELAY][DDL] Last search page fetch took place %s seconds ago. We\'re clear...' % (int(diff)))
 
-            gc_page = self.session.get(
+            gc_page = self._get(
                 next_url + '/',
                 params={'s': queryline},
                 verify=True,
@@ -6884,57 +6898,47 @@ class GC(object):
                     )
                     self.headers['Range'] = 'bytes=%d-' % resume
 
-                fresh_direct_response = False
-                t = self.session.get(
+                coordinated = provider_transport.coordinated_get(
+                    self.session,
                     link,
+                    session_factory=requests.Session,
                     verify=True,
                     headers=self.headers,
                     stream=True,
-                    timeout=(30,30)
+                    timeout=(30, 30),
                 )
+                self.session = coordinated['session']
+                t = coordinated['response']
+                fresh_direct_response = bool(coordinated['fresh'])
 
-                if t.status_code == 429:
-                    retry_after = _rate_limit_retry_after(t)
-                    proxies = dict(getattr(self.session, 'proxies', {}) or {})
-                    t.close()
-                    close_session = getattr(self.session, 'close', None)
-                    if callable(close_session):
-                        close_session()
-                    self.session = requests.Session()
-                    if proxies:
-                        self.session.proxies.update(proxies)
-                    retry = self.session.get(
-                        link,
-                        verify=True,
-                        headers=self.headers,
-                        stream=True,
-                        timeout=(30,30)
+                if fresh_direct_response and t.status_code in (200, 206):
+                    logger.info(
+                        '[DDL-RATE-LIMIT] Fresh direct-download session '
+                        'succeeded after the persistent session was throttled.'
                     )
-                    if retry.status_code in (200, 206):
-                        logger.info(
-                            '[DDL-RATE-LIMIT] Fresh direct-download session '
-                            'succeeded after the persistent session was '
-                            'throttled.'
-                        )
-                        t = retry
-                        fresh_direct_response = True
-                    else:
-                        retry.close()
-                        logger.warn(
-                            '[DDL-RATE-LIMIT] GetComics returned HTTP 429. '
-                            'Pausing direct-download workers for %s seconds '
-                            'without failing or rotating the queued item.',
-                            retry_after,
-                        )
-                        mylar.DDL_LOCK = False
-                        return {
-                            'success': False,
-                            'filename': filename,
-                            'path': None,
-                            'link_type': link_type,
-                            'transient': True,
-                            'retry_after': retry_after,
-                        }
+                if t.status_code == 429:
+                    retry_after = (
+                        coordinated['retry_after']
+                        or _rate_limit_retry_after(t)
+                    )
+                    t.close()
+                    logger.warn(
+                        '[DDL-RATE-LIMIT] GetComics returned HTTP 429. '
+                        'Deferring this host for %s seconds without failing '
+                        'or rotating the queued item.',
+                        retry_after,
+                    )
+                    mylar.DDL_LOCK = False
+                    return {
+                        'success': False,
+                        'filename': filename,
+                        'path': None,
+                        'link_type': link_type,
+                        'transient': True,
+                        'retry_after': retry_after,
+                        'shared_cooldown': False,
+                        'throttle_key': coordinated['throttle_key'],
+                    }
 
                 # Some GetComics "Download Now" links redirect to a
                 # PixelDrain HTML landing page even though the archive itself
@@ -6950,7 +6954,7 @@ class GC(object):
                     )
                     t.close()
                     link = pixeldrain_api
-                    t = self.session.get(
+                    t = self._get(
                         link,
                         verify=True,
                         headers=self.headers,
@@ -7028,7 +7032,7 @@ class GC(object):
                         if retry_link != link:
                             t.close()
                             link = retry_link
-                            t = self.session.get(
+                            t = self._get(
                                 link,
                                 verify=True,
                                 headers=self.headers,
@@ -7186,10 +7190,14 @@ class GC(object):
             status_code = getattr(e.response, 'status_code', None)
             if status_code == 429:
                 retry_after = _rate_limit_retry_after(e.response)
+                throttle_key = provider_transport.host_key(
+                    getattr(e.response, 'url', None) or link
+                )
+                provider_transport.defer(throttle_key, retry_after)
                 logger.warn(
-                    '[DDL-RATE-LIMIT] GetComics returned HTTP 429. Pausing '
-                    'direct-download workers for %s seconds without failing '
-                    'or rotating the queued item.',
+                    '[DDL-RATE-LIMIT] GetComics returned HTTP 429. Deferring '
+                    'this host for %s seconds without failing or rotating the '
+                    'queued item.',
                     retry_after,
                 )
                 mylar.DDL_LOCK = False
@@ -7200,6 +7208,8 @@ class GC(object):
                     'link_type': link_type,
                     'transient': True,
                     'retry_after': retry_after,
+                    'shared_cooldown': False,
+                    'throttle_key': throttle_key,
                 }
             logger.error('[ERROR] %s' % e)
             mylar.DDL_LOCK = False

@@ -28,7 +28,7 @@ def _search_job_key(item):
     )
 
 
-def enqueue_search(item, work_queue=None):
+def enqueue_search(item, work_queue=None, database=None):
     """Reserve and enqueue one acquisition search, rejecting active duplicates."""
     supplied_queue = work_queue is not None
     work_queue = work_queue or mylar.SEARCH_QUEUE
@@ -40,6 +40,7 @@ def enqueue_search(item, work_queue=None):
             'acquisition_search',
             payload=queued,
             lease_seconds=3600,
+            database=database,
         )
     except Exception as error:
         # Startup migrations guarantee the table in production. Keeping this
@@ -49,9 +50,9 @@ def enqueue_search(item, work_queue=None):
     if reservation is None:
         logger.info('[SEARCH-QUEUE] Active duplicate rejected for %s.', job_key)
         return False
-    if reservation.get('owner') and not supplied_queue:
+    if reservation.get('owner') and (not supplied_queue or database is not None):
         dispatched = job_manager.dispatch(
-            reservation['job_key'], reservation['owner']
+            reservation['job_key'], reservation['owner'], database=database
         )
         if dispatched is None:
             logger.warn(
@@ -124,6 +125,30 @@ def resume_search_jobs(work_queue=None, database=None, now=None):
         timer.start()
         resumed += 1
     return resumed
+
+
+def resume_due_search_jobs(work_queue=None, database=None, now=None, limit=100):
+    """Dispatch only acquisition jobs whose durable retry boundary is due.
+
+    The periodic queue reconciler uses this path instead of creating a new
+    timer for every future retry on each pass.  ``dispatch`` remains the final
+    ownership gate, so concurrent scheduler runs cannot hand off one job twice.
+    """
+    work_queue = work_queue or mylar.SEARCH_QUEUE
+    database = database or db.DBConnection()
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    stamp = current.isoformat()
+    rows = database.select(
+        "SELECT job_key FROM background_jobs "
+        "WHERE job_type='acquisition_search' AND state='queued' "
+        "AND (available_at IS NULL OR available_at<=?) "
+        "ORDER BY priority DESC, requested_at ASC LIMIT ?",
+        [stamp, max(1, min(1000, int(limit)))],
+    )
+    return sum(
+        int(_dispatch_persisted(row['job_key'], work_queue, database))
+        for row in rows
+    )
 
 
 def _start_search_job(item):

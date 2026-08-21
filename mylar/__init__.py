@@ -40,7 +40,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 import cherrypy
 
-from mylar import logger, versioncheckit, rsscheckit, searchit, weeklypullit, PostProcessor, updater, helpers, sabnzbd, db_maintenance, job_manager
+from mylar import logger, versioncheckit, rsscheckit, searchit, weeklypullit, PostProcessor, updater, helpers, sabnzbd, db_maintenance, job_manager, queue_recovery
 from mylar.queues import (
     audit_stuck_downloads,
     ddl_downloader,
@@ -606,6 +606,16 @@ def start():
                 next_run_time=datetime.datetime.utcnow() + timedelta(minutes=5),
                 trigger=IntervalTrigger(minutes=15, timezone='UTC'),
                 replace_existing=True,
+            )
+            SCHED.add_job(
+                func=queue_recovery.run_self_heal,
+                id='acquisition_self_heal',
+                name='Acquisition Queue Self-Heal',
+                next_run_time=datetime.datetime.utcnow() + timedelta(minutes=5),
+                trigger=IntervalTrigger(minutes=5, timezone='UTC'),
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
             )
             if CONFIG.ENABLE_DDL and CONFIG.ENABLE_GETCOMICS:
                 SCHED.add_job(

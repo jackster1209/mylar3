@@ -5,10 +5,18 @@ from types import SimpleNamespace
 from unittest import mock
 
 import requests
+import pytest
 
 import mylar
-from mylar import getcomics
+from mylar import getcomics, provider_transport
 from mylar.queues import ddl
+
+
+@pytest.fixture(autouse=True)
+def _reset_provider_transport():
+    provider_transport.reset()
+    yield
+    provider_transport.reset()
 
 
 def test_ddl_worker_count_defaults_to_one(monkeypatch):
@@ -30,8 +38,8 @@ def test_ddl_worker_count_rejects_invalid_values(monkeypatch):
 
 def test_rate_limit_backoff_only_extends(monkeypatch):
     now = [100.0]
-    monkeypatch.setattr(ddl.time, 'monotonic', lambda: now[0])
-    monkeypatch.setattr(ddl, '_RATE_LIMIT_UNTIL', 0.0)
+    provider_transport.reset()
+    monkeypatch.setattr(provider_transport, '_MONOTONIC', lambda: now[0])
 
     assert ddl._extend_rate_limit_backoff(60) == 160.0
     now[0] = 120.0
@@ -307,10 +315,18 @@ def test_transient_download_is_requeued_without_link_rotation(monkeypatch):
     monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
     monkeypatch.setattr(ddl.logger, 'info', lambda *args, **kwargs: None)
     monkeypatch.setattr(ddl.logger, 'warn', lambda *args, **kwargs: None)
-    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda: None)
+    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda *args: None)
     cooldowns = []
     monkeypatch.setattr(
-        ddl, '_extend_rate_limit_backoff', lambda seconds: cooldowns.append(seconds)
+        ddl,
+        '_extend_rate_limit_backoff',
+        lambda seconds, *args: cooldowns.append(seconds),
+    )
+    scheduled = []
+    monkeypatch.setattr(
+        ddl,
+        '_schedule_item_retry',
+        lambda q, queued, seconds: scheduled.append((queued, seconds)),
     )
     monkeypatch.setattr(
         ddl.getcomics,
@@ -330,7 +346,7 @@ def test_transient_download_is_requeued_without_link_rotation(monkeypatch):
     ddl._ddl_worker(work_queue, {})
 
     assert cooldowns == [90]
-    assert work_queue.get_nowait() == item
+    assert scheduled == [(item, 90)]
     assert fake_db.upserts[-1][1]['status'] == 'Queued'
 
 
@@ -360,8 +376,8 @@ def test_host_limited_download_does_not_pause_other_workers(monkeypatch):
     monkeypatch.setattr(ddl.mylar, 'DDL_LOCK', False)
     monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
     monkeypatch.setattr(ddl.logger, 'warn', lambda *args, **kwargs: None)
-    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda: None)
-    monkeypatch.setattr(ddl, '_extend_rate_limit_backoff', lambda seconds: (_ for _ in ()).throw(AssertionError('global cooldown')))
+    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda *args: None)
+    monkeypatch.setattr(ddl, '_extend_rate_limit_backoff', lambda seconds, *args: (_ for _ in ()).throw(AssertionError('global cooldown')))
     monkeypatch.setattr(ddl, '_schedule_item_retry', lambda q, queued, seconds: scheduled.append((queued, seconds)))
     monkeypatch.setattr(ddl.mega, 'MegaNZ', lambda: SimpleNamespace(ddl_download=lambda *args: {
         'success': False, 'filename': None, 'path': None,
@@ -425,8 +441,8 @@ def test_failed_download_tracks_exact_candidate_for_mirror_rotation(
     monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
     monkeypatch.setattr(ddl.logger, 'info', lambda *args, **kwargs: None)
     monkeypatch.setattr(ddl.logger, 'fdebug', lambda *args, **kwargs: None)
-    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda: None)
-    monkeypatch.setattr(ddl, '_rate_limit_backoff_remaining', lambda: 0)
+    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda *args: None)
+    monkeypatch.setattr(ddl, '_rate_limit_backoff_remaining', lambda *args: 0)
     monkeypatch.setattr(
         ddl,
         '_download_getcomics_item',
@@ -647,11 +663,11 @@ def test_release_page_429_preserves_cached_html(monkeypatch, tmp_path):
 
     result = gc.loadsite('release', 'https://getcomics.example/release')
 
-    assert result == {
-        'success': False,
-        'transient': True,
-        'retry_after': 75,
-    }
+    assert result['success'] is False
+    assert result['transient'] is True
+    assert result['retry_after'] == 75
+    assert result['shared_cooldown'] is False
+    assert result['throttle_key'] == 'getcomics.example'
     assert cached.read_text() == 'valid prior release page'
 
 

@@ -12,6 +12,7 @@ from .nzb import cdh_monitor, nzb_monitor
 from .postprocess import postprocess_main
 from .search import (
     resume_exact_member_backfills,
+    resume_due_search_jobs,
     resume_search_jobs,
     search_queue,
 )
@@ -28,6 +29,7 @@ __all__ = [
     "postprocess_main",
     "search_queue",
     "resume_search_jobs",
+    "resume_due_search_jobs",
     "resume_exact_member_backfills",
     "worker_main",
     "nzb_monitor",

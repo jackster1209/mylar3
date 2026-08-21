@@ -5,7 +5,13 @@ import json
 import os
 
 import mylar
-from mylar import db, performance, provider_outcomes, queue_recovery
+from mylar import (
+    db,
+    performance,
+    provider_outcomes,
+    provider_transport,
+    queue_recovery,
+)
 
 
 ACTIVE_JOB_STATES = ("queued", "dispatched", "running")
@@ -133,6 +139,23 @@ def _watchdog_status():
         "next_run": next_run.isoformat() if next_run is not None else None,
         "interval_minutes": 15,
         "stuck_after_minutes": 120,
+    }
+
+
+def _self_heal_status():
+    scheduler = getattr(mylar, 'SCHED', None)
+    job = None
+    if scheduler is not None:
+        try:
+            job = scheduler.get_job('acquisition_self_heal')
+        except Exception:
+            pass
+    next_run = getattr(job, 'next_run_time', None) if job is not None else None
+    return {
+        'status': 'running' if next_run is not None else 'missing',
+        'next_run': next_run.isoformat() if next_run is not None else None,
+        'interval_minutes': 5,
+        'stranded_after_minutes': 30,
     }
 
 
@@ -303,6 +326,14 @@ def _build_verdict(data, now=None):
         _signal(signals, "yellow", "Pull List", "Pull List needs attention", warning)
     if data["watchdog"].get("status") != "running":
         _signal(signals, "yellow", "Watchdog", "The stuck-download watchdog is missing", "Mylar cannot proactively alert on stalled DDL work.")
+    if data['self_heal'].get('status') != 'running':
+        _signal(
+            signals,
+            'yellow',
+            'Recovery',
+            'The acquisition self-healer is missing',
+            'Provably orphaned DDL work will require manual recovery.',
+        )
     for table in ("issues", "annuals"):
         failed = int(data["current_issues"][table].get("Failed") or 0)
         if failed:
@@ -417,7 +448,9 @@ def snapshot(database=None, now=None):
         "pull": _pull_status(database, current),
         "storage": _storage_status(),
         "watchdog": _watchdog_status(),
+        "self_heal": _self_heal_status(),
         "recovery": recovery,
+        "provider_throttles": provider_transport.snapshot(),
         "performance": _compact_performance(database, current),
     }
     data["verdict"] = _build_verdict(data, current)

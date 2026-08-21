@@ -90,6 +90,12 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   connection-specific 429 loops without blocking the worker or turning a
   source outage into a false not-found result. A recovered direct response is
   streamed immediately instead of being discarded for a second range request.
+- Provider HTTP starts share one host-scoped coordinator across discovery,
+  release-page inspection, redirects, and native downloads. Repeated HTTP 429s
+  open a bounded circuit breaker only for that hostname, increase request
+  spacing adaptively, and preserve the provider's `Retry-After` boundary.
+  Healthy mirror hosts continue immediately, while one stale session receives
+  exactly one clean-session retry before the host cooldown is applied.
 - Pack-enabled Wanted scans seed the oldest gap in each series, prefer an exact
   provider-indexed range before probing one issue at a time, and automatically
   advance after each successful post-process. A terminal provider miss or an
@@ -645,6 +651,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   history; jobs and issues open readable transition/provider/validation
   drill-downs instead of raw JSON. The prior `/acquisition` route remains a
   compatibility entry point, and a navbar status dot links to `/health`.
+  The snapshot also reports the five-minute self-heal scheduler and current
+  host-scoped provider cooldowns.
 - Route and SQL aggregates persist p50, p95, and p99 latency, route error
   counts, and current-versus-prior 24-hour comparisons. The Health view keeps
   high-percentile outliers visible even when average response time looks fast.
@@ -743,6 +751,15 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Stranded-issue detection matches the exact durable `acquire:<IssueID>` job
   key instead of searching arbitrary JSON payload substrings, preventing an
   unrelated longer IssueID from hiding an actionable Snatched issue.
+- A five-minute acquisition self-healer reclaims stale running or dispatched
+  durable leases while leaving intentionally delayed queued jobs at their
+  persisted wake-up time. An aged DDL `Snatched` issue or annual is restored to
+  `Wanted` and immediately redispatched only when it has no active DDL row, no
+  completed download awaiting post-processing, and no live acquisition owner.
+  The recovery is appended to the acquisition decision history. Latest
+  provider misses are likewise reawakened only after their stored retry
+  boundary expires, with at most one issue per series queued on each pass so
+  pack-enabled series cannot fan out duplicate work.
 - Provider misses and transient failures persist per canonical release identity,
   provider, and search mode. Automatic searches respect retry boundaries while
   manual searches can override them.
@@ -786,6 +803,12 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - End-to-end acquisition fixtures and route performance budgets cover numbered
   annuals, stable job ownership, provider outcomes, final validation, cached
   Pull List rendering, and asynchronous Search behavior.
+- Fault-injection coverage exercises stale and delayed leases, orphaned DDL
+  snatches, active/completed-download safety boundaries, expired provider
+  cooldowns, real HTTP 429 responses, clean-session recovery, and host-isolated
+  circuit breaking. Existing interrupted-range, missing-pack-member, and
+  restart-recovery scenarios remain part of the same acquisition regression
+  surface.
 
 ## Build and deployment
 
