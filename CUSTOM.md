@@ -725,8 +725,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   longer create separate identities.
 - A download cannot become `Downloaded` until archive integrity, page presence,
   issue number, series, and ComicVine IssueID checks pass when metadata is
-  enabled. A failed gate closes both the issue and snatch state as `Failed` and
-  records the exact reason.
+  enabled. ZIP payloads mislabeled by releases as `.cbr` are atomically
+  normalized to `.cbz` before metadata tagging, while real RAR archives retain
+  the normal ComicTagger conversion path. A failed gate closes both the issue
+  and snatch state as `Failed` and records the exact reason.
 - The final publication gate now rejects cover-only archives, any explicitly
   collected release acquired for a standard issue, implausibly short collected
   editions, and page payloads that exactly duplicate a different

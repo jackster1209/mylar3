@@ -39,6 +39,44 @@ def test_cbz_skips_archive_conversion():
     assert cmtagmylar._requires_archive_conversion('Issue 001.cbr') is True
 
 
+def test_mislabeled_zip_cbr_is_atomically_normalized_to_cbz(tmp_path):
+    cbr = tmp_path / 'Issue 001.CBR'
+    with zipfile.ZipFile(cbr, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+
+    normalized = cmtagmylar._normalize_mislabeled_zip(cbr)
+
+    assert normalized == str(tmp_path / 'Issue 001.cbz')
+    assert not cbr.exists()
+    assert zipfile.is_zipfile(normalized)
+
+
+def test_real_cbr_is_not_renamed(tmp_path):
+    cbr = tmp_path / 'Issue 001.cbr'
+    cbr.write_bytes(b'Rar!\x1a\x07\x00payload')
+
+    assert cmtagmylar._normalize_mislabeled_zip(cbr) == cbr
+    assert cbr.exists()
+
+
+def test_mislabeled_zip_refuses_to_replace_existing_cbz(tmp_path):
+    cbr = tmp_path / 'Issue 001.cbr'
+    with zipfile.ZipFile(cbr, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+    cbz = tmp_path / 'Issue 001.cbz'
+    cbz.write_bytes(b'existing')
+
+    try:
+        cmtagmylar._normalize_mislabeled_zip(cbr)
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError('existing CBZ was not protected')
+
+    assert cbr.exists()
+    assert cbz.read_bytes() == b'existing'
+
+
 def test_comictagger_version_is_cached(monkeypatch):
     calls = []
     monkeypatch.setattr(cmtagmylar, '_comictagger_versions', {})

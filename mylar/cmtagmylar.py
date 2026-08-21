@@ -88,6 +88,21 @@ def _requires_archive_conversion(filename):
     return not str(filename).lower().endswith('.cbz')
 
 
+def _normalize_mislabeled_zip(filepath):
+    """Give a ZIP payload mislabeled as CBR its truthful CBZ extension."""
+    root, extension = os.path.splitext(str(filepath))
+    if extension.lower() != '.cbr' or not zipfile.is_zipfile(filepath):
+        return filepath
+
+    cbz_path = root + '.cbz'
+    if os.path.lexists(cbz_path):
+        raise FileExistsError(
+            'Refusing to replace existing normalized archive: %s' % cbz_path
+        )
+    os.rename(filepath, cbz_path)
+    return cbz_path
+
+
 def _metadata_value(value):
     """Escape one value for ComicTagger's caret-delimited -m syntax."""
     return str(value).replace('^', '^^').replace(',', '^,').replace('=', '^=')
@@ -304,7 +319,14 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
             shutil.copy(filepath, new_filepath)
         else:
             shutil.copy(filepath, new_filepath)
-        filepath = new_filepath
+        filepath = _normalize_mislabeled_zip(new_filepath)
+        if filepath != new_filepath:
+            logger.info(
+                '%s Normalized ZIP payload mislabeled as CBR to %s'
+                % (module, os.path.basename(filepath))
+            )
+            new_filepath = filepath
+            filename = os.path.basename(filepath)
         original_perms = os.stat(filepath).st_mode
     except Exception as e:
         logger.warn('%s Unexpected Error: %s [%s]' % (module, sys.exc_info()[0], e))
