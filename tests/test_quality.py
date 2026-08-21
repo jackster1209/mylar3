@@ -1007,6 +1007,61 @@ def test_automatic_candidates_remember_adopted_search_started_unscoped():
     assert quality.automatic_candidates(database, 3) == []
 
 
+def test_automatic_candidates_serialize_candidate_less_series():
+    database = Database()
+    quality.ensure_schema(database)
+    for issueid, comicid in (('1', 'series-a'), ('2', 'series-a'), ('3', 'series-b')):
+        database.upsert(
+            'library_quality',
+            {
+                'IssueID': issueid, 'ComicID': comicid, 'present': 1,
+                'available_count': 0, 'automation_status': 'not_available',
+                'upgrade_action': 'upgrade_likely',
+                'median_short_edge': 800,
+            },
+            {'path': '/comics/%s.cbz' % issueid},
+        )
+
+    rows = quality.automatic_candidates(database, 3)
+
+    assert [row['IssueID'] for row in rows] == ['1', '3']
+
+
+def test_verified_pack_is_shared_only_with_covered_series_targets():
+    database = Database()
+    quality.ensure_schema(database)
+    for issueid, number in (('7', '7'), ('8', '8'), ('14', '14')):
+        database.upsert(
+            'library_quality',
+            {
+                'IssueID': issueid, 'ComicID': '10', 'issue_number': number,
+                'present': 1, 'available_count': 0,
+                'automation_status': 'not_available',
+                'upgrade_action': 'upgrade_likely',
+            },
+            {'path': '/comics/%s.cbz' % issueid},
+        )
+
+    shared = quality.record_pack_candidate_siblings(
+        '7', 'https://getcomics.info/?p=49819',
+        'The Ultimates #1 - 13 (2002-2004)', 1, 13, database,
+    )
+
+    rows = {
+        row['IssueID']: row for row in database.select(
+            'SELECT IssueID,candidate_url,candidate_title,available_count,'
+            'automation_status FROM library_quality'
+        )
+    }
+    assert shared == 1
+    assert rows['7']['candidate_url'] == 'https://getcomics.info/?p=49819'
+    assert rows['7']['automation_status'] == 'not_available'
+    assert rows['8']['automation_status'] == 'available'
+    assert rows['8']['available_count'] == 1
+    assert rows['8']['candidate_title'] == 'The Ultimates #1 - 13 (2002-2004)'
+    assert rows['14']['candidate_url'] is None
+
+
 def test_discovery_clears_inactive_and_storyarc_candidate_metadata():
     database = Database()
     quality.ensure_schema(database)

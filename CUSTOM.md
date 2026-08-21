@@ -346,7 +346,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   row, and all mirror outcomes are bound to that page before download. An
   unsuccessful unscoped search observes the normal candidate retry interval,
   including after it discovered and adopted a page, so the continuous drain
-  cannot loop on the same aggregate result.
+  cannot loop on the same aggregate result. Candidate-less searches from one
+  tracked series are serialized until their page identity is known. A verified
+  bounded pack is then shared only with covered target issues from that exact
+  ComicID, allowing later members to reuse the completed extraction instead of
+  downloading the same aggregate once per issue.
 - Quality upgrade searches consume their already-validated GetComics candidate
   page before any year-scoped catalog lookup or provider search. This keeps
   later-published complete runs from being missed by the issue year and avoids

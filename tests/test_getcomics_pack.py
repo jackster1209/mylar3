@@ -346,6 +346,38 @@ def test_repeated_release_sections_keep_canonical_variant_and_distinct_options(m
 
 
 @pytest.mark.unit
+def test_quality_pack_options_share_one_verified_issue_range(monkeypatch):
+    sections = {
+        'normal': {
+            'links': [{
+                'site': 'download now', 'series': 'The Ultimates',
+                'issues': '#1 - 13', 'year': '2002-2004',
+                'links': 'https://getcomics.org/dls/example',
+            }],
+        },
+    }
+    shared = {}
+    monkeypatch.setattr(
+        'mylar.quality.record_candidate_options', lambda *args, **kwargs: True
+    )
+    monkeypatch.setattr(
+        'mylar.quality.record_pack_candidate_siblings',
+        lambda *args, **kwargs: shared.update(args=args),
+    )
+
+    getcomics._record_quality_options(
+        '120092', 'https://getcomics.info/?p=49819', sections,
+        pack=True,
+        comicinfo=[{'ComicName': 'The Ultimates', 'IssueNumber': '7'}],
+    )
+
+    assert shared['args'] == (
+        '120092', 'https://getcomics.info/?p=49819',
+        'The Ultimates #1 - 13 (2002-2004)', 1, 13,
+    )
+
+
+@pytest.mark.unit
 def test_release_path_inspection_keeps_native_and_live_terabox_distinct():
     release_html = '''
       <p style="text-align: center;">Example HD-Digital |

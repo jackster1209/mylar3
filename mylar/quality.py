@@ -1466,6 +1466,70 @@ def _adopt_candidate_url(issueid, candidate_url, attempt, database):
     return True
 
 
+def record_pack_candidate_siblings(
+    issueid, candidate_url, candidate_title, first_issue, last_issue,
+    database=None,
+):
+    """Expose one verified pack page to other target issues in its series."""
+    database = ensure_schema(database)
+    current = database.selectone(
+        'SELECT ComicID FROM library_quality WHERE IssueID=? AND present=1 '
+        'ORDER BY CASE WHEN path LIKE \'%/StoryArcs/%\' THEN 1 ELSE 0 END '
+        'LIMIT 1',
+        [str(issueid)],
+    ).fetchone()
+    if not current or not current['ComicID'] or not candidate_url:
+        return 0
+    try:
+        first_issue = int(first_issue)
+        last_issue = int(last_issue)
+    except (TypeError, ValueError):
+        return 0
+    if first_issue > last_issue:
+        first_issue, last_issue = last_issue, first_issue
+    rows = database.select(
+        'SELECT path,IssueID,issue_number,candidate_url,automation_status '
+        'FROM library_quality WHERE ComicID=? AND present=1 '
+        "AND upgrade_action IN ('upgrade_first','upgrade_likely',"
+        "'compare_release') AND path NOT LIKE '%/StoryArcs/%'",
+        [current['ComicID']],
+    )
+    shared = 0
+    for row in rows:
+        issue_number = str(row['issue_number'] or '').strip()
+        if not re.fullmatch(r'0*\d+', issue_number):
+            continue
+        if int(issue_number) not in range(first_issue, last_issue + 1):
+            continue
+        if row['candidate_url'] and (
+            str(row['candidate_url']).rstrip('/')
+            != str(candidate_url).rstrip('/')
+        ):
+            continue
+        status = (
+            row['automation_status']
+            if str(row['IssueID']) == str(issueid)
+            else 'available'
+        )
+        database.action(
+            'UPDATE library_quality SET candidate_title=?,candidate_url=?,'
+            'candidate_provider=?,available_count=MAX(COALESCE(available_count,0),1),'
+            'automation_status=? WHERE path=?',
+            [
+                candidate_title, candidate_url, 'DDL(GetComics)', status,
+                row['path'],
+            ],
+        )
+        shared += int(str(row['IssueID']) != str(issueid))
+    if shared:
+        logger.info(
+            '[QUALITY-UPGRADE] Shared verified pack %s with %s sibling target(s) '
+            'for ComicID %s.',
+            candidate_url, shared, current['ComicID'],
+        )
+    return shared
+
+
 def record_candidate_options(
     issueid, candidate_url, options, database=None, paths=None
 ):
@@ -1769,7 +1833,7 @@ def monitor(force_scan=False, discover=True, auto=None, context=None, database=N
 def automatic_candidates(database=None, limit=3):
     database = ensure_schema(database)
     rows = database.select(
-        "SELECT q.IssueID,q.candidate_url,q.automation_status,"
+        "SELECT q.IssueID,q.ComicID,q.candidate_url,q.automation_status,"
         "q.candidate_variant,q.candidate_options_json FROM library_quality q "
         "WHERE q.present=1 AND (q.available_count>0 OR "
         "(q.candidate_url IS NULL AND q.automation_status='not_available')) "
@@ -1782,6 +1846,15 @@ def automatic_candidates(database=None, limit=3):
     retry_hours = settings(database)['candidate_retry_hours']
     eligible = []
     selected_urls = set()
+    selected_unscoped_comics = {
+        str(row['ComicID'] or row['IssueID'])
+        for row in database.select(
+            'SELECT q.ComicID,a.IssueID FROM quality_upgrade_attempts a '
+            'LEFT JOIN library_quality q ON q.IssueID=a.IssueID AND q.present=1 '
+            "WHERE a.state IN ('prepared','searching','snatched','validating') "
+            'AND a.candidate_url IS NULL GROUP BY a.IssueID'
+        )
+    }
     observed_variants = {}
     for attempt in database.select(
         'SELECT candidate_url,candidate_variant,candidate_options_json '
@@ -1822,11 +1895,15 @@ def automatic_candidates(database=None, limit=3):
         ):
             continue
         if not candidate_url:
+            unscoped_key = str(row['ComicID'] or row['IssueID'])
+            if unscoped_key in selected_unscoped_comics:
+                continue
             if _recent_unscoped_attempt(
                 database, row['IssueID'], retry_hours
             ):
                 continue
             eligible.append(row)
+            selected_unscoped_comics.add(unscoped_key)
             if len(eligible) >= max(1, int(limit)):
                 break
             continue

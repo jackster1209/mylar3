@@ -1531,7 +1531,9 @@ def _active_quality_candidate(issueid):
         return None
 
 
-def _record_quality_options(issueid, mainlink, valid_links):
+def _record_quality_options(
+    issueid, mainlink, valid_links, pack=False, comicinfo=None
+):
     try:
         from mylar import quality
         options = []
@@ -1565,6 +1567,34 @@ def _record_quality_options(issueid, mainlink, valid_links):
         quality.record_candidate_options(
             issueid, mainlink, options, paths=paths
         )
+        if pack and comicinfo:
+            requested = str(comicinfo[0].get('IssueNumber') or '').strip()
+            if re.fullmatch(r'0*\d+', requested):
+                matching_ranges = set()
+                matching_links = []
+                for section in valid_links.values():
+                    for link in section.get('links') or []:
+                        issue_range = _issue_range_from_release(
+                            link.get('issues'), link.get('series')
+                        )
+                        if issue_range and int(requested) in issue_range:
+                            matching_ranges.add(
+                                (issue_range[0], issue_range[-1])
+                            )
+                            matching_links.append(link)
+                if len(matching_ranges) == 1:
+                    first_issue, last_issue = next(iter(matching_ranges))
+                    year = next((
+                        str(link.get('year') or '').strip()
+                        for link in matching_links if link.get('year')
+                    ), '')
+                    title = '%s #%s - %s%s' % (
+                        comicinfo[0].get('ComicName'), first_issue, last_issue,
+                        ' (%s)' % year if year else '',
+                    )
+                    quality.record_pack_candidate_siblings(
+                        issueid, mainlink, title, first_issue, last_issue
+                    )
     except Exception as error:
         logger.warn(
             '[QUALITY-UPGRADE] Unable to record advertised variants: %s', error
@@ -5344,7 +5374,10 @@ class GC(object):
                         known_link['year'] = section_years.pop()
                 section.setdefault('links', []).append(known_link)
                 existing_urls.add(str(known_link['links']))
-            _record_quality_options(self.issueid, mainlink, valid_links)
+            _record_quality_options(
+                self.issueid, mainlink, valid_links,
+                pack=pack is True, comicinfo=comicinfo,
+            )
 
         tmp_links = []
         tmp_sites = []
