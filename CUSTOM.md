@@ -797,7 +797,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   advertised range now inspect only streamed main-server response headers and
   select a file when its decoded filename uniquely matches the requested issue
   title. The selected route becomes an exact member, so pack siblings are not
-  marked Snatched and each archive still passes normal final validation.
+  marked Snatched and each archive still passes normal final validation. Those
+  bounded header probes join the shared host-pacing wait after a release page
+  is selected, instead of silently degrading back to ambiguous pack handling.
 - Health integrity alerts now describe only failures whose issue or annual is
   still a current Downloaded/Archived item. A later successful quality-monitor
   run resolves an earlier scan-race warning while retaining the failed job in

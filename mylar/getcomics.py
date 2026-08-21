@@ -6022,16 +6022,31 @@ class GC(object):
             ).fetchone()
 
             def resolve_filename(wrapper_url):
-                response = self._get(
+                # Release discovery deliberately fails fast while a provider
+                # host is cooling down. Once an exact candidate page has
+                # already been selected, however, these bounded header probes
+                # must join the shared pacing wait; otherwise the first
+                # HostCooldown is swallowed by the fail-closed title matcher
+                # and the valid individual files look like one ambiguous pack.
+                coordinated = provider_transport.coordinated_get(
+                    self.session,
                     wrapper_url,
+                    session_factory=requests.Session,
                     verify=True,
                     headers=self.headers,
                     allow_redirects=True,
                     stream=True,
                     timeout=(30, 30),
                 )
+                self.session = coordinated['session']
+                response = coordinated['response']
                 try:
                     if response.status_code not in (200, 206):
+                        logger.fdebug(
+                            '[DDL-PACK-SAFETY] Named-member header probe '
+                            'returned HTTP %s.',
+                            response.status_code,
+                        )
                         return None
                     return _response_download_filename(response)
                 finally:
