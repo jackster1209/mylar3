@@ -2311,6 +2311,37 @@ def _indexed_collection_source_urls(comicname, year):
     ]
 
 
+def _catalog_collection_title_matches(title, comicname):
+    """Return whether a catalog title is an exact-series collection page.
+
+    Sitemap titles are only discovery hints.  Keep this deliberately narrow;
+    the canonical page parser must still prove a bounded issue range before a
+    result can be returned.
+    """
+    normalized = _normalize_getcomics_text(title)
+    match = re.match(
+        r'^(.*?)\s+(?:\(\s*)?(?:the\s+)?(?:complete\s+)?'
+        r'(?:collection|collected\s+stories)(?:\s*\))?'
+        r'(?:\s*\((?:19|20)\d{2}(?:\s*-\s*(?:19|20)\d{2})?\))?\s*$',
+        normalized,
+        re.IGNORECASE,
+    )
+    return bool(
+        match
+        and _pack_series_key(match.group(1)) == _pack_series_key(comicname)
+    )
+
+
+def _catalog_collection_series_key(label):
+    """Normalize a collection's ``Series Vol. 1-5`` range label."""
+    parsed = _parse_issue_pack_title(label)
+    series = parsed['series'] if parsed is not None else label
+    series = re.sub(
+        r'\bvol(?:ume)?\.?\s*$', '', str(series), flags=re.IGNORECASE
+    ).strip()
+    return _pack_series_key(series)
+
+
 def _fcbd_collection_result(title, query):
     """Represent a yearly FCBD collection as the exact watched special.
 
@@ -3624,6 +3655,35 @@ class GC(object):
                 )
                 return catalog_matches
 
+            catalog_collection_matches = []
+            if prefer_pack:
+                catalog_collection_matches = (
+                    search_filer.search_check().check_for_results(
+                        self.catalog_collection_results(is_info),
+                        is_info,
+                        prefer_pack=True,
+                        deprioritize_keys=failed_releases,
+                    )
+                )
+                catalog_collection_matches = _prioritize_release_candidates(
+                    catalog_collection_matches,
+                    failed_releases,
+                    prefer_pack=True,
+                )
+                if (
+                    catalog_collection_matches
+                    and not _release_candidate_is_failed(
+                        catalog_collection_matches[0], failed_releases
+                    )
+                ):
+                    logger.info(
+                        '[DDL-PROVIDER-COLLECTION] Found a verified catalog '
+                        'subrange for %s #%s.',
+                        self.query.get('comicname'),
+                        self.query.get('issue'),
+                    )
+                    return catalog_collection_matches
+
             direct_matches = search_filer.search_check().check_for_results(
                 self.direct_issue_results(is_info),
                 is_info,
@@ -3705,6 +3765,12 @@ class GC(object):
                     'exhausted; searching for another matching release.'
                 )
                 deferred_matches.extend(catalog_matches)
+            if catalog_collection_matches:
+                logger.info(
+                    '[DDL-CANDIDATES] Catalog collection was previously '
+                    'exhausted; searching for another matching release.'
+                )
+                deferred_matches.extend(catalog_collection_matches)
 
             for sf, pack_fallback in search_steps:
                 verified_matches = []
@@ -4290,6 +4356,117 @@ class GC(object):
                     'id': post_id.group(1),
                     'site': 'DDL(GetComics)',
                 }
+
+    def catalog_collection_results(self, is_info):
+        """Inspect exact-series catalog collections for a bounded subrange."""
+        if not (is_info or {}).get('allow_packs'):
+            return
+        comicname = self.query.get('comicname')
+        requested_issue = self.query.get('issue')
+        if requested_issue in (None, 'None'):
+            requested_issue = (is_info or {}).get(
+                'requested_issue_number', (is_info or {}).get('IssueNumber')
+            )
+        if not comicname or requested_issue in (None, 'None'):
+            return
+
+        try:
+            candidates = provider_catalog.get_getcomics_candidates(
+                self.query.get('year')
+            )
+        except Exception as error:
+            logger.warn(
+                '[DDL-PROVIDER-COLLECTION] Cached lookup failed; continuing '
+                'with normal provider discovery: %s',
+                error,
+            )
+            return
+
+        expected_host = urllib.parse.urlparse(self.url).netloc.lower()
+        seen_urls = set()
+        inspected = 0
+        for candidate in candidates:
+            title = _normalize_getcomics_text(candidate['title'])
+            url = str(candidate['source_url'] or '')
+            if (
+                url in seen_urls
+                or urllib.parse.urlparse(url).netloc.lower() != expected_host
+                or not _catalog_collection_title_matches(title, comicname)
+            ):
+                continue
+            seen_urls.add(url)
+            inspected += 1
+            if inspected > 8:
+                break
+
+            response = self.session.get(
+                url,
+                verify=True,
+                headers=self.headers,
+                timeout=(30, 30),
+            )
+            if response.status_code != 200:
+                continue
+            soup = BeautifulSoup(response.text, 'html.parser')
+            canonical = soup.find('meta', property='og:url')
+            body_classes = soup.body.get('class', []) if soup.body else []
+            post_id = re.search(r'postid-(\d+)', str(body_classes))
+            if (
+                canonical is None
+                or canonical.get('content', '').rstrip('/') != url.rstrip('/')
+                or post_id is None
+            ):
+                continue
+
+            downloads = _parse_legacy_issue_pack_links(
+                soup,
+                include_mirrors=True,
+                include_jd2=getattr(self, 'jd2', None) is not None,
+            )
+            exact_series_key = _pack_series_key(comicname)
+            matches = [
+                download
+                for download in _matching_pack_downloads(
+                    downloads, requested_issue, comicname
+                )
+                if _catalog_collection_series_key(
+                    download.get('series')
+                ) == exact_series_key
+            ]
+            identities = {
+                (
+                    _catalog_collection_series_key(download.get('series')),
+                    download.get('issues'),
+                    download.get('year'),
+                )
+                for download in matches
+            }
+            if len(identities) != 1:
+                continue
+            selected = matches[0]
+            filename = '%s %s (%s)' % (
+                comicname,
+                selected['issues'],
+                selected.get('year') or self.query.get('year'),
+            )
+            yield {
+                'title': filename,
+                'pubdate': _getcomics_article_pubdate(
+                    soup, self.query.get('year')
+                ),
+                'filename': filename,
+                'size': selected.get('size') or '0M',
+                'pack': True,
+                'series': comicname,
+                'volume': None,
+                'gc_booktype': 'issue',
+                'issues': selected['issues'],
+                'link': url,
+                'year': selected.get('year') or self.query.get('year'),
+                'id': post_id.group(1),
+                'site': 'DDL(GetComics)',
+                'catalog_collection': True,
+            }
 
     def direct_collected_results(self, is_info):
         """Probe exact OGN/GN/HC/TPB URLs for one-volume watched works."""

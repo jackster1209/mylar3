@@ -883,6 +883,72 @@ def test_catalog_result_restores_decimal_punctuation_in_legacy_slug(
     assert results[0]['year'] == '2014'
 
 
+@pytest.mark.unit
+def test_catalog_collection_inspects_exact_series_bounded_range(monkeypatch):
+    source = 'https://getcomics.org/other-comics/blacksad-collection/'
+    monkeypatch.setattr(
+        provider_catalog,
+        'get_getcomics_candidates',
+        lambda year: [
+            {
+                'source_url': source,
+                'title': 'blacksad collection',
+                'published_date': '2025-05-24',
+                'category': 'other-comics',
+            },
+            {
+                'source_url': 'https://getcomics.org/other-comics/not-blacksad/',
+                'title': 'Blacksad Stories Collection',
+                'published_date': '2025-05-24',
+                'category': 'other-comics',
+            },
+        ],
+    )
+    response = mock.Mock(
+        status_code=200,
+        text=f'''<html><head>
+        <meta property="og:url" content="{source}">
+        </head><body class="postid-22472">
+          <p><strong>Blacksad Vol. 1 - 5</strong>
+            Language: English | Year: 2000-2010 | Size: 180 MB</p>
+          <p><a href="https://getcomics.org/dls/blacksad">Download Now</a>
+             <a href="https://getcomics.org/dls/blacksad-mirror">MEGA</a></p>
+        </body></html>''',
+    )
+    client = object.__new__(getcomics.GC)
+    client.url = 'https://getcomics.org'
+    client.query = {'comicname': 'Blacksad', 'issue': '2', 'year': '2000'}
+    client.headers = {}
+    client.session = mock.Mock()
+    client.session.get.return_value = response
+    client.jd2 = None
+
+    results = list(client.catalog_collection_results({
+        'allow_packs': True,
+        'IssueNumber': '2',
+    }))
+
+    assert len(results) == 1
+    assert results[0]['catalog_collection'] is True
+    assert results[0]['series'] == 'Blacksad'
+    assert results[0]['issues'] == '#1 - 5'
+    assert results[0]['link'] == source
+    client.session.get.assert_called_once()
+
+
+@pytest.mark.unit
+def test_catalog_collection_title_requires_exact_series():
+    assert getcomics._catalog_collection_title_matches(
+        'Blacksad (Collection) (2000-2010)', 'Blacksad'
+    ) is True
+    assert getcomics._catalog_collection_title_matches(
+        'Blacksad the Collected Stories (2020)', 'Blacksad'
+    ) is True
+    assert getcomics._catalog_collection_title_matches(
+        'Blacksad Stories Collection', 'Blacksad'
+    ) is False
+
+
 def _release_candidate(link, pack=False):
     return {
         'pack': pack,

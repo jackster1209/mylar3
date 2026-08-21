@@ -654,6 +654,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   being hidden merely because their page was published in a later year. Exact
   legacy decimal slugs also regain their punctuation before final matching, so
   `1-5` is not misread as issue `#5` or a range when ComicVine requests `#1.5`.
+- Exact-series collection titles in the local catalog can be inspected as a
+  bounded fallback when their sitemap title omits the issue range. Mylar
+  verifies the canonical page and requires one unambiguous, explicitly
+  advertised series/range identity before the existing pack matcher can queue
+  it; a generic collected edition cannot pass on title alone.
 - Dated weekly pages follow a uniquely matched issue's own GetComics release
   page before considering a multi-title publisher pack. Once ordinary release
   candidates are exhausted, the weekly fallback skips that possibly broken
