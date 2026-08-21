@@ -81,7 +81,7 @@ class search_check(object):
         return pack_series
 
     @staticmethod
-    def _ddl_pack_years_overlap(pack_year, issue_info):
+    def _ddl_pack_years_overlap(pack_year, issue_info, series_year=None):
         """Check that a pack's advertised years overlap its watched issues."""
         advertised = [
             int(year)
@@ -102,7 +102,17 @@ class search_check(object):
                 if value and re.match(r'^(?:19|20)\d{2}', str(value)):
                     watched_years.add(int(str(value)[:4]))
 
-        return not watched_years or bool(advertised_years & watched_years)
+        if not watched_years or advertised_years & watched_years:
+            return True
+
+        # Full-series packs are often labeled only with the first publication
+        # year. The caller reaches this gate only after the pack's exact series
+        # and requested issue range have already matched, so the tracked series
+        # start year is safe evidence for later issues in the same run.
+        try:
+            return int(str(series_year)[:4]) in advertised_years
+        except (TypeError, ValueError):
+            return False
 
     @staticmethod
     def _safe_int(value):
@@ -1182,7 +1192,7 @@ class search_check(object):
                             % IssueNumber
                         )
                         if not self._ddl_pack_years_overlap(
-                            entry.get('year'), issueid_info
+                            entry.get('year'), issueid_info, ComicYear
                         ):
                             logger.warn(
                                 '[DDL-PACKS] Pack years %s do not overlap the '

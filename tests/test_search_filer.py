@@ -499,6 +499,47 @@ def test_correct_multiyear_pack_is_accepted_when_enabled(monkeypatch):
 
 
 @pytest.mark.unit
+def test_series_start_year_pack_accepts_later_issue(monkeypatch):
+    monkeypatch.setattr(
+        search_filer.helpers,
+        'issue_find_ids',
+        lambda *args, **kwargs: {
+            'valid': True,
+            'issue_range': [1, 2, 3, 4, 5],
+            'issues': [{
+                'issueid': '267090',
+                'int_iss': 4000,
+                'issuenumber': '4',
+                'issue_date': '2011-05-01',
+                'release_date': '2011-03-30',
+            }],
+        },
+    )
+    entry = pack_entry(
+        'Ultimate X Vol. 1',
+        'Ultimate X Vol. 1 #1 - 5 (2010)',
+        '2010',
+        '#1 - 5',
+        'ultimate-x-pack',
+    )
+    entry['series'] = 'Ultimate X'
+    entry['volume'] = '1'
+    info = search_info(allow_packs=True)
+    info.update({
+        'ComicName': 'Ultimate X', 'ComicID': '31375',
+        'ComicVersion': None, 'ComicYear': '2010', 'SeriesYear': '2011',
+        'IssueID': '267090', 'IssueNumber': '4', 'findcomiciss': '4',
+        'intIss': 4000, 'IssueDate': '2011-05-01',
+        'StoreDate': '2011-03-30',
+    })
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
+    assert result['nzbid'] == 'ultimate-x-pack'
+
+
+@pytest.mark.unit
 def test_safe_int_rejects_unicode_dash():
     assert search_filer.search_check._safe_int('–') is None
     assert search_filer.search_check._safe_int('2020') == 2020
