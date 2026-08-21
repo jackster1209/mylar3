@@ -150,6 +150,25 @@ def test_short_collected_edition_is_rejected(tmp_path):
     assert result['reason'] == 'collected edition has only 4 comic pages'
 
 
+def test_full_collected_edition_is_rejected_for_standard_issue(tmp_path):
+    path = tmp_path / 'trade.cbz'
+    with zipfile.ZipFile(path, 'w') as archive:
+        for page in range(60):
+            archive.writestr('%03d.jpg' % page, ('page-%d' % page).encode())
+
+    result = download_validation.validate(
+        str(path),
+        '986586',
+        expected_title='Wonder Woman Vol. 3 - The Villainy of Our Fears (TPB)',
+        expected_booktype='Print',
+    )
+
+    assert not result['status']
+    assert result['reason'] == (
+        'provider release is a collected edition, not a standard issue'
+    )
+
+
 def test_series_punctuation_is_canonicalized(tmp_path):
     path = tmp_path / 'punctuation.cbz'
     _archive(path)

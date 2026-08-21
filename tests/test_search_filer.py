@@ -265,6 +265,38 @@ def test_decimal_getcomics_catalog_alias_is_accepted(monkeypatch):
 
 
 @pytest.mark.unit
+def test_print_issue_rejects_collected_release_with_matching_volume_number():
+    info = search_info(allow_packs=False)
+    info.update({
+        'ComicName': 'Wonder Woman',
+        'ComicYear': '2023',
+        'SeriesYear': '2023',
+        'IssueID': '986586',
+        'ComicID': '149984',
+        'IssueNumber': '3',
+        'findcomiciss': '3',
+        'intIss': 3000,
+    })
+    entry = {
+        'title': 'Wonder Woman Vol. 3 - The Villainy of Our Fears (TPB) (2023)',
+        'pubdate': 'Sun, 24 Sep 2023 00:00:00',
+        'filename': 'Wonder Woman Vol. 3 - The Villainy of Our Fears (TPB)',
+        'size': '742M',
+        'pack': False,
+        'series': 'Wonder Woman Vol. 3',
+        'volume': None,
+        'gc_booktype': 'TPB',
+        'issues': '3',
+        'link': 'https://getcomics.org/dc/wonder-woman-vol-3-tpb/',
+        'year': '2023',
+        'id': 'wrong-trade',
+        'site': 'DDL(GetComics)',
+    }
+
+    assert search_filer.search_check()._process_entry(entry, info) is None
+
+
+@pytest.mark.unit
 def test_getcomics_dict_with_unusual_size_is_not_discarded(monkeypatch):
     monkeypatch.setattr(
         search_filer.helpers,

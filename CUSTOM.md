@@ -38,6 +38,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - The final GetComics download label must prove its issue range. A narrower
   archive is reconciled before statuses change; ambiguous or out-of-range packs
   are rejected.
+- When one GetComics page contains separately labelled issues, only mirrors for
+  the requested issue remain eligible; a later same-host link for a neighboring
+  issue cannot overwrite it. Explicit TPB, HC, GN, omnibus, and complete-
+  collection releases are never accepted for a standard watched issue merely
+  because their volume number matches the issue number.
 - Pages containing several bounded archives select only the unique subrange
   containing the requested whole-number issue. This covers the live Justice
   League and Black Hammer gaps while decimal issues and overlapping ranges
@@ -667,8 +672,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   issue number, series, and ComicVine IssueID checks pass when metadata is
   enabled. A failed gate closes both the issue and snatch state as `Failed` and
   records the exact reason.
-- The final publication gate now rejects cover-only archives, implausibly short
-  collected editions, and page payloads that exactly duplicate a different
+- The final publication gate now rejects cover-only archives, any explicitly
+  collected release acquired for a standard issue, implausibly short collected
+  editions, and page payloads that exactly duplicate a different
   ComicVine IssueID. Content fingerprints ignore filenames and mutable
   ComicInfo metadata, are refreshed by library scans, and are recorded
   immediately after every accepted import so a retagged wrong book cannot hide

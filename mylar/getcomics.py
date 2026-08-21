@@ -1124,6 +1124,42 @@ def _matching_pack_downloads(downloads, issue_number, series_name=None):
     return matches
 
 
+def _matching_single_issue_downloads(downloads, issue_number, series_name=None):
+    """Keep the requested issue when one provider page contains several issues.
+
+    Unknown/generic labels remain eligible only when the page exposes no exact
+    requested label. Explicit labels for another issue are never allowed to win
+    merely because their host appeared last in the preference map.
+    """
+    try:
+        int(str(issue_number))
+    except (TypeError, ValueError):
+        return list(downloads)
+
+    def explicit_issue(download):
+        issues = str(download.get('issues') or '').strip()
+        match = re.fullmatch(r'#?\s*(\d+)', issues)
+        if match:
+            return int(match.group(1))
+        match = re.search(
+            r'#\s*(\d+)(?![\d.])', str(download.get('series') or '')
+        )
+        return int(match.group(1)) if match else None
+
+    target_issue = int(str(issue_number))
+    explicit = [download for download in downloads if explicit_issue(download) is not None]
+    if not explicit:
+        return list(downloads)
+
+    matches = [
+        download for download in explicit
+        if explicit_issue(download) == target_issue
+    ]
+    if matches:
+        return matches
+    return [download for download in downloads if download not in explicit]
+
+
 def _matching_download_years(downloads, expected_years):
     """Keep unknown years, but reject explicit non-overlapping sections."""
     expected = {
@@ -5562,6 +5598,40 @@ class GC(object):
                 '[QUALITY-UPGRADE] Restricting %s to %s across %s mirror(s).',
                 mainlink, required_variant, len(tmp_links),
             )
+
+        if pack is not True:
+            try:
+                requested_issue = comicinfo[0].get('IssueNumber')
+                requested_series = comicinfo[0].get('ComicName')
+            except (IndexError, TypeError, AttributeError):
+                requested_issue = requested_series = None
+            issue_links = _matching_single_issue_downloads(
+                tmp_links, requested_issue, requested_series
+            )
+            if not issue_links and tmp_links:
+                logger.warn(
+                    '[DDL-ISSUE-SAFETY] Every explicitly labelled download on '
+                    'the release page is for a different issue than %s. '
+                    'Refusing to queue it.',
+                    requested_issue,
+                )
+                return {
+                    'success': False,
+                    'links_exhausted': link_type_failure,
+                }
+            if len(issue_links) != len(tmp_links):
+                logger.info(
+                    '[DDL-ISSUE-SAFETY] Filtered %s unrelated issue option(s) '
+                    'from a shared release page for issue %s.',
+                    len(tmp_links) - len(issue_links),
+                    requested_issue,
+                )
+            tmp_links = issue_links
+            tmp_sites = [item['site_type'] for item in tmp_links]
+            site_position = {
+                item['site_type']: position
+                for position, item in enumerate(tmp_links)
+            }
 
         if pack is True:
             first = comicinfo[0]

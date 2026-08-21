@@ -2781,6 +2781,30 @@ def test_fractional_prelude_download_contains_integer_run():
 
 
 @pytest.mark.unit
+def test_shared_issue_page_keeps_only_requested_issue_mirrors():
+    downloads = [
+        {'issues': None, 'series': 'Robins #2', 'site': 'download now'},
+        {'issues': None, 'series': 'Robins #2', 'site': 'pixeldrain'},
+        {'issues': None, 'series': 'Robins #3', 'site': 'download now'},
+    ]
+
+    assert getcomics._matching_single_issue_downloads(
+        downloads, '2', 'Robins'
+    ) == downloads[:2]
+
+
+@pytest.mark.unit
+def test_shared_issue_page_refuses_only_explicit_wrong_issue():
+    downloads = [
+        {'issues': None, 'series': 'Action Comics #1061', 'site': 'download now'},
+    ]
+
+    assert getcomics._matching_single_issue_downloads(
+        downloads, '1', 'Action Comics 2023 Annual'
+    ) == []
+
+
+@pytest.mark.unit
 def test_collection_decimal_issue_does_not_select_integer_pack():
     downloads = [
         {'issues': '#0 - 36', 'series': 'Justice League #0 - 36'},

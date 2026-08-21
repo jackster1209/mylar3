@@ -482,6 +482,29 @@ class search_check(object):
                 logger.fdebug('Cover(s) only detected. Ignoring result.')
                 return None
 
+        # A provider collection title can look like an ordinary issue when its
+        # volume number equals the requested issue number (for example,
+        # ``Wonder Woman Vol. 3 ... (TPB)`` while searching for issue #3).
+        # Fuzzy book-type matching must never turn an explicitly collected
+        # release into a standard issue candidate.
+        collected_marker = re.search(
+            r'(?i)(?:\((?:tpb|hc|gn)\)|\btrade paperback\b|\bhardcover\b|'
+            r'\bgraphic novel\b|\bomnibus\b|\bcomplete collection\b)',
+            '%s %s' % (entry.get('title', ''), entry.get('filename', '')),
+        )
+        if (
+            'DDL' in nzbprov
+            and booktype not in ('TPB', 'HC', 'GN')
+            and collected_marker
+        ):
+            logger.info(
+                '[DDL-IDENTITY] Refusing explicitly collected release for '
+                'standard issue %s: %s',
+                IssueNumber,
+                entry.get('title'),
+            )
+            return None
+
         # ---- date constaints.
         # if the posting date is prior to the publication date,
         # dump it and save the time.

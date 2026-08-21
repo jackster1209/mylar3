@@ -22,6 +22,7 @@ def validate(
     expected_series=None,
     expected_issue=None,
     expected_title=None,
+    expected_booktype=None,
     annual=False,
     require_metadata=False,
     database=None,
@@ -63,6 +64,20 @@ def validate(
         normalized_title = ' '.join(
             str(expected_title or '').casefold().replace(':', ' ').split()
         )
+        if (
+            expected_booktype is not None
+            and expected_booktype not in ('TPB', 'HC', 'GN')
+            and re.search(
+                r'(?:\((?:tpb|hc|gn)\)|\btrade paperback\b|\bhardcover\b|'
+                r'\bgraphic novel\b|\bomnibus\b|\bcomplete collection\b)',
+                normalized_title,
+            )
+        ):
+            result.update(
+                status=False,
+                reason='provider release is a collected edition, not a standard issue',
+            )
+            return result
         if (
             result['page_count'] < 60
             and re.match(r'^vol(?:ume)?\.?\s*\d', normalized_title)
@@ -213,6 +228,7 @@ def validate_and_record(
     expected_series=None,
     expected_issue=None,
     expected_title=None,
+    expected_booktype=None,
     annual=False,
     require_metadata=False,
     database=None,
@@ -224,6 +240,7 @@ def validate_and_record(
         expected_series=expected_series,
         expected_issue=expected_issue,
         expected_title=expected_title,
+        expected_booktype=expected_booktype,
         annual=annual,
         require_metadata=require_metadata,
         database=database,
