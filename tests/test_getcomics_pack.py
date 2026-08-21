@@ -788,6 +788,41 @@ def test_catalog_result_handles_provider_year_inside_annual_title(monkeypatch):
     )
 
 
+@pytest.mark.unit
+def test_catalog_result_restores_decimal_punctuation_in_legacy_slug(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        provider_catalog,
+        'get_getcomics_candidates',
+        lambda year: [{
+            'source_url': (
+                'https://getcomics.org/marvel/amazing-spider-man-1-5/'
+            ),
+            'title': 'amazing spider man 1 5',
+            'published_date': '2016-05-25',
+            'category': 'marvel',
+        }],
+    )
+    client = object.__new__(getcomics.GC)
+    client.url = 'https://getcomics.org'
+    client.query = {
+        'comicname': 'The Amazing Spider-Man',
+        'issue': '1.5',
+        'year': '2014',
+    }
+    client.oneoff = False
+    client.title_oneoff = False
+    client.pack_receipts = []
+
+    results = list(client.catalog_results({'booktype': 'Print'}))
+
+    assert len(results) == 1
+    assert results[0]['title'] == 'The Amazing Spider-Man #1.5 (2014)'
+    assert results[0]['issues'] == '1.5'
+    assert results[0]['year'] == '2014'
+
+
 def _release_candidate(link, pack=False):
     return {
         'pack': pack,

@@ -4008,6 +4008,40 @@ class GC(object):
             if pack_info is None:
                 continue
 
+            requested_issue = str(self.query.get('issue') or '').strip()
+            if re.fullmatch(r'\d+\.\d+', requested_issue):
+                # Sitemap slugs replace decimal punctuation with a hyphen, so
+                # an old exact page can arrive as ``series 1 5``. Once the
+                # complete title is proven to be only the requested series and
+                # those decimal components, restore the punctuation before the
+                # legacy search parser sees it; otherwise it can misread #1.5
+                # as issue #5 or a 1-5 range.
+                issue_tokens = ' '.join(requested_issue.split('.'))
+                series = normalize_series(_normalize_getcomics_text(
+                    self.query.get('comicname')
+                ))
+                decimal_title = normalize_series(title)
+                series_aliases = {series}
+                if series.startswith('the '):
+                    series_aliases.add(series[4:])
+                if decimal_title in {
+                    '%s %s' % (alias, issue_tokens)
+                    for alias in series_aliases if alias
+                }:
+                    canonical = '%s #%s (%s)' % (
+                        self.query.get('comicname'),
+                        requested_issue,
+                        self.query.get('year'),
+                    )
+                    pack_info = dict(pack_info)
+                    pack_info.update({
+                        'title': canonical,
+                        'filename': canonical,
+                        'series': self.query.get('comicname'),
+                        'issues': requested_issue,
+                        'year': self.query.get('year'),
+                    })
+
             published = candidate['published_date']
             try:
                 pubdate = datetime.datetime.strptime(

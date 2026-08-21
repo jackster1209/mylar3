@@ -610,7 +610,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   archive validation remain mandatory before queueing or importing anything.
   Legacy sitemap slugs with no embedded release year remain eligible for exact
   series/issue matching, preventing older decimal issues such as `#1.5` from
-  being hidden merely because their page was published in a later year.
+  being hidden merely because their page was published in a later year. Exact
+  legacy decimal slugs also regain their punctuation before final matching, so
+  `1-5` is not misread as issue `#5` or a range when ComicVine requests `#1.5`.
 - Dated weekly pages follow a uniquely matched issue's own GetComics release
   page before considering a multi-title publisher pack. Pack range inspection
   remains the fail-closed fallback when no exact issue page is advertised.
