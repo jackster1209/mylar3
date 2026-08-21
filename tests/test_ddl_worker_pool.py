@@ -534,6 +534,13 @@ def test_release_page_429_preserves_cached_html(monkeypatch, tmp_path):
     gc.session = SimpleNamespace(get=lambda *args, **kwargs: Response())
     gc.cookie_receipt = lambda: None
     monkeypatch.setattr(
+        getcomics.requests,
+        'Session',
+        lambda: SimpleNamespace(
+            proxies={}, get=lambda *args, **kwargs: Response()
+        ),
+    )
+    monkeypatch.setattr(
         mylar,
         'CONFIG',
         SimpleNamespace(CACHE_DIR=str(tmp_path)),
@@ -552,6 +559,55 @@ def test_release_page_429_preserves_cached_html(monkeypatch, tmp_path):
         'retry_after': 75,
     }
     assert cached.read_text() == 'valid prior release page'
+
+
+def test_release_page_429_retries_once_with_fresh_session(monkeypatch, tmp_path):
+    class Response:
+        def __init__(self, status_code, body=b'', headers=None):
+            self.status_code = status_code
+            self.body = body
+            self.headers = headers or {}
+
+        def close(self):
+            pass
+
+        def iter_content(self, chunk_size):
+            yield self.body
+
+    initial = SimpleNamespace(
+        proxies={'https': 'https://proxy.example'},
+        get=lambda *args, **kwargs: Response(
+            429, headers={'Retry-After': '75'}
+        ),
+        close=mock.Mock(),
+    )
+    fresh = SimpleNamespace(
+        proxies={},
+        get=mock.Mock(return_value=Response(200, b'fresh release page')),
+    )
+    gc = getcomics.GC.__new__(getcomics.GC)
+    gc.headers = {}
+    gc.session = initial
+    gc.cookie_receipt = lambda: None
+    monkeypatch.setattr(getcomics.requests, 'Session', lambda: fresh)
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(CACHE_DIR=str(tmp_path)),
+    )
+    monkeypatch.setattr(getcomics.logger, 'info', lambda *args, **kwargs: None)
+    html_cache = tmp_path / 'html_cache'
+    html_cache.mkdir()
+
+    result = gc.loadsite('release', 'https://getcomics.example/release')
+
+    assert result == {'success': True}
+    assert (html_cache / 'getcomics-release.html').read_bytes() == (
+        b'fresh release page'
+    )
+    assert fresh.proxies == {'https': 'https://proxy.example'}
+    initial.close.assert_called_once_with()
+    fresh.get.assert_called_once()
 
 
 def test_single_file_pack_rejects_a_different_issue():

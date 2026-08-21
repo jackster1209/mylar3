@@ -5259,17 +5259,45 @@ class GC(object):
 
         if t.status_code == 429:
             retry_after = _rate_limit_retry_after(t)
-            logger.warn(
-                '[DDL-RATE-LIMIT] GetComics throttled release-page loading. '
-                'Preserving any prior cache and retrying in %s seconds.',
-                retry_after,
-            )
+            proxies = dict(getattr(self.session, 'proxies', {}) or {})
             t.close()
-            return {
-                'success': False,
-                'transient': True,
-                'retry_after': retry_after,
-            }
+
+            # Cloudflare can throttle one persistent connection or session
+            # while accepting the same public release page immediately from
+            # a fresh connection.  Retry once without carrying session state
+            # before deferring the durable acquisition job.  A second failure
+            # still honors the original Retry-After value.
+            close_session = getattr(self.session, 'close', None)
+            if callable(close_session):
+                close_session()
+            self.session = requests.Session()
+            if proxies:
+                self.session.proxies.update(proxies)
+            retry = self.session.get(
+                link,
+                verify=True,
+                headers=self.headers,
+                stream=True,
+                timeout=(30,30)
+            )
+            if retry.status_code == 200:
+                logger.info(
+                    '[DDL-RATE-LIMIT] Fresh release-page session succeeded '
+                    'after the persistent session was throttled.'
+                )
+                t = retry
+            else:
+                retry.close()
+                logger.warn(
+                    '[DDL-RATE-LIMIT] GetComics throttled release-page loading. '
+                    'Preserving any prior cache and retrying in %s seconds.',
+                    retry_after,
+                )
+                return {
+                    'success': False,
+                    'transient': True,
+                    'retry_after': retry_after,
+                }
         if t.status_code != 200:
             logger.warn(
                 '[DDL] Unable to load release page %s (HTTP %s).',

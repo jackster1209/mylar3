@@ -84,9 +84,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - GetComics release labels and downloader dispatch share one canonical host
   map, including Main, Mirror, Mega, MediaFire, and PixelDrain.
 - Release-page HTML is fetched once and reused from the correct cache path.
-  Transient GetComics throttling defers the affected issue for a bounded retry
-  without blocking the search worker or turning the source outage into a false
-  not-found result.
+  If a persistent GetComics session is throttled, Mylar retries the public page
+  once through a fresh connection before deferring the affected issue for a
+  bounded retry. This avoids cookie- or connection-specific 429 loops without
+  blocking the search worker or turning a source outage into a false not-found
+  result.
 - Pack-enabled Wanted scans seed the oldest gap in each series, prefer an exact
   provider-indexed range before probing one issue at a time, and automatically
   advance after each successful post-process. A terminal provider miss or an
