@@ -525,7 +525,15 @@ def get_getcomics_candidates(year=None, database=None, limit=10000):
     )
     args = [GETCOMICS_PROVIDER]
     if re.fullmatch(r'(?:19|20)\d{2}', str(year or '')):
-        query += ' AND (normalized_title LIKE ? OR substr(published_date, 1, 4)=?)'
+        # Older sitemap-only entries can have no release year in either their
+        # title or slug (for example ``amazing-spider-man-1-5``). Keep those
+        # candidates in the bounded local match set; downstream identity
+        # parsing still has to prove series and issue before the URL is used.
+        query += (
+            ' AND (normalized_title LIKE ? OR substr(published_date, 1, 4)=? '
+            "OR (normalized_title NOT GLOB '*19[0-9][0-9]*' "
+            "AND normalized_title NOT GLOB '*20[0-9][0-9]*'))"
+        )
         args.extend(['%%%s%%' % year, str(year)])
     query += ' ORDER BY COALESCE(published_date, refreshed_at) DESC LIMIT ?'
     args.append(int(limit))

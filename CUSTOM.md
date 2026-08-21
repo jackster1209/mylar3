@@ -608,6 +608,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   and Other Comics post categories are indexed. Exact searches consult the
   catalog before predictable URLs or WordPress search, while release-page and
   archive validation remain mandatory before queueing or importing anything.
+  Legacy sitemap slugs with no embedded release year remain eligible for exact
+  series/issue matching, preventing older decimal issues such as `#1.5` from
+  being hidden merely because their page was published in a later year.
 - Dated weekly pages follow a uniquely matched issue's own GetComics release
   page before considering a multi-title publisher pack. Pack range inspection
   remains the fail-closed fallback when no exact issue page is advertised.

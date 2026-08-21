@@ -71,6 +71,26 @@ class _Response:
         return None
 
 
+def test_year_lookup_keeps_legacy_catalog_entries_without_embedded_year():
+    seen = {}
+
+    class Database:
+        def select(self, query, args):
+            seen.update(query=query, args=args)
+            return [{'source_url': 'https://getcomics.org/marvel/example-1-5/'}]
+
+    rows = provider_catalog.get_getcomics_candidates(
+        '2014', database=Database(), limit=25
+    )
+
+    assert rows[0]['source_url'].endswith('/example-1-5/')
+    assert "normalized_title NOT GLOB '*19[0-9][0-9]*'" in seen['query']
+    assert "normalized_title NOT GLOB '*20[0-9][0-9]*'" in seen['query']
+    assert seen['args'] == [
+        provider_catalog.GETCOMICS_PROVIDER, '%2014%', '2014', 25
+    ]
+
+
 class _Session:
     def __init__(self, responses):
         self.responses = {key: list(value) for key, value in responses.items()}
