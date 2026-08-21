@@ -98,6 +98,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   MediaFire folders are enumerated through the official folder API, including
   pagination and nested folders; each advertised file size is verified before
   the bounded directory enters post-processing.
+- PixelDrain files likewise use four bounded, verified byte ranges by default
+  and preserve a valid sequential prefix across restart. If concurrent ranges
+  are rejected, the downloader resumes that prefix with one stream instead of
+  discarding already transferred pack data. Concurrency is configurable from
+  one through eight with `MYLAR_PIXELDRAIN_SEGMENTS`.
 - Post-processing skips ComicTagger's redundant archive-conversion probe for
   files already in CBZ format and caches the stable ComicTagger version check.
   Metadata writing and final physical archive verification remain unchanged.
