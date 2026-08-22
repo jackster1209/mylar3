@@ -4318,6 +4318,9 @@ class WebInterface(object):
                              'oneoff': OneOff,
                              'filename': x['filename'],
                              'remote_filesize': x['remote_filesize'],
+                             'remote_zip_member': x['remote_zip_member'],
+                             'remote_zip_crc': x['remote_zip_crc'],
+                             'remote_zip_member_size': x['remote_zip_member_size'],
                              'issues': x['issues'],
                              'comicid': x['comicid'],
                              'issueid': x['issueid'],
@@ -4379,6 +4382,9 @@ class WebInterface(object):
                                      } if item['pack'] else None,
                                      'site': item['site'],
                                      'remote_filesize': item['remote_filesize'],
+                                     'remote_zip_member': item['remote_zip_member'],
+                                     'remote_zip_crc': item['remote_zip_crc'],
+                                     'remote_zip_member_size': item['remote_zip_member_size'],
                                      'resume': resume})
 
                 linemessage = '%s successful for %s' % (mode, item['series'])
