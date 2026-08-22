@@ -770,6 +770,12 @@ def _direct_issue_slugs(
             for candidate_year in _direct_issue_years(year, use_fuzzy)
         )
         slugs.append('%s-%s' % (comic_slug, issue_slug))
+        if oneoff:
+            slugs.extend(
+                '%s-%s' % (comic_slug, candidate_year)
+                for candidate_year in _direct_issue_years(year, use_fuzzy)
+            )
+            slugs.append(comic_slug)
     return list(dict.fromkeys(slugs))
 
 
@@ -4825,6 +4831,40 @@ class GC(object):
                 if len(issue_identities) == 1:
                     matches = issue_matches
                     identities = issue_identities
+            if len(identities) != 1:
+                # Legacy collection pages can expose a bounded sub-pack and
+                # then repeat the same links beneath a page-level whole-run
+                # label.  Prefer the unique narrowest proven issue range: it
+                # downloads less data and avoids treating that duplicated
+                # whole-run label as an ambiguous second archive.  Equal-size
+                # alternatives remain ambiguous and fail closed.
+                by_identity = {}
+                for download in matches:
+                    issue_range = _issue_range_from_release(
+                        download.get('issues'), download.get('series')
+                    )
+                    if not issue_range:
+                        continue
+                    identity = (
+                        _catalog_collection_series_key(
+                            download.get('series')
+                        ),
+                        download.get('issues'),
+                        download.get('year'),
+                    )
+                    by_identity.setdefault(identity, (len(issue_range), []))[1].append(
+                        download
+                    )
+                if by_identity:
+                    narrowest = min(size for size, _ in by_identity.values())
+                    preferred = [
+                        (identity, grouped)
+                        for identity, (size, grouped) in by_identity.items()
+                        if size == narrowest
+                    ]
+                    if len(preferred) == 1:
+                        identity, matches = preferred[0]
+                        identities = {identity}
             if len(identities) != 1:
                 continue
             selected = matches[0]

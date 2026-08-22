@@ -1013,6 +1013,69 @@ def test_catalog_collection_prefers_issue_run_over_overlapping_volumes(
 
 
 @pytest.mark.unit
+def test_catalog_collection_prefers_narrow_subrange_over_whole_run(
+    monkeypatch,
+):
+    source = 'https://getcomics.org/marvel/wolverine-vol-3-1-90-annuals/'
+    monkeypatch.setattr(
+        provider_catalog,
+        'get_getcomics_series_candidates',
+        lambda series: [{
+            'source_url': source,
+            'title': 'wolverine vol 3 1 90 annuals',
+            'published_date': '2019-08-09',
+            'category': 'marvel',
+        }],
+    )
+    monkeypatch.setattr(
+        getcomics,
+        '_parse_legacy_issue_pack_links',
+        lambda *args, **kwargs: [
+            {
+                'series': 'Wolverine #31 - 50',
+                'site': 'download now',
+                'year': '2005-2007',
+                'issues': '#31 - 50',
+                'size': '505 MB',
+                'links': 'https://getcomics.org/dls/wolverine-31-50',
+                'pack': True,
+            },
+            {
+                'series': 'Wolverine Vol. 3 #1 - 90 + Annuals',
+                'site': 'download now',
+                'year': None,
+                'issues': '#1 - 90',
+                'size': '1.1 GB',
+                'links': 'https://getcomics.org/dls/wolverine-1-90',
+                'pack': True,
+            },
+        ],
+    )
+    response = mock.Mock(
+        status_code=200,
+        text=f'''<html><head>
+        <meta property="og:url" content="{source}">
+        </head><body class="postid-7199"></body></html>''',
+    )
+    client = object.__new__(getcomics.GC)
+    client.url = 'https://getcomics.org'
+    client.query = {'comicname': 'Wolverine', 'issue': '40', 'year': '2006'}
+    client.headers = {}
+    client.session = mock.Mock()
+    client.session.get.return_value = response
+    client.jd2 = None
+
+    results = list(client.catalog_collection_results({
+        'allow_packs': True,
+        'IssueNumber': '40',
+    }))
+
+    assert len(results) == 1
+    assert results[0]['issues'] == '#31 - 50'
+    assert results[0]['size'] == '505 MB'
+
+
+@pytest.mark.unit
 def test_catalog_collection_title_requires_exact_series():
     assert getcomics._catalog_collection_title_matches(
         'Blacksad (Collection) (2000-2010)', 'Blacksad'
@@ -2022,8 +2085,12 @@ def test_predictable_issue_slug_and_fuzzy_year_candidates():
     ) == [
         'giant-size-incredible-hulk-1-2024',
         'giant-size-incredible-hulk-1',
+        'giant-size-incredible-hulk-2024',
+        'giant-size-incredible-hulk',
         'giant-size-hulk-1-2024',
         'giant-size-hulk-1',
+        'giant-size-hulk-2024',
+        'giant-size-hulk',
     ]
 
 
@@ -2210,6 +2277,19 @@ def test_numberless_exact_oneoff_can_defer_year_to_page_metadata():
     )
 
     assert result['year'] is None
+
+
+@pytest.mark.unit
+def test_numberless_oneoff_adds_bounded_direct_slugs():
+    slugs = getcomics._direct_issue_slugs(
+        'Logan: Path of the Warlord', '1', '1996', oneoff=True
+    )
+
+    assert 'logan-path-of-the-warlord-1996' in slugs
+    assert 'logan-path-of-the-warlord' in slugs
+    assert 'logan-path-of-the-warlord' not in getcomics._direct_issue_slugs(
+        'Logan: Path of the Warlord', '1', '1996', oneoff=False
+    )
 
 
 @pytest.mark.unit
