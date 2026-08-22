@@ -3557,19 +3557,31 @@ def _pixeldrain_pack_issue_member(
     if archive_url is None:
         return None
 
-    with RemoteZip(
-        archive_url,
-        session=session,
-        headers=headers,
-        timeout=(30, 60),
-    ) as archive:
-        member = _select_remote_zip_issue_member(
-            archive.infolist(),
-            comicname,
-            issue,
-            expected_years,
-            max_member_size,
+    cooling = provider_transport.remaining(archive_url)
+    if cooling > 0:
+        raise provider_transport.HostCooldown(
+            archive_url, int(cooling) + 1
         )
+    try:
+        with RemoteZip(
+            archive_url,
+            session=session,
+            headers=headers,
+            timeout=(30, 60),
+        ) as archive:
+            member = _select_remote_zip_issue_member(
+                archive.infolist(),
+                comicname,
+                issue,
+                expected_years,
+                max_member_size,
+            )
+    except requests.exceptions.Timeout:
+        # A remote ZIP index probe can otherwise serialize an entire Wanted
+        # sweep behind the same dead archive host.  Share one short circuit
+        # break across issues, then continue with the page's other mirrors.
+        provider_transport.defer(archive_url, 300)
+        raise
     if member is None:
         return None
     return {

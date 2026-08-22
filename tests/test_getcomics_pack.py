@@ -3140,6 +3140,41 @@ def test_page_pack_range_does_not_override_explicit_or_unrelated_sections():
 
 
 @pytest.mark.unit
+def test_remote_zip_timeout_opens_shared_archive_host_cooldown(monkeypatch):
+    archive_url = 'https://three.comicfiles.test/slow-pack.zip'
+
+    class TimeoutRemoteZip:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            raise getcomics.requests.exceptions.ReadTimeout('slow archive')
+
+        def __exit__(self, *args):
+            return False
+
+    getcomics.provider_transport.reset()
+    monkeypatch.setattr(
+        getcomics, '_pixeldrain_api_url', lambda link: archive_url
+    )
+    monkeypatch.setattr(getcomics, 'RemoteZip', TimeoutRemoteZip)
+
+    with pytest.raises(getcomics.requests.exceptions.ReadTimeout):
+        getcomics._pixeldrain_pack_issue_member(
+            mock.Mock(), {}, 'https://wrapper.test/pack',
+            'Prowler', '4', {'2017'},
+        )
+    assert getcomics.provider_transport.remaining(archive_url) > 0
+
+    with pytest.raises(getcomics.provider_transport.HostCooldown):
+        getcomics._pixeldrain_pack_issue_member(
+            mock.Mock(), {}, 'https://wrapper.test/pack',
+            'Prowler', '5', {'2017'},
+        )
+    getcomics.provider_transport.reset()
+
+
+@pytest.mark.unit
 def test_fractional_prelude_download_contains_integer_run():
     downloads = [
         {
