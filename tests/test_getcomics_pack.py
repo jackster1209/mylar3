@@ -2251,6 +2251,54 @@ def test_oneoff_direct_probe_uses_separate_canonical_issue_context():
     assert results[0]['link'] == legacy_url
 
 
+def test_oneoff_direct_probe_allows_boundary_cover_year():
+    exact_url = (
+        'https://getcomics.org/marvel/logan-shadow-society-1-1997/'
+    )
+
+    def response_for(url, **kwargs):
+        if url != exact_url:
+            return mock.Mock(status_code=404)
+        return mock.Mock(
+            status_code=200,
+            text=f'''<html><head>
+            <meta property="og:url" content="{exact_url}">
+            <meta property="og:title" content="Logan Shadow Society #1 (1997) - GetComics">
+            </head><body class="postid-12346">Year : 1997 | Size : 70 MB</body></html>''',
+        )
+
+    database = mock.Mock()
+    database.selectone.return_value.fetchone.return_value = {
+        'ComicPublisher': 'Marvel'
+    }
+    gc = getcomics.GC.__new__(getcomics.GC)
+    gc.query = {
+        'comicname': 'Logan: Shadow Society',
+        'issue': '1',
+        'year': '1996',
+    }
+    gc.url = 'https://getcomics.org'
+    gc.headers = {}
+    gc.session = mock.Mock()
+    gc.session.get.side_effect = response_for
+    gc.pack_receipts = []
+    gc.oneoff = False
+
+    with mock.patch.object(getcomics.db, 'DBConnection', return_value=database):
+        results = list(gc.direct_issue_results({
+            'chktpb': 0,
+            'ComicID': '28565',
+            'IssueNumber': '1',
+            'UseFuzzy': None,
+            'booktype': 'One-Shot',
+            'IssueDate': '1996-12-31',
+        }))
+
+    assert len(results) == 1
+    assert results[0]['link'] == exact_url
+    assert results[0]['year'] == '1997'
+
+
 @pytest.mark.unit
 def test_oneoff_alias_accepts_only_safe_brand_adjective_difference():
     query = {

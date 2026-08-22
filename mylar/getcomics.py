@@ -4664,10 +4664,21 @@ class GC(object):
         candidate_years = [str(self.query.get('year'))]
         for field in ('StoreDate', 'IssueDate', 'digitaldate', 'DigitalDate'):
             match = re.match(
-                r'^((?:19|20)\d{2})', str(is_info.get(field) or '')
+                r'^((?:19|20)\d{2})-(\d{2})',
+                str(is_info.get(field) or ''),
             )
             if match and match.group(1) not in candidate_years:
                 candidate_years.append(match.group(1))
+            if match and title_oneoff:
+                issue_year = int(match.group(1))
+                month = int(match.group(2))
+                adjacent_year = None
+                if month in (11, 12):
+                    adjacent_year = str(issue_year + 1)
+                elif month in (1, 2, 3):
+                    adjacent_year = str(issue_year - 1)
+                if adjacent_year and adjacent_year not in candidate_years:
+                    candidate_years.append(adjacent_year)
         direct_slugs = []
         for candidate_year in candidate_years:
             direct_slugs.extend(
@@ -4707,13 +4718,20 @@ class GC(object):
                     title_meta.get('content') if title_meta else ''
                 )
                 title = re.sub(r'\s+-\s+GetComics$', '', title, flags=re.I)
-                alias_query = dict(self.query)
-                alias_query['issue'] = requested_issue
-                pack_info = _oneoff_alias_result(
-                    title,
-                    alias_query,
-                    oneoff=title_oneoff,
-                )
+                pack_info = None
+                for candidate_year in candidate_years:
+                    alias_query = dict(self.query)
+                    alias_query.update({
+                        'issue': requested_issue,
+                        'year': candidate_year,
+                    })
+                    pack_info = _oneoff_alias_result(
+                        title,
+                        alias_query,
+                        oneoff=title_oneoff,
+                    )
+                    if pack_info is not None:
+                        break
                 if pack_info is None:
                     pack_info = self.check_for_pack(
                         title, issue_in_pack=requested_issue
@@ -4730,7 +4748,7 @@ class GC(object):
                     )
                     if (
                         page_year is None
-                        or page_year.group(1) != str(self.query.get('year'))
+                        or page_year.group(1) not in candidate_years
                     ):
                         continue
                     pack_info['year'] = page_year.group(1)
