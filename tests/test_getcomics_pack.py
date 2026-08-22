@@ -1014,6 +1014,9 @@ def test_catalog_collection_title_requires_exact_series():
         'Y: The Last Man',
     ) is True
     assert getcomics._catalog_collection_title_matches(
+        'Wolverine Vol 3 1 90 Annuals', 'Wolverine'
+    ) is True
+    assert getcomics._catalog_collection_title_matches(
         'Y The Last Man Omnibus Fan Made 2019', 'Y: The Last Man'
     ) is False
     assert getcomics._catalog_collection_title_matches(

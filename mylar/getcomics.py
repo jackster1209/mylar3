@@ -2500,7 +2500,14 @@ def _catalog_collection_title_matches(title, comicname):
     if not title_slug.startswith(series_slug + '-'):
         return False
     remainder = title_slug[len(series_slug) + 1:]
-    range_match = re.match(r'^0*(\d+)-0*(\d+)(?:-|$)', remainder)
+    # Volume-qualified series pages commonly put the publication volume
+    # before the issue run (``Wolverine Vol 3 1 90 Annuals``).  Treat that
+    # marker as part of the discovery hint; the canonical page parser and
+    # downstream year/volume checks still have to prove the actual download.
+    range_match = re.match(
+        r'^(?:vol(?:ume)?-0*\d+-)?0*(\d+)-0*(\d+)(?:-|$)',
+        remainder,
+    )
     return bool(
         range_match
         and int(range_match.group(2)) > int(range_match.group(1))
