@@ -226,6 +226,14 @@ def _cleanup_completed_ddl_pack(pack_path, ddl_location):
     return True
 
 
+def _ddl_pack_is_fully_accounted(matched_count, archive_count):
+    """Only discard an extracted pack when every archive member was matched."""
+    try:
+        return int(archive_count) > 0 and int(matched_count) == int(archive_count)
+    except (TypeError, ValueError):
+        return False
+
+
 def _preserve_quality_pack_cache(active_quality_upgrade, comiccount):
     """Keep a multi-file quality pack available for subsequent issues."""
     return bool(active_quality_upgrade and int(comiccount or 0) > 1)
@@ -1889,6 +1897,29 @@ class PostProcessor(object):
                                     else:
                                         logger.info('%s[ISSUE-VERIFY] Found matching issue # %s for ComicID: %s / IssueID: %s' % (module, fcdigit, cs['ComicID'], isc['IssueID']))
 
+                                # A provider-anchored DDL pack already names the
+                                # target ComicID.  Apply its unambiguous issue-year
+                                # exception before the legacy date prefilter; the
+                                # later copy of this check is unreachable when an
+                                # on-sale date is several months before the cover
+                                # year (a common pattern for older comics).
+                                if datematch == 'False' and _trust_anchored_ddl_issue_year(
+                                    self.ddl,
+                                    self.apicall,
+                                    self.comicid,
+                                    cs['ComicID'],
+                                    issuechk,
+                                ):
+                                    logger.warn(
+                                        '%s[ISSUE-VERIFY][ANCHORED DDL] Ignoring filename year %s '
+                                        'for the unique ComicID %s issue #%s match.',
+                                        module,
+                                        watchmatch['issue_year'],
+                                        cs['ComicID'],
+                                        temploc,
+                                    )
+                                    datematch = 'True'
+
                                 if datematch == "True":
                                     #need to reset this to False here so that the True doesn't carry down and avoid the year checks due to the True
                                     datematch = "False"
@@ -3184,6 +3215,9 @@ class PostProcessor(object):
                         self.ddl is True,
                         self.failed_files == 0,
                         len(manual_list) > 1,
+                        _ddl_pack_is_fully_accounted(
+                            len(manual_list), filelist['comiccount']
+                        ),
                         not _preserve_quality_pack_cache(
                             active_quality_upgrade, filelist['comiccount']
                         ),
@@ -3204,6 +3238,21 @@ class PostProcessor(object):
                                 '%s Removed completed DDL pack cache: %s'
                                 % (module, self.nzb_folder)
                             )
+                elif all(
+                    [
+                        self.ddl is True,
+                        self.failed_files == 0,
+                        len(manual_list) > 1,
+                        not _ddl_pack_is_fully_accounted(
+                            len(manual_list), filelist['comiccount']
+                        ),
+                    ]
+                ):
+                    logger.warn(
+                        '%s[DDL-PACK-SAFETY] Preserving extracted pack cache: '
+                        '%s of %s archive members were confidently matched.'
+                        % (module, len(manual_list), filelist['comiccount'])
+                    )
 
                 if all(
                     [

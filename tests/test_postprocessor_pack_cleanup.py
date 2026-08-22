@@ -60,6 +60,13 @@ def test_completed_ddl_pack_cleanup_refuses_unscoped_or_external_path(tmp_path):
     assert external.exists()
 
 
+def test_ddl_pack_cleanup_requires_every_archive_member_to_be_accounted_for():
+    assert PostProcessor._ddl_pack_is_fully_accounted(750, 750)
+    assert not PostProcessor._ddl_pack_is_fully_accounted(653, 750)
+    assert not PostProcessor._ddl_pack_is_fully_accounted(0, 0)
+    assert not PostProcessor._ddl_pack_is_fully_accounted(None, 750)
+
+
 def test_quality_upgrade_preserves_multi_file_pack_for_later_issues():
     assert PostProcessor._preserve_quality_pack_cache(True, 42)
     assert not PostProcessor._preserve_quality_pack_cache(True, 1)
