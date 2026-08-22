@@ -644,15 +644,23 @@ def _download_getcomics_item(item, remote_filesize=0):
 
     try:
         if link_type in ('GC-Main', 'GC-Mirror'):
-            return getcomics.GC().downloadit(
-                item['id'],
-                item['link'],
-                item['mainlink'],
-                item['resume'],
-                item['issueid'],
-                remote_filesize,
-                link_type=link_type,
-            )
+            try:
+                return getcomics.GC().downloadit(
+                    item['id'],
+                    item['link'],
+                    item['mainlink'],
+                    item['resume'],
+                    item['issueid'],
+                    remote_filesize,
+                    link_type=link_type,
+                )
+            finally:
+                # The legacy direct downloader owns this process-wide lock,
+                # but setup failures can escape before its internal cleanup.
+                # A stuck True value leaves a live worker permanently asleep
+                # with persisted work still queued.  This dispatch is
+                # synchronous, so releasing the lock on every exit is safe.
+                mylar.DDL_LOCK = False
         if link_type == 'GC-Mega':
             return mega.MegaNZ().ddl_download(
                 item['link'],

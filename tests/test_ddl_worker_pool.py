@@ -79,6 +79,34 @@ def test_getcomics_main_and_mirror_share_direct_downloader(monkeypatch):
     assert all(call.args[-1] == 123 for call in direct.call_args_list)
 
 
+def test_getcomics_direct_dispatch_releases_lock_after_setup_exception(
+    monkeypatch,
+):
+    def fail_before_downloader_cleanup(*args, **kwargs):
+        ddl.mylar.DDL_LOCK = True
+        raise requests.exceptions.ConnectionError('cookie bootstrap failed')
+
+    monkeypatch.setattr(ddl.mylar, 'DDL_LOCK', False)
+    monkeypatch.setattr(
+        ddl.getcomics,
+        'GC',
+        lambda: SimpleNamespace(downloadit=fail_before_downloader_cleanup),
+    )
+    monkeypatch.setattr(ddl.logger, 'error', lambda *args, **kwargs: None)
+
+    result = ddl._download_getcomics_item(
+        _getcomics_dispatch_item('GC-Main'), 123
+    )
+
+    assert result == {
+        'success': False,
+        'filename': None,
+        'path': None,
+        'link_type_failure': 'GC-Main',
+    }
+    assert ddl.mylar.DDL_LOCK is False
+
+
 def test_getcomics_alternate_hosts_have_a_dispatch_path(monkeypatch):
     mega_download = mock.Mock(return_value={'success': True, 'host': 'mega'})
     media_download = mock.Mock(return_value={'success': True, 'host': 'media'})

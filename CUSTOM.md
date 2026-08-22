@@ -127,6 +127,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Resolver-stage host failures such as DNS, TLS, redirect, and initial read
   timeouts are converted into ordinary mirror failures. They rotate to the
   next available host instead of terminating a long-lived DDL worker.
+- Main and Mirror dispatch always releases the legacy process-wide DDL lock,
+  including when cookie or session setup raises before the downloader's own
+  cleanup. Persisted work therefore cannot remain queued behind a worker that
+  is alive but permanently sleeping on a stale lock.
 - Range-capable Main and Mirror downloads reconnect in bounded segments. If a
   host truncates one segment, Mylar preserves the verified prefix and retries
   from the exact next byte with a bounded attempt limit; returned
