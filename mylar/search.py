@@ -123,6 +123,11 @@ def _record_provider_search(
     )
 
 
+def _allow_full_pack_fallback(search_mode, is_pack):
+    """Annual searches require an exact member, not a regular-series pack."""
+    return not (is_pack and search_mode == 'want_ann')
+
+
 def _issue_search_number(issue, default_key='Issue_Number'):
     """Prefer an explicit alternate number while preserving canonical metadata."""
     try:
@@ -1554,7 +1559,8 @@ def verification(verified_matches, is_info):
                     newznab=verified['newznab'],
                     torznab=verified['torznab'],
                     rss=is_info['RSS'],
-                    provider_stat=verified['provider_stat']
+                    provider_stat=verified['provider_stat'],
+                    search_mode=is_info['smode'],
                 )
 
                 if any(
@@ -3140,7 +3146,8 @@ def searcher(
     newznab=None,
     torznab=None,
     rss=None,
-    provider_stat=None
+    provider_stat=None,
+    search_mode=None,
 ):
     alt_nzbname = None
     exact_member = False
@@ -3503,7 +3510,15 @@ def searcher(
         if nzbprov == 'DDL(GetComics)':
             #GC requires an extra step - do it now.
             ggc = getcomics.GC(issueid=tmp_issueid, comicid=ComicID)
-            ddl_it = ggc.parse_downloadresults(nzbid, link, comicinfo, pack_info)
+            ddl_it = ggc.parse_downloadresults(
+                nzbid,
+                link,
+                comicinfo,
+                pack_info,
+                allow_full_pack=_allow_full_pack_fallback(
+                    search_mode, bool(comicinfo[0]['pack'])
+                ),
+            )
             exact_member = ddl_it.get('exact_member', False)
             tnzbprov = nzbprov
             if ddl_it.get('transient'):

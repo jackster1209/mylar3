@@ -3108,6 +3108,16 @@ def _ddl_retry_queue_id(record_id, position=1):
     return '%s-retry-%s' % (record_id, position)
 
 
+def _ddl_record_is_active(dbconn, record_id):
+    """Return whether an existing queue row already owns this release."""
+    row = dbconn.selectone(
+        'SELECT status FROM ddl_info WHERE ID=?', [record_id]
+    ).fetchone()
+    return row is not None and row['status'] in (
+        'Queued', 'Downloading', 'Processing'
+    )
+
+
 def _release_candidate_key(candidate):
     """Return the stable release-page key for a verified search result."""
     try:
@@ -5769,7 +5779,15 @@ class GC(object):
             'exact_member': True,
         }
 
-    def parse_downloadresults(self, id, mainlink, comicinfo=None, packinfo=None, link_type_failure=None):
+    def parse_downloadresults(
+        self,
+        id,
+        mainlink,
+        comicinfo=None,
+        packinfo=None,
+        link_type_failure=None,
+        allow_full_pack=True,
+    ):
         exact_named_member = False
         try:
             remote_entry = comicinfo[0].get('entry', {})
@@ -6877,6 +6895,13 @@ class GC(object):
                             id, mainlink, comicinfo, None, entry
                         )
 
+        if pack and not allow_full_pack:
+            logger.info(
+                '[DDL-PACK-SAFETY] Refusing a normal full-pack fallback for '
+                'an annual/special search without a verified exact member.'
+            )
+            return {'success': False, 'links_exhausted': True}
+
         cnt = 1
         for x in links:
             queue_comicid = self.comicid or comicinfo[0].get('ComicID')
@@ -6902,6 +6927,19 @@ class GC(object):
             if link_type is None:
                 logger.warn('[GC-Site-Unknown] Unknown site detected...%s' % lt_site)
                 link_type = 'Unknown'
+
+            if _ddl_record_is_active(myDB, mod_id):
+                logger.info(
+                    '[DDL-QUEUE] Release %s is already active; reusing its '
+                    'persisted queue ownership.',
+                    mod_id,
+                )
+                return {
+                    'success': True,
+                    'site': link_type,
+                    'exact_member': exact_named_member,
+                    'already_active': True,
+                }
 
             if self.issueid is None:
                 self.issueid = queue_issueid

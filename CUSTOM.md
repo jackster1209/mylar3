@@ -112,6 +112,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   pagination and nested folders; each advertised file size is verified before
   the bounded directory enters post-processing. Explicit `Cover ONLY` extras
   are skipped so an unavailable supplemental image cannot fail a comic pack.
+- Rediscovered releases reuse an existing queued/downloading row instead of
+  relabeling or enqueueing the active download. Annual searches accept a pack
+  only when an exact annual member is verified; a regular-series full-pack
+  fallback cannot apply regular IssueIDs to the annual table.
 - PixelDrain files likewise use four bounded, verified byte ranges by default
   and preserve both valid sequential prefixes and partial range files across
   restart. Range state uses the stable queue ID, so changing the issue that

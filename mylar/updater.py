@@ -1064,6 +1064,13 @@ def foundsearch(ComicID, IssueID, mode=None, down=None, provider=None, SARC=None
             seriesyear = comic['ComicYear']
             if mode == 'want_ann':
                 issue = myDB.selectone('SELECT * FROM annuals WHERE IssueID=?', [IssueID]).fetchone()
+                if issue is None:
+                    logger.warn(
+                        '[QUEUE-STATE] Refusing annual Snatched transition for '
+                        'non-annual IssueID %s.',
+                        IssueID,
+                    )
+                    return False
                 if ComicName != issue['ReleaseComicName'] + ' Annual':
                     ComicName = issue['ReleaseComicName']
                     modcomicname = True

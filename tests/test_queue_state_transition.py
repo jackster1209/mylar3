@@ -1,6 +1,7 @@
 import sqlite3
+from types import SimpleNamespace
 
-from mylar import updater
+from mylar import search, updater
 
 
 class Database:
@@ -30,3 +31,31 @@ def test_terminal_issue_cannot_regress_to_snatched(monkeypatch):
     monkeypatch.setattr(updater.mylar, 'LOG_LEVEL', 0, raising=False)
     assert not updater._transition_to_snatched(database, 'issues', 'issue')
     assert database.selectone('SELECT Status FROM issues').fetchone()['Status'] == 'Downloaded'
+
+
+def test_annual_transition_rejects_regular_issue_id(monkeypatch):
+    class MissingAnnualDatabase:
+        def selectone(self, query, args=None):
+            if 'FROM comics' in query:
+                return SimpleNamespace(
+                    fetchone=lambda: {
+                        'ComicName': 'Series',
+                        'ComicYear': '2020',
+                    }
+                )
+            return SimpleNamespace(fetchone=lambda: None)
+
+    monkeypatch.setattr(
+        updater.db, 'DBConnection', lambda: MissingAnnualDatabase()
+    )
+    monkeypatch.setattr(updater.logger, 'warn', lambda *args, **kwargs: None)
+
+    assert updater.foundsearch(
+        'comic', 'regular-issue', mode='want_ann'
+    ) is False
+
+
+def test_annual_search_disallows_normal_pack_fallback():
+    assert not search._allow_full_pack_fallback('want_ann', True)
+    assert search._allow_full_pack_fallback('want_ann', False)
+    assert search._allow_full_pack_fallback('want', True)

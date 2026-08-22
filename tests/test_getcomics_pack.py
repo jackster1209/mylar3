@@ -47,6 +47,15 @@ def pack_state(last_issue=50):
     return comicinfo, packinfo
 
 
+def test_active_ddl_record_is_reused():
+    class Database:
+        @staticmethod
+        def selectone(query, args=None):
+            return SimpleNamespace(fetchone=lambda: {'status': 'Downloading'})
+
+    assert getcomics._ddl_record_is_active(Database(), 'pack-id')
+
+
 @pytest.mark.unit
 def test_quality_pack_can_include_only_requested_downloaded_issue(monkeypatch):
     class Database:
