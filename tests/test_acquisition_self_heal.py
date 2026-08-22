@@ -146,6 +146,59 @@ def test_self_heal_never_touches_an_issue_with_active_ddl():
     ).fetchone()['Status'] == 'Snatched'
 
 
+def test_self_heal_uses_local_boundary_for_legacy_snatched_timestamp(
+    monkeypatch,
+):
+    database = Database()
+    pacific = datetime.timezone(datetime.timedelta(hours=-7))
+    now = datetime.datetime(2026, 8, 22, 5, 45, tzinfo=pacific)
+    monkeypatch.setattr(queue_recovery, '_local_datetime', lambda value: value)
+    _comic(database)
+    _issue(database, status='Snatched')
+    database.action(
+        'INSERT INTO snatched VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+        [
+            'i1', 'Series', '1', '10 MB', '2026-08-22 05:30:00',
+            'Snatched', None, 'c1', 'DDL(GetComics)', None, None,
+        ],
+    )
+
+    result = queue_recovery.reconcile(database=database, now=now)
+
+    assert result['stranded_snatched'] == []
+    assert database.selectone(
+        "SELECT Status FROM issues WHERE IssueID='i1'"
+    ).fetchone()['Status'] == 'Snatched'
+
+
+def test_self_heal_treats_active_pack_range_as_durable_owner():
+    database = Database()
+    now = datetime.datetime(2026, 8, 22, 12, tzinfo=datetime.timezone.utc)
+    old = (now - datetime.timedelta(hours=2)).isoformat()
+    database.action('ALTER TABLE ddl_info ADD COLUMN pack INTEGER')
+    database.action('ALTER TABLE ddl_info ADD COLUMN issues TEXT')
+    _comic(database)
+    _issue(database, status='Snatched', number='22')
+    database.action(
+        'INSERT INTO snatched VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+        [
+            'i1', 'Series', '22', '10 MB', old, 'Snatched', None, 'c1',
+            'DDL(GetComics)', None, None,
+        ],
+    )
+    database.action(
+        "INSERT INTO ddl_info(ID,issueid,comicid,status,pack,issues) "
+        "VALUES('pack','trigger','c1','Queued',1,'#1 - 33')"
+    )
+
+    result = queue_recovery.reconcile(database=database, now=now)
+
+    assert result['stranded_snatched'] == []
+    assert database.selectone(
+        "SELECT Status FROM issues WHERE IssueID='i1'"
+    ).fetchone()['Status'] == 'Snatched'
+
+
 def test_completed_download_waiting_for_postprocessing_is_not_researched():
     database = Database()
     now = datetime.datetime(2026, 8, 21, 12, tzinfo=datetime.timezone.utc)

@@ -1,6 +1,7 @@
 """Conservative self-healing for durable acquisition state."""
 
 import datetime
+import re
 
 from mylar import acquisition_trace, db, job_manager
 
@@ -14,6 +15,11 @@ def _timestamp(value=None):
     return (value or datetime.datetime.now(datetime.timezone.utc)).isoformat()
 
 
+def _local_datetime(value):
+    """Return an aware instant in the process-local wall-clock timezone."""
+    return value.astimezone()
+
+
 def _columns(database, table):
     try:
         return {row[1] for row in database.select('PRAGMA table_info(%s)' % table)}
@@ -25,19 +31,62 @@ def _marks(values):
     return ','.join('?' for _ in values)
 
 
-def _stranded_snatched(database, boundary):
+def _pack_issue_bounds(value):
+    numbers = re.findall(r'(?<!\d)(\d+(?:\.\d+)?)(?!\d)', str(value or ''))
+    if len(numbers) < 2:
+        return None
+    try:
+        return tuple(int(round(float(number) * 1000)) for number in numbers[:2])
+    except (TypeError, ValueError):
+        return None
+
+
+def _primary_issue_number(value):
+    match = re.match(r'^\s*#?(\d+(?:\.\d+)?)', str(value or ''))
+    if match is None:
+        return None
+    try:
+        return int(round(float(match.group(1)) * 1000))
+    except (TypeError, ValueError):
+        return None
+
+
+def _active_pack_ranges(database):
+    columns = _columns(database, 'ddl_info')
+    if not {'comicid', 'pack', 'issues', 'status'}.issubset(columns):
+        return {}
+    active = database.select(
+        "SELECT comicid,issues FROM ddl_info WHERE pack=1 "
+        "AND status IN (%s)" % _marks(BLOCKING_DDL),
+        list(BLOCKING_DDL),
+    )
+    ranges = {}
+    for row in active:
+        bounds = _pack_issue_bounds(row['issues'])
+        if bounds is not None:
+            ranges.setdefault(str(row['comicid']), []).append(bounds)
+    return ranges
+
+
+def _stranded_snatched(database, boundary, local_boundary=None):
     """Return aged DDL snatches with no current owner or active transfer."""
     snatched_columns = _columns(database, 'snatched')
     provider_guard = (
         " AND COALESCE(s.Provider,'') LIKE 'DDL%'"
         if 'Provider' in snatched_columns else ''
     )
-    age_guard = (
-        ' AND datetime(s.DateAdded) < datetime(?)'
-        if 'DateAdded' in snatched_columns else ''
-    )
-    args = [boundary] if age_guard else []
-    return database.select(
+    if 'DateAdded' in snatched_columns:
+        age_guard = (
+            " AND ((instr(s.DateAdded,'T')>0 AND "
+            "datetime(s.DateAdded)<datetime(?)) OR "
+            "(instr(s.DateAdded,'T')=0 AND "
+            "datetime(s.DateAdded)<datetime(?)))"
+        )
+        args = [boundary, local_boundary or boundary]
+    else:
+        age_guard = ''
+        args = []
+    rows = database.select(
         """
         SELECT s.IssueID, MAX(s.ComicID) AS ComicID,
                MAX(s.ComicName) AS ComicName,
@@ -68,6 +117,29 @@ def _stranded_snatched(database, boundary):
         ),
         args + list(BLOCKING_DDL) + list(ACTIVE_JOBS),
     )
+    pack_ranges = _active_pack_ranges(database)
+    if not pack_ranges:
+        return rows
+    protected = []
+    for row in rows:
+        comic_ranges = pack_ranges.get(str(row['ComicID']), [])
+        if not comic_ranges:
+            protected.append(row)
+            continue
+        primary = database.selectone(
+            'SELECT Issue_Number FROM issues WHERE IssueID=?',
+            [row['IssueID']],
+        ).fetchone()
+        if primary is None:
+            protected.append(row)
+            continue
+        issue_number = _primary_issue_number(primary['Issue_Number'])
+        if issue_number is None:
+            protected.append(row)
+            continue
+        if not any(low <= issue_number <= high for low, high in comic_ranges):
+            protected.append(row)
+    return protected
 
 
 def _issue_context(database, issueid):
@@ -296,13 +368,19 @@ def reconcile(
     boundary = _timestamp(
         current - datetime.timedelta(minutes=max(5, int(stale_minutes)))
     )
+    local_boundary = (
+        _local_datetime(current)
+        - datetime.timedelta(minutes=max(5, int(stale_minutes)))
+    ).strftime('%Y-%m-%d %H:%M:%S')
     stale_jobs = database.select(
         "SELECT job_key, job_type, state, heartbeat_at FROM background_jobs "
         "WHERE state IN ('dispatched','running') "
         "AND (heartbeat_at IS NULL OR heartbeat_at < ?)",
         [boundary],
     )
-    stranded = _stranded_snatched(database, boundary)
+    stranded = _stranded_snatched(
+        database, boundary, local_boundary=local_boundary
+    )
     due_wanted = _due_wanted(database, current) if queue_due_wanted else []
     repaired = 0
     requeued = 0

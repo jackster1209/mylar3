@@ -131,6 +131,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   including when cookie or session setup raises before the downloader's own
   cleanup. Persisted work therefore cannot remain queued behind a worker that
   is alive but permanently sleeping on a stale lock.
+- Acquisition self-healing compares legacy local-time snatch rows against a
+  local-time boundary and treats every primary issue inside an active persisted
+  pack range as durably owned. It cannot requeue healthy pack siblings merely
+  because their shared DDL row belongs to the pack's trigger issue.
 - Range-capable Main and Mirror downloads reconnect in bounded segments. If a
   host truncates one segment, Mylar preserves the verified prefix and retries
   from the exact next byte with a bounded attempt limit; returned
