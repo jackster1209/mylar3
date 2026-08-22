@@ -119,6 +119,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Pack ownership is limited to issues already in an active acquisition state
   (`Wanted`, `Snatched`, or `Failed`); a broad archive cannot silently expand
   the requested batch by converting intentionally `Skipped` issues.
+- Pack year validation uses the requested issue's own publication date rather
+  than any issue in an overlapping-number series, preventing an archive ending
+  in 2003 from matching a different Wolverine volume that began in 2003.
 - PixelDrain files likewise use four bounded, verified byte ranges by default
   and preserve both valid sequential prefixes and partial range files across
   restart. Range state uses the stable queue ID, so changing the issue that

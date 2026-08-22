@@ -81,7 +81,9 @@ class search_check(object):
         return pack_series
 
     @staticmethod
-    def _ddl_pack_years_overlap(pack_year, issue_info, series_year=None):
+    def _ddl_pack_years_overlap(
+        pack_year, issue_info, series_year=None, requested_issue=None
+    ):
         """Check that a pack's advertised years overlap its watched issues."""
         advertised = [
             int(year)
@@ -95,8 +97,22 @@ class search_check(object):
         else:
             advertised_years = set(advertised)
 
+        watched_issues = issue_info.get('issues', [])
+        matched_requested = False
+        if requested_issue is not None:
+            requested_int = helpers.issue_number_parser(
+                str(requested_issue)
+            ).asInt
+            requested_rows = [
+                issue for issue in watched_issues
+                if issue.get('int_iss') == requested_int
+            ]
+            if requested_rows:
+                watched_issues = requested_rows
+                matched_requested = True
+
         watched_years = set()
-        for issue in issue_info.get('issues', []):
+        for issue in watched_issues:
             for field in ('issue_date', 'release_date'):
                 value = issue.get(field)
                 if value and re.match(r'^(?:19|20)\d{2}', str(value)):
@@ -104,6 +120,20 @@ class search_check(object):
 
         if not watched_years or advertised_years & watched_years:
             return True
+
+        # Provider pack labels sometimes use the first on-sale year while
+        # ComicVine records the adjacent cover-date year (or vice versa).
+        # Permit that one-year boundary drift, but not a later volume whose
+        # requested issue falls multiple years outside the archive run.
+        if any(
+            min(abs(year - min(advertised_years)),
+                abs(year - max(advertised_years))) <= 1
+            for year in watched_years
+        ):
+            return True
+
+        if matched_requested:
+            return False
 
         # Full-series packs are often labeled only with the first publication
         # year. The caller reaches this gate only after the pack's exact series
@@ -1292,7 +1322,10 @@ class search_check(object):
                             % IssueNumber
                         )
                         if not self._ddl_pack_years_overlap(
-                            entry.get('year'), issueid_info, SeriesYear
+                            entry.get('year'),
+                            issueid_info,
+                            SeriesYear,
+                            requested_issue=IssueNumber,
                         ):
                             logger.warn(
                                 '[DDL-PACKS] Pack years %s do not overlap the '

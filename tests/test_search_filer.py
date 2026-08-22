@@ -7,6 +7,35 @@ from mylar import search
 from mylar import search_filer
 
 
+def test_pack_year_overlap_uses_requested_issue_year(monkeypatch):
+    monkeypatch.setattr(
+        search_filer.helpers,
+        'issue_number_parser',
+        lambda value: SimpleNamespace(asInt=int(value) * 1000),
+    )
+    issue_info = {
+        'issues': [
+            {
+                'int_iss': 1000,
+                'issue_date': '2003-07-01',
+                'release_date': '2003-07-01',
+            },
+            {
+                'int_iss': 33000,
+                'issue_date': '2005-01-01',
+                'release_date': '2005-01-01',
+            },
+        ]
+    }
+
+    assert search_filer.search_check._ddl_pack_years_overlap(
+        '1988-2003', issue_info, '2003', requested_issue='1'
+    )
+    assert not search_filer.search_check._ddl_pack_years_overlap(
+        '1988-2003', issue_info, '2003', requested_issue='33'
+    )
+
+
 REAL_FILE_CHECKER = search_filer.filechecker.FileChecker
 
 
