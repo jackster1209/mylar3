@@ -883,7 +883,7 @@ def _ddl_worker(queue, link_type_failure):
             else:
                 if not isinstance(prior_failure, dict):
                     prior_failure = getcomics.getcomics_candidate_failure(
-                        prior_failure, item.get('link')
+                        prior_failure, item.get('link'), item
                     )
                 link_type_failure.setdefault(item['id'], []).append(
                     prior_failure
@@ -1154,7 +1154,7 @@ def _ddl_worker(queue, link_type_failure):
                     except KeyError:
                         logger.info('[Status: %s] Failed to download item from %s : %s ' % (ddzstat['success'], item['link_type'], ddzstat))
                         failed_candidate = getcomics.getcomics_candidate_failure(
-                            item['link_type'], item.get('link')
+                            item['link_type'], item.get('link'), item
                         )
                         try:
                             link_type_failure[item['id']].append(

@@ -1885,7 +1885,20 @@ def _known_quality_candidate_links(issueid, mainlink, series):
     return links
 
 
-def getcomics_candidate_failure(link_type, link):
+def _getcomics_candidate_identity(candidate):
+    """Return a stable identity for redirects whose encrypted URL rotates."""
+    if not candidate:
+        return None
+    fields = []
+    for key in ('series', 'year', 'issues', 'size'):
+        value = candidate.get(key)
+        fields.append(' '.join(str(value or '').lower().split()))
+    if not any(fields):
+        return None
+    return hashlib.sha256('\x1f'.join(fields).encode('utf-8')).hexdigest()
+
+
+def getcomics_candidate_failure(link_type, link, candidate=None):
     """Return a log-safe identity for one failed GetComics mirror."""
     candidate_key = None
     if link:
@@ -1895,6 +1908,7 @@ def getcomics_candidate_failure(link_type, link):
     return {
         'link_type': canonical_link_type(link_type),
         'candidate_key': candidate_key,
+        'candidate_identity': _getcomics_candidate_identity(candidate),
     }
 
 
@@ -1911,6 +1925,11 @@ def _getcomics_candidate_failed(download, failures):
         if isinstance(failure, dict):
             failed_type = canonical_link_type(failure.get('link_type'))
             if failed_type != link_type:
+                continue
+            failed_identity = failure.get('candidate_identity')
+            if failed_identity is not None:
+                if failed_identity == _getcomics_candidate_identity(download):
+                    return True
                 continue
             failed_key = failure.get('candidate_key')
             if failed_key is None and failure.get('link'):

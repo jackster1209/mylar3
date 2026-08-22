@@ -3556,6 +3556,28 @@ def test_failed_format_keeps_distinct_same_host_candidate_eligible():
 
 
 @pytest.mark.unit
+def test_failed_candidate_matches_after_encrypted_redirect_rotates():
+    attempted = {
+        'site': 'mediafire', 'series': 'Example #6 (HD-Digital)',
+        'year': '2026', 'issues': None, 'size': ' 48 MB',
+        'links': 'https://getcomics.example/first-token',
+    }
+    refreshed = dict(
+        attempted, links='https://getcomics.example/different-token'
+    )
+    alternate = dict(
+        refreshed, series='Example #6 (SD-Digital)', size='31 MB'
+    )
+    failure = getcomics.getcomics_candidate_failure(
+        'GC-Media', attempted['links'], attempted
+    )
+
+    assert getcomics._without_failed_getcomics_links(
+        [refreshed, alternate], [failure]
+    ) == [alternate]
+
+
+@pytest.mark.unit
 def test_legacy_host_failure_still_excludes_every_same_host_candidate():
     mirrors = [
         {'site': 'mediafire', 'links': 'https://example.test/hd'},
