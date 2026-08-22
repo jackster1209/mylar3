@@ -31,8 +31,12 @@ class _PackDB:
         ]
         self.comic_updates = []
         self.actions = []
+        self.active_issueids = {}
 
     def selectone(self, sql, args):
+        if 'FROM ddl_info' in sql and 'ID<>?' in sql:
+            active_id = self.active_issueids.get(str(args[0]))
+            return _Result({'ID': active_id} if active_id else None)
         if 'FROM ddl_info' in sql:
             return _Result(self.pack if args == ['pack-42'] else None)
         if 'FROM issues' in sql and 'Int_IssueNumber=?' in sql:
@@ -182,6 +186,31 @@ def test_single_issue_file_does_not_credit_the_whole_pack(tmp_path):
         'Wanted',
         'Wanted',
     ]
+
+
+def test_single_issue_file_keeps_sibling_with_active_download_snatched(tmp_path):
+    library_file = tmp_path / 'Example 1.cbz'
+    library_file.write_bytes(b'comic-data')
+    database = _PackDB()
+    database.issues[0]['Status'] = 'Downloaded'
+    database.active_issueids['issue-2'] = 'direct-issue-2'
+
+    issueids = PostProcessor._mark_single_file_ddl_pack(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'issue-1',
+        str(library_file),
+        source_name='Example 001 (2024)[__issue-1__].cbz',
+    )
+
+    assert issueids == ['issue-1']
+    assert [issue['Status'] for issue in database.issues] == [
+        'Downloaded',
+        'Snatched',
+        'Wanted',
+    ]
+    assert database.pack['status'] == 'Failed'
 
 
 def test_volume_labeled_member_does_not_credit_the_whole_pack(tmp_path):

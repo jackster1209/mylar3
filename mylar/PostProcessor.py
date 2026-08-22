@@ -456,6 +456,20 @@ def _mark_single_file_ddl_pack(
                 str(issue['IssueID']) != str(trigger_issueid)
                 and issue['Status'] == 'Snatched'
             ):
+                active_sibling = myDB.selectone(
+                    "SELECT ID FROM ddl_info WHERE issueid=? AND ID<>? "
+                    "AND status IN ('Queued','Downloading','Processing') "
+                    "LIMIT 1",
+                    [issue['IssueID'], download_info['id']],
+                ).fetchone()
+                if active_sibling is not None:
+                    logger.info(
+                        '[DDL-PACK-SAFETY] Keeping sibling IssueID %s '
+                        'Snatched because active download %s still owns it.',
+                        issue['IssueID'],
+                        active_sibling['ID'],
+                    )
+                    continue
                 myDB.upsert(
                     'issues', {'Status': 'Wanted'}, {'IssueID': issue['IssueID']}
                 )
