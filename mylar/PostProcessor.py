@@ -661,6 +661,10 @@ class PostProcessor(object):
 
         self.issuearcid = None
 
+    def _release_api_lock(self):
+        if self.apicall is True and mylar.APILOCK is True:
+            mylar.APILOCK = False
+
     def _log(self, message, level=logger): #.message):  #level=logger.MESSAGE):
         """
         A wrapper for the internal logger which also keeps track of messages and saves them to a string for sabnzbd post-processing logging functions.
@@ -1118,6 +1122,11 @@ class PostProcessor(object):
                     filelist = flc.listFiles()
                     if filelist['comiccount'] == 0: # is None:
                         logger.warn('There were no files located - check the debugging logs if you think this is in error.')
+                        # API-triggered post-processing takes the global lock in
+                        # __init__.  An empty or concurrently-consumed folder is
+                        # still a completed request; leaving the lock set here
+                        # permanently stalls every later post-processing item.
+                        self._release_api_lock()
                         self.valreturn.append({"self.log": self.log,
                                                "mode": 'stop'})
                         return self.queue.put(self.valreturn)

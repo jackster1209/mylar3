@@ -2,6 +2,7 @@ import queue
 import sqlite3
 import zipfile
 
+import mylar
 from mylar import PostProcessor
 
 
@@ -220,3 +221,14 @@ def test_ddl_pack_notifications_are_collapsed_to_one_summary():
     assert len(sent) == 1
     assert sent[0][1]['summary'] == 'Fables #41-60 (3 issues)'
     assert processor.deferred_notifications == []
+
+
+def test_empty_api_postprocess_releases_global_lock(monkeypatch):
+    monkeypatch.setattr(mylar, 'APILOCK', False)
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    processor.apicall = True
+    mylar.APILOCK = True
+
+    processor._release_api_lock()
+
+    assert mylar.APILOCK is False
