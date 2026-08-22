@@ -65,6 +65,21 @@ def test_quality_upgrade_preserves_multi_file_pack_for_later_issues():
     assert not PostProcessor._preserve_quality_pack_cache(False, 42)
 
 
+def test_ddl_pack_scope_excludes_skipped_but_allows_quality_upgrade():
+    assert PostProcessor._ddl_pack_issue_in_scope(
+        True, True, 10, 'Snatched'
+    )
+    assert not PostProcessor._ddl_pack_issue_in_scope(
+        True, True, 10, 'Skipped'
+    )
+    assert PostProcessor._ddl_pack_issue_in_scope(
+        True, True, 10, 'Downloaded', active_quality_upgrade=True
+    )
+    assert PostProcessor._ddl_pack_issue_in_scope(
+        False, False, 10, 'Skipped'
+    )
+
+
 def test_shared_cache_root_is_never_treated_as_disposable(tmp_path):
     cache = tmp_path / 'cache'
     cache.mkdir()

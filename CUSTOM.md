@@ -118,7 +118,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   fallback cannot apply regular IssueIDs to the annual table.
 - Pack ownership is limited to issues already in an active acquisition state
   (`Wanted`, `Snatched`, or `Failed`); a broad archive cannot silently expand
-  the requested batch by converting intentionally `Skipped` issues.
+  the requested batch by converting intentionally `Skipped` issues. Anchored
+  pack post-processing enforces the same gate before publishing each member;
+  explicit quality-upgrade packs remain exempt.
 - Pack year validation uses the requested issue's own publication date rather
   than any issue in an overlapping-number series, preventing an archive ending
   in 2003 from matching a different Wolverine volume that began in 2003.
