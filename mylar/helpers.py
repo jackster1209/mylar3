@@ -2338,7 +2338,7 @@ def issue_find_ids(
        if xb is None:
            xb = next(
                (issue_row for issue_row in matching_issues
-                if issue_row['Status'] != 'Downloaded'),
+                if issue_row['Status'] in ('Wanted', 'Snatched', 'Failed')),
                None,
            )
        if xb is None:
@@ -2359,8 +2359,11 @@ def issue_find_ids(
 
     if ignores:
         ignored_range = '%s-%s' % (ignores[0], ignores[-1]) if len(ignores) > 1 else str(ignores[0])
-        logger.info('[%s issue(s), range %s] already exist in the pack in a Downloaded state. Mark an issue as anything '
-                    'other than Wanted if you want it included in the pack download.' % (len(ignores), ignored_range))
+        logger.info(
+            '[%s issue(s), range %s] are outside active acquisition states '
+            'and will not be claimed by this pack.'
+            % (len(ignores), ignored_range)
+        )
 
     if valid:
         for wv in write_valids:
