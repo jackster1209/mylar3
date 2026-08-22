@@ -110,7 +110,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   or failed range requests fall back to the single-stream downloader. Public
   MediaFire folders are enumerated through the official folder API, including
   pagination and nested folders; each advertised file size is verified before
-  the bounded directory enters post-processing.
+  the bounded directory enters post-processing. Explicit `Cover ONLY` extras
+  are skipped so an unavailable supplemental image cannot fail a comic pack.
 - PixelDrain files likewise use four bounded, verified byte ranges by default
   and preserve a valid sequential prefix across restart. If concurrent ranges
   are rejected, the downloader resumes that prefix with one stream instead of

@@ -95,6 +95,46 @@ def test_mediafire_folder_is_downloaded_as_postprocess_directory(
     ]
 
 
+def test_mediafire_folder_skips_cover_only_supplements(monkeypatch, tmp_path):
+    database = _Database()
+    folder_url = 'https://www.mediafire.com/folder/folder-key/Comic+001'
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path)),
+    )
+    monkeypatch.setattr(mediafire.db, 'DBConnection', lambda: database)
+    monkeypatch.setattr(mediafire.logger, 'info', lambda *args, **kwargs: None)
+
+    downloader = mediafire.MediaFire()
+    downloader.session.get = lambda *args, **kwargs: _Response(folder_url)
+    monkeypatch.setattr(
+        downloader,
+        '_folder_files',
+        lambda folder_key: iter([
+            ((), {'filename': 'Comic 001.cbz', 'size': '3'}),
+            ((), {'filename': 'Comic 001 Variant (Cover ONLY).cbz', 'size': '9'}),
+        ]),
+    )
+
+    def download_file(file_item, filepath):
+        with open(filepath, 'wb') as target:
+            target.write(b'x' * int(file_item['size']))
+
+    monkeypatch.setattr(downloader, '_download_folder_file', download_file)
+
+    result = downloader.ddl_download(
+        'https://getcomics.test/mediafire', 'queue-id', 'issue-id'
+    )
+
+    assert result['success'] is True
+    assert os.path.isfile(os.path.join(result['path'], 'Comic 001.cbz'))
+    assert not os.path.exists(
+        os.path.join(result['path'], 'Comic 001 Variant (Cover ONLY).cbz')
+    )
+    assert database.upserts[0][1]['remote_filesize'] == '3'
+
+
 def test_single_file_download_uses_resolved_mediafire_url(
     monkeypatch, tmp_path
 ):
