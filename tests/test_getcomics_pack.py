@@ -2179,6 +2179,40 @@ def test_oneoff_alias_accepts_only_safe_brand_adjective_difference():
 
 
 @pytest.mark.unit
+def test_numberless_exact_oneoff_is_issue_one_only():
+    query = {
+        'comicname': 'Logan: Path of the Warlord',
+        'issue': '1',
+        'year': '1996',
+    }
+
+    result = getcomics._oneoff_alias_result(
+        'Logan Path of the Warlord (1996)', query, oneoff=True
+    )
+    assert result['series'] == query['comicname']
+    assert result['year'] == '1996'
+    assert getcomics._oneoff_alias_result(
+        'Logan Path of the Warlord (1996)',
+        dict(query, issue='2'),
+        oneoff=True,
+    ) is None
+    assert getcomics._oneoff_alias_result(
+        'Logan Path of the Warlord Omnibus (1996)', query, oneoff=True
+    ) is None
+
+
+@pytest.mark.unit
+def test_numberless_exact_oneoff_can_defer_year_to_page_metadata():
+    result = getcomics._oneoff_alias_result(
+        'X-Men Original Sin',
+        {'comicname': 'X-Men: Original Sin', 'issue': '1', 'year': '2008'},
+        oneoff=True,
+    )
+
+    assert result['year'] is None
+
+
+@pytest.mark.unit
 def test_oneoff_aliases_cover_provider_possessive_and_special_differences():
     harley = {
         'comicname': "Harley Quinn's Villain of the Year",

@@ -2702,15 +2702,24 @@ def _oneoff_alias_result(title, query, oneoff=False):
         )
     except (TypeError, ValueError):
         issue_matches = False
+    try:
+        numberless_issue_one = (
+            bool(oneoff) and issue_match is None and int(issue) == 1
+        )
+    except (TypeError, ValueError):
+        numberless_issue_one = False
     title_year = re.search(
         r'\(\s*((?:19|20)\d{2})\s*\)\s*$', str(title)
     )
     if (
         not issue
         or not year
-        or not issue_matches
-        or title_year is None
-        or title_year.group(1) != year
+        or not (issue_matches or numberless_issue_one)
+        or (
+            title_year is not None
+            and title_year.group(1) != year
+        )
+        or (title_year is None and not numberless_issue_one)
     ):
         return None
 
@@ -2729,11 +2738,16 @@ def _oneoff_alias_result(title, query, oneoff=False):
         return None
 
     comicname = query['comicname']
+    matched_year = title_year.group(1) if title_year is not None else None
     return {
-        'title': '%s #%s (%s)' % (comicname, issue, year),
+        'title': (
+            '%s #%s (%s)' % (comicname, issue, matched_year)
+            if matched_year is not None
+            else '%s #%s' % (comicname, issue)
+        ),
         'filename': title,
         'series': comicname,
-        'year': year,
+        'year': matched_year,
         'pack': False,
         'volume': None,
         'annuals': False,
