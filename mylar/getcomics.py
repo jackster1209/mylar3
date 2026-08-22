@@ -6474,8 +6474,17 @@ class GC(object):
             if not matching_links:
                 logger.warn(
                     '[DDL-PACK-SAFETY] None of the available download subranges '
-                    'contains requested issue %s. Refusing to queue the pack.'
-                    % requested_issue
+                    'contains requested issue %s for series %r (page range %r; '
+                    'candidates: %r). Refusing to queue the pack.'
+                    % (
+                        requested_issue,
+                        requested_series,
+                        pack_numbers,
+                        [
+                            (candidate.get('series'), candidate.get('issues'))
+                            for candidate in tmp_links
+                        ],
+                    )
                 )
                 return {
                     'success': False,
