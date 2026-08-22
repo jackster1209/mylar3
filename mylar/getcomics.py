@@ -1155,6 +1155,51 @@ def _select_pack_download(downloads, issue_number, series_name=None):
         ]
         if len(exact_series) == 1:
             return exact_series[0]
+        if exact_series:
+            matches = exact_series
+    grouped = {}
+    for download in matches:
+        issue_range = _issue_range_from_release(
+            download.get('issues'), download.get('series')
+        )
+        if not issue_range:
+            continue
+        identity = (
+            _pack_series_key(download.get('series')),
+            tuple(issue_range),
+            download.get('year'),
+        )
+        grouped.setdefault(identity, []).append(download)
+    if grouped and target_series:
+        narrowest = min(len(identity[1]) for identity in grouped)
+        preferred = [
+            (identity, downloads)
+            for identity, downloads in grouped.items()
+            if len(identity[1]) == narrowest
+        ]
+        if len(preferred) == 1:
+            preferred_identity, preferred_downloads = preferred[0]
+            preferred_range = set(preferred_identity[1])
+            broader = [
+                downloads
+                for identity, downloads in grouped.items()
+                if identity != preferred_identity
+            ]
+            if broader and all(
+                preferred_range < set(
+                    _issue_range_from_release(
+                        downloads[0].get('issues'),
+                        downloads[0].get('series'),
+                    ) or []
+                )
+                and re.search(
+                    r'\b(?:vol(?:ume)?\.?\s*\d+|annuals?|extras?)\b',
+                    str(downloads[0].get('series') or ''),
+                    re.IGNORECASE,
+                )
+                for downloads in broader
+            ):
+                return preferred_downloads[0]
     return matches[0] if len(matches) == 1 else None
 
 

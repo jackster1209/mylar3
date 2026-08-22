@@ -65,11 +65,11 @@ def test_quality_upgrade_preserves_multi_file_pack_for_later_issues():
     assert not PostProcessor._preserve_quality_pack_cache(False, 42)
 
 
-def test_ddl_pack_scope_excludes_skipped_but_allows_quality_upgrade():
+def test_ddl_pack_scope_ingests_all_confidently_matched_members():
     assert PostProcessor._ddl_pack_issue_in_scope(
         True, True, 10, 'Snatched'
     )
-    assert not PostProcessor._ddl_pack_issue_in_scope(
+    assert PostProcessor._ddl_pack_issue_in_scope(
         True, True, 10, 'Skipped'
     )
     assert PostProcessor._ddl_pack_issue_in_scope(

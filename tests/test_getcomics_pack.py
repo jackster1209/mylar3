@@ -1076,6 +1076,36 @@ def test_catalog_collection_prefers_narrow_subrange_over_whole_run(
 
 
 @pytest.mark.unit
+def test_split_pack_selector_prefers_unique_narrowest_range():
+    mirrors = [
+        {
+            'series': 'Wolverine #31 - 50',
+            'issues': '#31 - 50',
+            'year': '2005-2007',
+            'links': 'https://example.test/wolverine-31-50-main',
+        },
+        {
+            'series': 'Wolverine #31 - 50',
+            'issues': '#31 - 50',
+            'year': '2005-2007',
+            'links': 'https://example.test/wolverine-31-50-mirror',
+        },
+        {
+            'series': 'Wolverine Vol. 3 #1 - 90 + Annuals',
+            'issues': '#1 - 90',
+            'year': None,
+            'links': 'https://example.test/wolverine-1-90',
+        },
+    ]
+
+    selected = getcomics._select_pack_download(
+        mirrors, '40', 'Wolverine'
+    )
+
+    assert selected['issues'] == '#31 - 50'
+
+
+@pytest.mark.unit
 def test_catalog_collection_title_requires_exact_series():
     assert getcomics._catalog_collection_title_matches(
         'Blacksad (Collection) (2000-2010)', 'Blacksad'

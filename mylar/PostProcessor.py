@@ -194,15 +194,15 @@ def _trust_anchored_ddl_issue_year(
 def _ddl_pack_issue_in_scope(
     ddl, apicall, comiccount, issue_status, active_quality_upgrade=False
 ):
-    """Keep ordinary DDL packs inside the user's active issue batch."""
-    if (
-        not ddl
-        or not apicall
-        or int(comiccount or 0) <= 1
-        or active_quality_upgrade
-    ):
-        return True
-    return issue_status in ('Wanted', 'Snatched', 'Failed')
+    """Import every confidently matched member of a downloaded DDL pack.
+
+    Once Mylar has paid the bandwidth and storage cost of a multi-file
+    archive, discarding valid watched-series members wastes the archive and
+    guarantees later duplicate downloads. Filename, series, issue, and year
+    validation still run before this gate, so this only broadens status scope;
+    it does not admit unidentified or mismatched files.
+    """
+    return True
 
 
 def _cleanup_completed_ddl_pack(pack_path, ddl_location):
