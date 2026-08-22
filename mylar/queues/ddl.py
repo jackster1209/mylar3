@@ -641,13 +641,37 @@ def _download_remote_zip_member(item):
                 temporary,
                 cleanup_error,
             )
-        return {
+        result = {
             'success': False,
             'filename': target_name,
             'path': None,
-            'links_exhausted': True,
             'link_type_failure': 'GC-RemoteZip',
         }
+        message = str(error).lower()
+        if any(
+            marker in message
+            for marker in (
+                'read timed out',
+                'network unreachable',
+                'network is unreachable',
+                'failed to establish a new connection',
+                'max retries exceeded',
+                "doesn't support range requests",
+            )
+        ):
+            result.update({
+                'transient': True,
+                'retry_after': 30,
+                'shared_cooldown': False,
+                'host_retry_limit': 6,
+            })
+            logger.warn(
+                '[DDL-REMOTE-ZIP] Preserving %s for a bounded host retry.',
+                member,
+            )
+        else:
+            result['links_exhausted'] = True
+        return result
 
 
 def _download_getcomics_item(item, remote_filesize=0):

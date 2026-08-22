@@ -351,6 +351,45 @@ def test_remote_zip_download_fails_closed_when_member_changes(
     assert not list((tmp_path / 'cache').iterdir())
 
 
+def test_remote_zip_network_failure_requests_bounded_retry(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        ddl.mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path / 'cache')),
+    )
+    monkeypatch.setattr(
+        ddl.getcomics,
+        'GC',
+        lambda: SimpleNamespace(
+            session=None, headers={}, cookie_receipt=lambda: None
+        ),
+    )
+    monkeypatch.setattr(
+        ddl,
+        'RemoteZip',
+        mock.Mock(side_effect=OSError('Network is unreachable')),
+    )
+    monkeypatch.setattr(ddl.logger, 'error', lambda *args, **kwargs: None)
+    monkeypatch.setattr(ddl.logger, 'warn', lambda *args, **kwargs: None)
+
+    result = ddl._download_remote_zip_member({
+        'id': 'remotezip-comic',
+        'issueid': '425940',
+        'link': 'https://files.test/aggregate.zip',
+        'remote_zip_member': 'root/Superior Spider-Man 018.cbr',
+        'remote_zip_crc': '123',
+        'remote_zip_member_size': 456,
+    })
+
+    assert result['success'] is False
+    assert result['transient'] is True
+    assert result['retry_after'] == 30
+    assert result['host_retry_limit'] == 6
+    assert 'links_exhausted' not in result
+
+
 def test_transient_download_is_requeued_without_link_rotation(monkeypatch):
     item = {
         'id': 'rate-limited-comic',

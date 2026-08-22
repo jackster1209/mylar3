@@ -191,7 +191,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   or non-comic members fail closed; unrelated archive contents never enter the
   download cache or post-processing queue. Because the same aggregate host can
   intermittently omit `Content-Range`, an otherwise verified member receives
-  one fresh-session range retry before the route returns to provider search.
+  one fresh-session range retry. Missing-range responses, timeouts, and brief
+  connection or routing failures then receive bounded delayed host retries;
+  changed member size or CRC still fails closed immediately.
 - Startup recovery also resumes a completed DDL file whose issue deliberately
   remained `Downloaded` during an active quality-upgrade attempt. It searches
   both the downloader's suffixed name and the clean post-processing name, so a
