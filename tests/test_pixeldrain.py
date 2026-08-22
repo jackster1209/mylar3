@@ -133,6 +133,49 @@ def test_pixeldrain_parallel_ranges_resume_existing_prefix(
     assert list(tmp_path.glob('*.range.*')) == []
 
 
+def test_pixeldrain_range_resumes_partial_file(monkeypatch, tmp_path):
+    payload = b'abcdefghij'
+    requested = []
+
+    class Response:
+        status_code = 206
+
+        def __init__(self, start, end):
+            self.headers = {
+                'Content-Range': 'bytes %s-%s/%s'
+                % (start, end, len(payload))
+            }
+            self.body = payload[start:end + 1]
+
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, chunk_size):
+            yield self.body
+
+        def close(self):
+            return None
+
+    class Session:
+        def get(self, url, headers=None, **kwargs):
+            requested.append(headers['Range'])
+            start, end = headers['Range'].replace('bytes=', '').split('-')
+            return Response(int(start), int(end))
+
+    part = tmp_path / 'pack.range.0'
+    part.write_bytes(payload[:6])
+    downloader = pixeldrain.PixelDrain.__new__(pixeldrain.PixelDrain)
+    downloader.headers = {}
+    downloader.session = Session()
+
+    downloader._download_range(
+        'https://pixeldrain.example/file', str(part), 0, 9, len(payload)
+    )
+
+    assert requested == ['bytes=6-9']
+    assert part.read_bytes() == payload
+
+
 def test_pixeldrain_failed_parallel_assembly_retains_only_verified_prefix(
     monkeypatch, tmp_path
 ):

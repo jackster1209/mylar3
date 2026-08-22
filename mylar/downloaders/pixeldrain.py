@@ -186,8 +186,20 @@ class PixelDrain(object):
                 int(filesize) - current_size,
                 _pixeldrain_segment_count(),
             )
+            stable_id = ''.join(
+                character if character.isalnum() or character in '.-_' else '_'
+                for character in str(self.id)
+            )[:120]
+            part_prefix = os.path.join(
+                self.dl_location,
+                '.pixeldrain-%s-%s' % (stable_id, int(filesize)),
+            )
             parallel_complete = self._parallel_download(
-                direct_url, filepath, int(filesize), current_size
+                direct_url,
+                filepath,
+                int(filesize),
+                current_size,
+                part_prefix=part_prefix,
             )
 
         response = None
@@ -263,8 +275,21 @@ class PixelDrain(object):
             return {"success": True, "filename": filename, "path": str(filepath)}
 
     def _download_range(self, url, destination, start, end, total):
+        expected_size = end - start + 1
+        existing_size = (
+            os.path.getsize(destination)
+            if os.path.isfile(destination)
+            else 0
+        )
+        if existing_size > expected_size:
+            os.remove(destination)
+            existing_size = 0
+        if existing_size == expected_size:
+            return
+
+        request_start = start + existing_size
         headers = dict(self.headers)
-        headers['Range'] = 'bytes=%s-%s' % (start, end)
+        headers['Range'] = 'bytes=%s-%s' % (request_start, end)
         response = self.session.get(
             url,
             verify=True,
@@ -274,20 +299,21 @@ class PixelDrain(object):
         )
         try:
             response.raise_for_status()
-            expected_range = 'bytes %s-%s/%s' % (start, end, total)
+            expected_range = 'bytes %s-%s/%s' % (
+                request_start, end, total
+            )
             content_range = response.headers.get('Content-Range', '')
             if response.status_code != 206 or content_range != expected_range:
                 raise IOError(
                     'PixelDrain ignored bounded range %s-%s (HTTP %s, %s)'
                     % (start, end, response.status_code, content_range)
                 )
-            written = 0
-            with open(destination, 'wb') as target:
+            written = existing_size
+            with open(destination, 'ab') as target:
                 for chunk in response.iter_content(chunk_size=1024 * 1024):
                     if chunk:
                         target.write(chunk)
                         written += len(chunk)
-            expected_size = end - start + 1
             if written != expected_size:
                 raise IOError(
                     'Incomplete PixelDrain range %s-%s: received %s bytes'
@@ -296,35 +322,46 @@ class PixelDrain(object):
         finally:
             response.close()
 
-    def _parallel_download(self, url, filepath, filesize, resume=0):
+    def _parallel_download(
+        self, url, filepath, filesize, resume=0, part_prefix=None
+    ):
         segment_count = _pixeldrain_segment_count()
         segments = _range_segments(resume, filesize, segment_count)
         if segment_count <= 1 or len(segments) <= 1:
             return False
 
         parts = [
-            '%s.range.%s' % (filepath, index)
+            '%s.range.%s' % (part_prefix or filepath, index)
             for index in range(len(segments))
         ]
         complete = False
         try:
-            with concurrent.futures.ThreadPoolExecutor(
-                max_workers=len(segments),
-                thread_name_prefix='PIXELDRAIN-RANGE',
-            ) as executor:
-                futures = [
-                    executor.submit(
-                        self._download_range,
-                        url,
-                        part,
-                        start,
-                        end,
-                        filesize,
+            for attempt in range(2):
+                try:
+                    with concurrent.futures.ThreadPoolExecutor(
+                        max_workers=len(segments),
+                        thread_name_prefix='PIXELDRAIN-RANGE',
+                    ) as executor:
+                        futures = [
+                            executor.submit(
+                                self._download_range,
+                                url,
+                                part,
+                                start,
+                                end,
+                                filesize,
+                            )
+                            for part, (start, end) in zip(parts, segments)
+                        ]
+                        for future in futures:
+                            future.result()
+                    break
+                except Exception:
+                    if attempt:
+                        raise
+                    logger.warn(
+                        '[PixelDrain] Retrying incomplete verified ranges.'
                     )
-                    for part, (start, end) in zip(parts, segments)
-                ]
-                for future in futures:
-                    future.result()
 
             mode = 'ab' if resume else 'wb'
             with open(filepath, mode) as destination:
