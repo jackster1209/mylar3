@@ -2508,10 +2508,15 @@ def _catalog_collection_title_matches(title, comicname):
         r'^(?:vol(?:ume)?-0*\d+-)?0*(\d+)-0*(\d+)(?:-|$)',
         remainder,
     )
-    return bool(
-        range_match
-        and int(range_match.group(2)) > int(range_match.group(1))
-    )
+    if range_match is None:
+        return False
+    first = int(range_match.group(1))
+    last = int(range_match.group(2))
+    # A normal single-issue title followed by its publication year loses the
+    # punctuation in the sitemap slug (``Wolverine #25 (2026)`` becomes
+    # ``wolverine-25-2026``).  Do not let those false ranges consume the
+    # bounded collection-page inspection budget.
+    return last > first and not 1900 <= last <= 2099
 
 
 def _catalog_collection_series_key(label):
