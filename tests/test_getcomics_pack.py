@@ -3101,6 +3101,26 @@ def test_generic_single_page_pack_mirrors_inherit_verified_page_range():
 
 
 @pytest.mark.unit
+def test_page_label_range_ignores_article_difference_after_range_parse():
+    downloads = [
+        {
+            'issues': None,
+            'series': 'Wolverine Origin #1 - 6',
+            'site_type': 'normal:download now',
+        },
+        {
+            'issues': None,
+            'series': 'Wolverine Origin #1 - 6',
+            'site_type': 'normal:mirror download',
+        },
+    ]
+
+    assert getcomics._matching_pack_downloads(
+        downloads, '4', 'Wolverine: The Origin'
+    ) == downloads
+
+
+@pytest.mark.unit
 def test_page_pack_range_does_not_override_explicit_or_unrelated_sections():
     explicit = [
         {'issues': '#1 - 3', 'series': 'Wolverine Origin'},

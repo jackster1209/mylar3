@@ -1103,6 +1103,9 @@ def _pack_series_key(label):
 
 def _pack_series_article_key(label):
     """Return a series key without low-information English articles."""
+    parsed = _parse_issue_pack_title(label)
+    if parsed is not None:
+        label = parsed['series']
     normalized = normalize_series(_normalize_getcomics_text(label))
     return re.sub(r'\b(?:a|an|the)\b', '', normalized).replace(' ', '')
 
