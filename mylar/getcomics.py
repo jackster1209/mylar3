@@ -3173,8 +3173,15 @@ def _ddl_retry_queue_id(record_id, position=1):
     return '%s-retry-%s' % (record_id, position)
 
 
-def _ddl_record_is_active(dbconn, record_id):
-    """Return whether an existing queue row already owns this release."""
+def _ddl_record_is_active(dbconn, record_id, retry_record_id=None):
+    """Return whether another queue row already owns this release.
+
+    A mirror retry deliberately reuses its original ``ddl_info`` row.  That
+    row is still marked Downloading while the worker selects the replacement,
+    so it must not be treated as a competing owner of itself.
+    """
+    if retry_record_id is not None and str(record_id) == str(retry_record_id):
+        return False
     row = dbconn.selectone(
         'SELECT status FROM ddl_info WHERE ID=?', [record_id]
     ).fetchone()
@@ -7017,7 +7024,11 @@ class GC(object):
                 logger.warn('[GC-Site-Unknown] Unknown site detected...%s' % lt_site)
                 link_type = 'Unknown'
 
-            if _ddl_record_is_active(myDB, mod_id):
+            if _ddl_record_is_active(
+                myDB,
+                mod_id,
+                retry_record_id=id if link_type_failure is not None else None,
+            ):
                 logger.info(
                     '[DDL-QUEUE] Release %s is already active; reusing its '
                     'persisted queue ownership.',

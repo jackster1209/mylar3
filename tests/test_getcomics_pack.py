@@ -56,6 +56,20 @@ def test_active_ddl_record_is_reused():
     assert getcomics._ddl_record_is_active(Database(), 'pack-id')
 
 
+def test_active_ddl_record_does_not_block_its_own_mirror_retry():
+    class Database:
+        @staticmethod
+        def selectone(query, args=None):
+            return SimpleNamespace(fetchone=lambda: {'status': 'Downloading'})
+
+    assert not getcomics._ddl_record_is_active(
+        Database(), 'release-id', retry_record_id='release-id'
+    )
+    assert getcomics._ddl_record_is_active(
+        Database(), 'different-release', retry_record_id='release-id'
+    )
+
+
 @pytest.mark.unit
 def test_quality_pack_can_include_only_requested_downloaded_issue(monkeypatch):
     class Database:
