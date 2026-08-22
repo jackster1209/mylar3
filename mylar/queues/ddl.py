@@ -79,6 +79,34 @@ def _download_record_lock(record_id):
         return _DOWNLOAD_LOCKS.setdefault(str(record_id), threading.Lock())
 
 
+def _record_getcomics_failure(failures, record_id, failure):
+    """Record an exact failure, then fail over host-wide after one repeat.
+
+    GetComics redirect tokens and lightly reformatted release metadata can
+    change between page loads.  Exact identity gets one chance to preserve a
+    distinct same-host candidate; a second failure proves that continuing on
+    the host is unsafe and would otherwise create a tight retry loop.
+    """
+    bucket = failures.setdefault(record_id, [])
+    bucket.append(failure)
+    failed_type = getcomics.canonical_link_type(
+        failure.get('link_type') if isinstance(failure, dict) else failure
+    )
+    same_host = sum(
+        getcomics.canonical_link_type(
+            item.get('link_type') if isinstance(item, dict) else item
+        ) == failed_type
+        for item in bucket
+    )
+    if same_host >= 2 and not any(
+        not isinstance(item, dict)
+        and getcomics.canonical_link_type(item) == failed_type
+        for item in bucket
+    ):
+        bucket.append(failed_type)
+    return bucket
+
+
 def ddl_worker_count():
     """Return the bounded number of concurrent direct-download workers."""
     raw_count = os.environ.get('MYLAR_DDL_WORKERS', '1')
@@ -885,8 +913,8 @@ def _ddl_worker(queue, link_type_failure):
                     prior_failure = getcomics.getcomics_candidate_failure(
                         prior_failure, item.get('link'), item
                     )
-                link_type_failure.setdefault(item['id'], []).append(
-                    prior_failure
+                _record_getcomics_failure(
+                    link_type_failure, item['id'], prior_failure
                 )
 
             throttle_key = _item_throttle_key(item)
@@ -1156,12 +1184,9 @@ def _ddl_worker(queue, link_type_failure):
                         failed_candidate = getcomics.getcomics_candidate_failure(
                             item['link_type'], item.get('link'), item
                         )
-                        try:
-                            link_type_failure[item['id']].append(
-                                failed_candidate
-                            )
-                        except KeyError:
-                            link_type_failure[item['id']] = [failed_candidate]
+                        _record_getcomics_failure(
+                            link_type_failure, item['id'], failed_candidate
+                        )
                         logger.fdebug('[%s] link_type_failure: %s' % (item['id'], link_type_failure))
                         throttle_key = _item_throttle_key(item)
                         throttle_remaining = _rate_limit_backoff_remaining(

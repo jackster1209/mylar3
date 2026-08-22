@@ -184,6 +184,17 @@ def test_getcomics_host_exception_becomes_mirror_failure(monkeypatch):
     }
 
 
+def test_repeated_exact_failure_promotes_to_host_wide_failover():
+    failures = {}
+    first = {'link_type': 'GC-Media', 'candidate_key': 'first'}
+    second = {'link_type': 'GC-Media', 'candidate_key': 'second'}
+
+    ddl._record_getcomics_failure(failures, 'release', first)
+    bucket = ddl._record_getcomics_failure(failures, 'release', second)
+
+    assert bucket == [first, second, 'GC-Media']
+
+
 def test_unknown_getcomics_link_type_fails_cleanly(monkeypatch):
     warnings = []
     monkeypatch.setattr(
