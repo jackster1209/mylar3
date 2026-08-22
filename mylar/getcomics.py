@@ -1101,6 +1101,12 @@ def _pack_series_key(label):
     return normalize_series(_normalize_getcomics_text(label)).replace(' ', '')
 
 
+def _pack_series_article_key(label):
+    """Return a series key without low-information English articles."""
+    normalized = normalize_series(_normalize_getcomics_text(label))
+    return re.sub(r'\b(?:a|an|the)\b', '', normalized).replace(' ', '')
+
+
 def _issue_base_number(value):
     """Return the whole-number issue used by a pack's advertised range."""
     if value is None:
@@ -1167,9 +1173,53 @@ def _matching_pack_downloads(downloads, issue_number, series_name=None):
             if (
                 _pack_series_key(download.get('series')) in target_series
                 or target_series in _pack_series_key(download.get('series'))
+                or _pack_series_article_key(download.get('series'))
+                == _pack_series_article_key(series_name)
             )
         ]
     return matches
+
+
+def _inherit_single_page_pack_range(downloads, pack_numbers, series_name=None):
+    """Apply a verified page-level range to otherwise generic pack mirrors.
+
+    Older GetComics pages advertise the issue range in the article title but
+    label every mirror only as ``Download Now`` or ``Mirror Download``.  The
+    search result has already proven the page-level pack range; requiring each
+    mirror label to repeat it makes those safe, single-range pages impossible
+    to download.  Never fill a partially labelled or unrelated set, since that
+    can indicate a multi-range collection page.
+    """
+    advertised = _issue_range_from_release(pack_numbers)
+    if advertised is None or not downloads:
+        return list(downloads)
+
+    parsed_ranges = [
+        _issue_range_from_release(
+            download.get('issues'), download.get('series')
+        )
+        for download in downloads
+    ]
+    if any(issue_range is not None for issue_range in parsed_ranges):
+        return list(downloads)
+
+    target_series = (
+        _pack_series_article_key(series_name) if series_name else None
+    )
+    if target_series:
+        for download in downloads:
+            candidate_series = _pack_series_article_key(
+                download.get('series')
+            )
+            if candidate_series and candidate_series != target_series:
+                return list(downloads)
+
+    inherited = []
+    for download in downloads:
+        candidate = dict(download)
+        candidate['issues'] = pack_numbers
+        inherited.append(candidate)
+    return inherited
 
 
 def _matching_single_issue_downloads(downloads, issue_number, series_name=None):
@@ -6412,6 +6462,9 @@ class GC(object):
                     'links_exhausted': link_type_failure,
                 }
 
+            tmp_links = _inherit_single_page_pack_range(
+                tmp_links, pack_numbers, requested_series
+            )
             matching_links = _matching_pack_downloads(
                 tmp_links, requested_issue, requested_series
             )

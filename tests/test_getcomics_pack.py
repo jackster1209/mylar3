@@ -3073,6 +3073,53 @@ def test_pack_mirror_filter_keeps_only_subrange_containing_requested_issue():
 
 
 @pytest.mark.unit
+def test_generic_single_page_pack_mirrors_inherit_verified_page_range():
+    downloads = [
+        {
+            'issues': None,
+            'series': 'Wolverine Origin',
+            'site_type': 'normal:download now',
+        },
+        {
+            'issues': None,
+            'series': 'Wolverine Origin',
+            'site_type': 'normal:mirror download',
+        },
+    ]
+
+    inherited = getcomics._inherit_single_page_pack_range(
+        downloads, '#1 - 6', 'Wolverine: The Origin'
+    )
+
+    assert [download['issues'] for download in inherited] == [
+        '#1 - 6', '#1 - 6'
+    ]
+    assert getcomics._matching_pack_downloads(
+        inherited, '5', 'Wolverine: The Origin'
+    ) == inherited
+    assert downloads[0]['issues'] is None
+
+
+@pytest.mark.unit
+def test_page_pack_range_does_not_override_explicit_or_unrelated_sections():
+    explicit = [
+        {'issues': '#1 - 3', 'series': 'Wolverine Origin'},
+        {'issues': None, 'series': 'Wolverine Origin'},
+    ]
+    unrelated = [
+        {'issues': None, 'series': 'Wolverine Origin'},
+        {'issues': None, 'series': 'Wolverine Origins'},
+    ]
+
+    assert getcomics._inherit_single_page_pack_range(
+        explicit, '#1 - 6', 'Wolverine: The Origin'
+    ) == explicit
+    assert getcomics._inherit_single_page_pack_range(
+        unrelated, '#1 - 6', 'Wolverine: The Origin'
+    ) == unrelated
+
+
+@pytest.mark.unit
 def test_fractional_prelude_download_contains_integer_run():
     downloads = [
         {
