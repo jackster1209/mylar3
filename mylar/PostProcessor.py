@@ -191,6 +191,20 @@ def _trust_anchored_ddl_issue_year(
     )
 
 
+def _ddl_pack_issue_in_scope(
+    ddl, apicall, comiccount, issue_status, active_quality_upgrade=False
+):
+    """Keep ordinary DDL packs inside the user's active issue batch."""
+    if (
+        not ddl
+        or not apicall
+        or int(comiccount or 0) <= 1
+        or active_quality_upgrade
+    ):
+        return True
+    return issue_status in ('Wanted', 'Snatched', 'Failed')
+
+
 def _cleanup_completed_ddl_pack(pack_path, ddl_location):
     """Remove a fully-accounted-for extracted DDL pack from the cache."""
     if not pack_path or not ddl_location:
@@ -2020,6 +2034,27 @@ class PostProcessor(object):
                                         datematch = 'True'
 
                                     if datematch == 'True':
+                                        if not _ddl_pack_issue_in_scope(
+                                            self.ddl,
+                                            self.apicall,
+                                            filelist['comiccount'],
+                                            isc['Status'],
+                                            active_quality_upgrade,
+                                        ):
+                                            logger.info(
+                                                '%s[DDL-PACK-SCOPE] Ignoring '
+                                                '%s #%s because IssueID %s is '
+                                                'in status %s.'
+                                                % (
+                                                    module,
+                                                    cs['ComicName'],
+                                                    isc['Issue_Number'],
+                                                    isc['IssueID'],
+                                                    isc['Status'],
+                                                )
+                                            )
+                                            datematch = 'False'
+                                            continue
                                         if watchmatch['sub']:
                                             logger.fdebug('%s[SUB: %s][CLOCATION: %s]' % (module, watchmatch['sub'], watchmatch['comiclocation']))
                                             clocation = os.path.join(watchmatch['comiclocation'], watchmatch['sub'], watchmatch['comicfilename']) #helpers.conversion(watchmatch['comicfilename']))
