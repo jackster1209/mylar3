@@ -565,27 +565,48 @@ def _download_remote_zip_member(item):
     try:
         if os.path.exists(temporary):
             os.remove(temporary)
-        client = getcomics.GC()
-        client.cookie_receipt()
-        with RemoteZip(
-            item['link'],
-            session=client.session,
-            headers=client.headers,
-            timeout=(30, 60),
-        ) as archive:
-            info = archive.getinfo(member)
-            if info.file_size != expected_size or info.CRC != expected_crc:
-                raise ValueError(
-                    'provider member changed (expected size/CRC %s/%s, got %s/%s)'
-                    % (
-                        expected_size,
-                        expected_crc,
-                        info.file_size,
-                        info.CRC,
+        for attempt in range(2):
+            try:
+                client = getcomics.GC()
+                client.cookie_receipt()
+                with RemoteZip(
+                    item['link'],
+                    session=client.session,
+                    headers=client.headers,
+                    timeout=(30, 60),
+                ) as archive:
+                    info = archive.getinfo(member)
+                    if (
+                        info.file_size != expected_size
+                        or info.CRC != expected_crc
+                    ):
+                        raise ValueError(
+                            'provider member changed (expected size/CRC '
+                            '%s/%s, got %s/%s)'
+                            % (
+                                expected_size,
+                                expected_crc,
+                                info.file_size,
+                                info.CRC,
+                            )
+                        )
+                    with archive.open(info, 'r') as source, open(
+                        temporary, 'wb'
+                    ) as dest:
+                        shutil.copyfileobj(source, dest, length=1024 * 1024)
+                break
+            except Exception as range_error:
+                if (
+                    attempt == 0
+                    and "doesn't support range requests"
+                    in str(range_error).lower()
+                ):
+                    logger.warn(
+                        '[DDL-REMOTE-ZIP] Provider omitted range support for '
+                        '%s; retrying once with a fresh session.', member,
                     )
-                )
-            with archive.open(info, 'r') as source, open(temporary, 'wb') as dest:
-                shutil.copyfileobj(source, dest, length=1024 * 1024)
+                    continue
+                raise
         if os.path.getsize(temporary) != expected_size:
             raise IOError(
                 'incomplete member: expected %s bytes, received %s'

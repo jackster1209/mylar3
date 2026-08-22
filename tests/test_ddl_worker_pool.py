@@ -257,6 +257,58 @@ def test_remote_zip_download_fetches_only_verified_member(monkeypatch, tmp_path)
     assert upserts[0][1]['remote_filesize'] == len(payload)
 
 
+def test_remote_zip_retries_one_missing_range_response(monkeypatch, tmp_path):
+    remote_archive = tmp_path / 'aggregate.zip'
+    member = 'root/Avenging Spider-Man 001 (2012).cbr'
+    payload = b'exact comic member'
+    with zipfile.ZipFile(remote_archive, 'w', zipfile.ZIP_STORED) as archive:
+        archive.writestr(member, payload)
+    with zipfile.ZipFile(remote_archive) as archive:
+        info = archive.getinfo(member)
+
+    attempts = []
+
+    def open_remote(*args, **kwargs):
+        attempts.append(args[0])
+        if len(attempts) == 1:
+            raise OSError("The server doesn't support range requests")
+        return zipfile.ZipFile(remote_archive)
+
+    monkeypatch.setattr(
+        ddl.mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path / 'cache')),
+    )
+    monkeypatch.setattr(
+        ddl.getcomics,
+        'GC',
+        lambda: SimpleNamespace(
+            session=None, headers={}, cookie_receipt=lambda: None
+        ),
+    )
+    monkeypatch.setattr(ddl, 'RemoteZip', open_remote)
+    monkeypatch.setattr(
+        ddl.db,
+        'DBConnection',
+        lambda: SimpleNamespace(upsert=lambda *args, **kwargs: None),
+    )
+    monkeypatch.setattr(ddl.logger, 'info', lambda *args, **kwargs: None)
+    monkeypatch.setattr(ddl.logger, 'warn', lambda *args, **kwargs: None)
+
+    result = ddl._download_remote_zip_member({
+        'id': 'remotezip-comic',
+        'issueid': '301508',
+        'link': 'https://files.test/aggregate.zip',
+        'remote_zip_member': member,
+        'remote_zip_crc': str(info.CRC),
+        'remote_zip_member_size': info.file_size,
+    })
+
+    assert result['success'] is True
+    assert open(result['path'], 'rb').read() == payload
+    assert len(attempts) == 2
+
+
 def test_remote_zip_download_fails_closed_when_member_changes(
     monkeypatch, tmp_path
 ):

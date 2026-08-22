@@ -185,7 +185,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   member below a bounded size, persists its path, byte size, and CRC across
   restarts, and streams only that member. Changed, ambiguous, collected-edition,
   or non-comic members fail closed; unrelated archive contents never enter the
-  download cache or post-processing queue.
+  download cache or post-processing queue. Because the same aggregate host can
+  intermittently omit `Content-Range`, an otherwise verified member receives
+  one fresh-session range retry before the route returns to provider search.
 - Startup recovery also resumes a completed DDL file whose issue deliberately
   remained `Downloaded` during an active quality-upgrade attempt. It searches
   both the downloader's suffixed name and the clean post-processing name, so a
