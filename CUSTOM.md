@@ -364,6 +364,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   restricted to that source release and never fall through to SD-Digital.
   HD-Upscaled is considered after HD-Digital only when the explicit library
   setting is enabled. Unlabelled releases can still pass the measured final gate.
+- Initial Wanted acquisitions apply the same quality-first ordering after
+  issue, volume, year, and pack-range validation: HD-Digital, HD-Upscaled,
+  SD-Digital, then unlabelled. The configured GetComics host order breaks ties
+  only between mirrors of the best available release, avoiding a lower-quality
+  first download followed immediately by a separate upgrade.
 - Every advertised GetComics mirror is also persisted as an independent path,
   including its exact wrapper URL, host, variant, advertised size, native
   downloader support, availability observation, and last download outcome.

@@ -1722,6 +1722,47 @@ def _quality_upgrade_downloads(downloads, allow_ai_upscaled=False):
     return [], None
 
 
+def _quality_first_wanted_downloads(downloads, prefer_quality=False):
+    """Rank an initial acquisition by quality before mirror preference.
+
+    Wanted issues do not have a baseline archive yet, but GetComics still
+    advertises enough release identity to avoid downloading an SD or
+    unlabelled copy when an HD release is available.  Identity/range filters
+    run before this helper; it then keeps the best eligible release variant so
+    the existing host-priority loop only breaks ties between its mirrors.
+    """
+    if not prefer_quality:
+        return downloads, None
+
+    for variant in ('HD-Digital', 'HD-Upscaled', 'SD-Digital', 'normal'):
+        matches = [
+            item for item in downloads
+            if str(item.get('site_type', '')).startswith('%s:' % variant)
+        ]
+        if matches:
+            return _largest_quality_release_group(matches), variant
+    return downloads, None
+
+
+def _preferred_download_host(downloads, priority_order):
+    """Choose a mirror only after release identity and quality are fixed."""
+    priorities = {
+        str(host).strip().lower(): position
+        for position, host in enumerate(priority_order or [])
+    }
+    fallback = len(priorities)
+    return min(
+        enumerate(downloads),
+        key=lambda item: (
+            priorities.get(
+                str(_jd2_priority_key(item[1].get('site')) or '').lower(),
+                fallback,
+            ),
+            item[0],
+        ),
+    )[1]
+
+
 def _release_size_bytes(value):
     match = re.search(
         r'(\d+(?:\.\d+)?)\s*(KB|MB|GB)', str(value or ''), re.I
@@ -6467,6 +6508,7 @@ class GC(object):
                logger.fdebug('%s -- %s' % (d_site, a['series']))
                cntr +=1
 
+        wanted_preferred_variant = None
         if quality_upgrade and pack is not True:
             original_links = tmp_links
             from mylar import quality
@@ -6495,6 +6537,7 @@ class GC(object):
                 item['site_type']: position
                 for position, item in enumerate(tmp_links)
             }
+
             logger.info(
                 '[QUALITY-UPGRADE] Restricting %s to %s across %s mirror(s).',
                 mainlink, required_variant, len(tmp_links),
@@ -6533,6 +6576,23 @@ class GC(object):
                 item['site_type']: position
                 for position, item in enumerate(tmp_links)
             }
+
+            if not quality_upgrade:
+                tmp_links, wanted_preferred_variant = _quality_first_wanted_downloads(
+                    tmp_links,
+                    prefer_quality=mylar.CONFIG.DDL_PREFER_UPSCALED,
+                )
+                if wanted_preferred_variant:
+                    tmp_sites = [item['site_type'] for item in tmp_links]
+                    site_position = {
+                        item['site_type']: position
+                        for position, item in enumerate(tmp_links)
+                    }
+                    logger.info(
+                        '[WANTED-QUALITY] Restricting initial acquisition to '
+                        '%s across %s mirror(s) before host preference.',
+                        wanted_preferred_variant, len(tmp_links),
+                    )
 
         if pack is True:
             first = comicinfo[0]
@@ -6670,6 +6730,23 @@ class GC(object):
                 for position, item in enumerate(tmp_links)
             }
 
+            if not quality_upgrade:
+                tmp_links, wanted_preferred_variant = _quality_first_wanted_downloads(
+                    tmp_links,
+                    prefer_quality=mylar.CONFIG.DDL_PREFER_UPSCALED,
+                )
+                if wanted_preferred_variant:
+                    tmp_sites = [item['site_type'] for item in tmp_links]
+                    site_position = {
+                        item['site_type']: position
+                        for position, item in enumerate(tmp_links)
+                    }
+                    logger.info(
+                        '[WANTED-QUALITY] Restricting initial pack acquisition '
+                        'to %s across %s mirror(s) before host preference.',
+                        wanted_preferred_variant, len(tmp_links),
+                    )
+
             # Prove an exact range-addressable member before normal mirror
             # preference collapses this list to one full-pack download, and
             # before the full-pack span guard rejects an otherwise usable
@@ -6738,6 +6815,17 @@ class GC(object):
             series = link['series']
             logger.info('only one available item that can be downloaded via %s - %s. Let\'s do this..' % (link['site'], series))
             link_matched = True
+        elif len(tmp_links) > 1 and wanted_preferred_variant:
+            link = _preferred_download_host(
+                tmp_links, mylar.CONFIG.DDL_PRIORITY_ORDER
+            )
+            series = link['series']
+            link_matched = True
+            logger.info(
+                '[WANTED-QUALITY] Selected %s mirror for %s after global '
+                'quality ranking.',
+                link.get('site'), wanted_preferred_variant,
+            )
         elif len(tmp_links) > 1:
             logger.info('Multiple available download options (%s) - checking configuration to see which to grab...' % (" ,".join(tmp_sites)))
             site_check = [y for x in link_types for y in tmp_sites if x in y]

@@ -272,6 +272,78 @@ def test_quality_upgrade_keeps_hd_digital_across_mirror_retries():
 
 
 @pytest.mark.unit
+def test_wanted_quality_preference_beats_host_priority():
+    downloads = [
+        {
+            'site_type': 'normal:pixeldrain', 'site': 'pixeldrain',
+            'release_group': 'normal',
+        },
+        {
+            'site_type': 'HD-Digital:mediafire', 'site': 'mediafire',
+            'release_group': 'HD-Digital',
+        },
+        {
+            'site_type': 'SD-Digital:pixeldrain', 'site': 'pixeldrain',
+            'release_group': 'SD-Digital',
+        },
+    ]
+
+    selected, variant = getcomics._quality_first_wanted_downloads(
+        downloads, prefer_quality=True
+    )
+
+    assert variant == 'HD-Digital'
+    assert selected == downloads[1:2]
+
+
+@pytest.mark.unit
+def test_wanted_quality_preference_uses_native_hd_before_ai_upscale():
+    downloads = [
+        {
+            'site_type': 'HD-Upscaled:pixeldrain', 'site': 'pixeldrain',
+            'release_group': 'HD-Upscaled',
+        },
+        {
+            'site_type': 'HD-Digital:mega', 'site': 'mega',
+            'release_group': 'HD-Digital',
+        },
+    ]
+
+    selected, variant = getcomics._quality_first_wanted_downloads(
+        downloads, prefer_quality=True
+    )
+
+    assert variant == 'HD-Digital'
+    assert selected == downloads[1:]
+
+
+@pytest.mark.unit
+def test_wanted_quality_preference_can_preserve_legacy_host_order():
+    downloads = [
+        {'site_type': 'normal:pixeldrain', 'site': 'pixeldrain'},
+        {'site_type': 'HD-Digital:mediafire', 'site': 'mediafire'},
+    ]
+
+    assert getcomics._quality_first_wanted_downloads(
+        downloads, prefer_quality=False
+    ) == (downloads, None)
+
+
+@pytest.mark.unit
+def test_wanted_quality_mirror_uses_host_order_after_quality_ranking():
+    downloads = [
+        {'site_type': 'HD-Digital:mega', 'site': 'mega'},
+        {'site_type': 'HD-Digital:mediafire', 'site': 'mediafire'},
+        {'site_type': 'HD-Digital:mirror download',
+         'site': 'mirror download'},
+    ]
+
+    assert getcomics._preferred_download_host(
+        downloads, ['pixeldrain', 'main', 'mediafire', 'mega']
+    ) == downloads[2]
+
+
+@pytest.mark.unit
 def test_quality_upgrade_allows_unlabelled_but_refuses_sd_or_upscaled_only():
     normal = [{'site_type': 'normal:pixeldrain', 'site': 'pixeldrain'}]
     lower = [
