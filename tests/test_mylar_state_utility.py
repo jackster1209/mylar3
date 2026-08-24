@@ -59,3 +59,27 @@ def test_summary_falls_back_to_recent_attempts_for_older_deployments():
     assert result['queues']['primary']['empty'] is True
     assert result['queues']['quality']['active_count'] == 0
     assert result['queues']['all_downloads_idle'] is True
+
+
+def test_download_capable_background_job_prevents_idle_verdict():
+    health = {
+        'current_issues': {
+            'issues': {'Wanted': 0, 'Snatched': 0},
+            'annuals': {'Wanted': 0, 'Snatched': 0},
+        },
+        'active_jobs': [{
+            'job_key': 'quality-drain:scheduled',
+            'job_type': 'quality_drain',
+            'state': 'running',
+        }],
+        'active_ddl': [],
+    }
+    quality = {'attempt_state_counts': {'completed': 4}, 'active_attempts': []}
+
+    result = mylar_state.summarize('http://mylar/', health, quality)
+
+    background = result['queues']['background']
+    assert background['download_capable_count'] == 1
+    assert background['download_capable_jobs'][0]['job_type'] == 'quality_drain'
+    assert result['queues']['primary']['empty'] is True
+    assert result['queues']['all_downloads_idle'] is False

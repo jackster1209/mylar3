@@ -12,6 +12,12 @@ from urllib.request import Request, urlopen
 
 
 ACTIVE_QUALITY_STATES = {'prepared', 'searching', 'snatched', 'validating'}
+DOWNLOAD_CAPABLE_JOB_TYPES = {
+    'acquisition_search',
+    'issue_search_batch',
+    'quality_drain',
+    'quality_monitor',
+}
 
 
 def fetch_json(base_url, path, timeout=10):
@@ -123,6 +129,11 @@ def summarize(base_url, health, quality, runtime=None, quick_check=None):
     quality_active = sum(
         quality_states.get(state, 0) for state in ACTIVE_QUALITY_STATES
     )
+    download_capable_jobs = [
+        job for job in active_jobs
+        if job.get('job_type') in DOWNLOAD_CAPABLE_JOB_TYPES
+        or str(job.get('job_key') or '').startswith('acquire:')
+    ]
     primary_empty = wanted == 0 and snatched == 0 and not active_ddl
     return {
         'generated_at': health.get('generated_at'),
@@ -142,6 +153,8 @@ def summarize(base_url, health, quality, runtime=None, quick_check=None):
             'background': {
                 'active_count': len(active_jobs),
                 'active_jobs': active_jobs,
+                'download_capable_count': len(download_capable_jobs),
+                'download_capable_jobs': download_capable_jobs,
             },
             'quality': {
                 'active_count': quality_active,
@@ -151,7 +164,11 @@ def summarize(base_url, health, quality, runtime=None, quick_check=None):
                 'automation_counts': quality.get('automation_counts') or {},
                 'latest_scan': quality.get('latest_scan'),
             },
-            'all_downloads_idle': primary_empty and quality_active == 0,
+            'all_downloads_idle': (
+                primary_empty
+                and quality_active == 0
+                and not download_capable_jobs
+            ),
         },
     }
 
