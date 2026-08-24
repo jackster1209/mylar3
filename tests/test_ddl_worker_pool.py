@@ -5,10 +5,18 @@ from types import SimpleNamespace
 from unittest import mock
 
 import requests
+import pytest
 
 import mylar
-from mylar import getcomics
+from mylar import getcomics, provider_transport
 from mylar.queues import ddl
+
+
+@pytest.fixture(autouse=True)
+def _reset_provider_transport():
+    provider_transport.reset()
+    yield
+    provider_transport.reset()
 
 
 def test_ddl_worker_count_defaults_to_one(monkeypatch):
@@ -30,8 +38,8 @@ def test_ddl_worker_count_rejects_invalid_values(monkeypatch):
 
 def test_rate_limit_backoff_only_extends(monkeypatch):
     now = [100.0]
-    monkeypatch.setattr(ddl.time, 'monotonic', lambda: now[0])
-    monkeypatch.setattr(ddl, '_RATE_LIMIT_UNTIL', 0.0)
+    provider_transport.reset()
+    monkeypatch.setattr(provider_transport, '_MONOTONIC', lambda: now[0])
 
     assert ddl._extend_rate_limit_backoff(60) == 160.0
     now[0] = 120.0
@@ -71,10 +79,39 @@ def test_getcomics_main_and_mirror_share_direct_downloader(monkeypatch):
     assert all(call.args[-1] == 123 for call in direct.call_args_list)
 
 
+def test_getcomics_direct_dispatch_releases_lock_after_setup_exception(
+    monkeypatch,
+):
+    def fail_before_downloader_cleanup(*args, **kwargs):
+        ddl.mylar.DDL_LOCK = True
+        raise requests.exceptions.ConnectionError('cookie bootstrap failed')
+
+    monkeypatch.setattr(ddl.mylar, 'DDL_LOCK', False)
+    monkeypatch.setattr(
+        ddl.getcomics,
+        'GC',
+        lambda: SimpleNamespace(downloadit=fail_before_downloader_cleanup),
+    )
+    monkeypatch.setattr(ddl.logger, 'error', lambda *args, **kwargs: None)
+
+    result = ddl._download_getcomics_item(
+        _getcomics_dispatch_item('GC-Main'), 123
+    )
+
+    assert result == {
+        'success': False,
+        'filename': None,
+        'path': None,
+        'link_type_failure': 'GC-Main',
+    }
+    assert ddl.mylar.DDL_LOCK is False
+
+
 def test_getcomics_alternate_hosts_have_a_dispatch_path(monkeypatch):
     mega_download = mock.Mock(return_value={'success': True, 'host': 'mega'})
     media_download = mock.Mock(return_value={'success': True, 'host': 'media'})
     pixel_download = mock.Mock(return_value={'success': True, 'host': 'pixel'})
+    terabox_download = mock.Mock(return_value={'success': True, 'host': 'terabox'})
     monkeypatch.setattr(
         ddl.mega,
         'MegaNZ',
@@ -90,6 +127,11 @@ def test_getcomics_alternate_hosts_have_a_dispatch_path(monkeypatch):
         'PixelDrain',
         lambda: SimpleNamespace(ddl_download=pixel_download),
     )
+    monkeypatch.setattr(
+        ddl.terabox,
+        'TeraBox',
+        lambda: SimpleNamespace(ddl_download=terabox_download),
+    )
 
     assert ddl._download_getcomics_item(
         _getcomics_dispatch_item('GC-Mega')
@@ -100,6 +142,9 @@ def test_getcomics_alternate_hosts_have_a_dispatch_path(monkeypatch):
     assert ddl._download_getcomics_item(
         _getcomics_dispatch_item('GC-Pixel')
     )['host'] == 'pixel'
+    assert ddl._download_getcomics_item(
+        _getcomics_dispatch_item('GC-Terabox')
+    )['host'] == 'terabox'
 
     mega_download.assert_called_once_with(
         'download-link', None, 'release-comic', 'issue', 'GC-Mega'
@@ -108,6 +153,9 @@ def test_getcomics_alternate_hosts_have_a_dispatch_path(monkeypatch):
         'download-link', 'release-comic', 'issue'
     )
     pixel_download.assert_called_once_with(
+        'download-link', 'release-comic', 'issue'
+    )
+    terabox_download.assert_called_once_with(
         'download-link', 'release-comic', 'issue'
     )
 
@@ -134,6 +182,17 @@ def test_getcomics_host_exception_becomes_mirror_failure(monkeypatch):
         'path': None,
         'link_type_failure': 'GC-Media',
     }
+
+
+def test_repeated_exact_failure_promotes_to_host_wide_failover():
+    failures = {}
+    first = {'link_type': 'GC-Media', 'candidate_key': 'first'}
+    second = {'link_type': 'GC-Media', 'candidate_key': 'second'}
+
+    ddl._record_getcomics_failure(failures, 'release', first)
+    bucket = ddl._record_getcomics_failure(failures, 'release', second)
+
+    assert bucket == [first, second, 'GC-Media']
 
 
 def test_unknown_getcomics_link_type_fails_cleanly(monkeypatch):
@@ -209,6 +268,58 @@ def test_remote_zip_download_fetches_only_verified_member(monkeypatch, tmp_path)
     assert upserts[0][1]['remote_filesize'] == len(payload)
 
 
+def test_remote_zip_retries_one_missing_range_response(monkeypatch, tmp_path):
+    remote_archive = tmp_path / 'aggregate.zip'
+    member = 'root/Avenging Spider-Man 001 (2012).cbr'
+    payload = b'exact comic member'
+    with zipfile.ZipFile(remote_archive, 'w', zipfile.ZIP_STORED) as archive:
+        archive.writestr(member, payload)
+    with zipfile.ZipFile(remote_archive) as archive:
+        info = archive.getinfo(member)
+
+    attempts = []
+
+    def open_remote(*args, **kwargs):
+        attempts.append(args[0])
+        if len(attempts) == 1:
+            raise OSError("The server doesn't support range requests")
+        return zipfile.ZipFile(remote_archive)
+
+    monkeypatch.setattr(
+        ddl.mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path / 'cache')),
+    )
+    monkeypatch.setattr(
+        ddl.getcomics,
+        'GC',
+        lambda: SimpleNamespace(
+            session=None, headers={}, cookie_receipt=lambda: None
+        ),
+    )
+    monkeypatch.setattr(ddl, 'RemoteZip', open_remote)
+    monkeypatch.setattr(
+        ddl.db,
+        'DBConnection',
+        lambda: SimpleNamespace(upsert=lambda *args, **kwargs: None),
+    )
+    monkeypatch.setattr(ddl.logger, 'info', lambda *args, **kwargs: None)
+    monkeypatch.setattr(ddl.logger, 'warn', lambda *args, **kwargs: None)
+
+    result = ddl._download_remote_zip_member({
+        'id': 'remotezip-comic',
+        'issueid': '301508',
+        'link': 'https://files.test/aggregate.zip',
+        'remote_zip_member': member,
+        'remote_zip_crc': str(info.CRC),
+        'remote_zip_member_size': info.file_size,
+    })
+
+    assert result['success'] is True
+    assert open(result['path'], 'rb').read() == payload
+    assert len(attempts) == 2
+
+
 def test_remote_zip_download_fails_closed_when_member_changes(
     monkeypatch, tmp_path
 ):
@@ -249,6 +360,45 @@ def test_remote_zip_download_fails_closed_when_member_changes(
     assert result['success'] is False
     assert result['links_exhausted'] is True
     assert not list((tmp_path / 'cache').iterdir())
+
+
+def test_remote_zip_network_failure_requests_bounded_retry(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        ddl.mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path / 'cache')),
+    )
+    monkeypatch.setattr(
+        ddl.getcomics,
+        'GC',
+        lambda: SimpleNamespace(
+            session=None, headers={}, cookie_receipt=lambda: None
+        ),
+    )
+    monkeypatch.setattr(
+        ddl,
+        'RemoteZip',
+        mock.Mock(side_effect=OSError('Network is unreachable')),
+    )
+    monkeypatch.setattr(ddl.logger, 'error', lambda *args, **kwargs: None)
+    monkeypatch.setattr(ddl.logger, 'warn', lambda *args, **kwargs: None)
+
+    result = ddl._download_remote_zip_member({
+        'id': 'remotezip-comic',
+        'issueid': '425940',
+        'link': 'https://files.test/aggregate.zip',
+        'remote_zip_member': 'root/Superior Spider-Man 018.cbr',
+        'remote_zip_crc': '123',
+        'remote_zip_member_size': 456,
+    })
+
+    assert result['success'] is False
+    assert result['transient'] is True
+    assert result['retry_after'] == 30
+    assert result['host_retry_limit'] == 6
+    assert 'links_exhausted' not in result
 
 
 def test_transient_download_is_requeued_without_link_rotation(monkeypatch):
@@ -295,10 +445,18 @@ def test_transient_download_is_requeued_without_link_rotation(monkeypatch):
     monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
     monkeypatch.setattr(ddl.logger, 'info', lambda *args, **kwargs: None)
     monkeypatch.setattr(ddl.logger, 'warn', lambda *args, **kwargs: None)
-    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda: None)
+    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda *args: None)
     cooldowns = []
     monkeypatch.setattr(
-        ddl, '_extend_rate_limit_backoff', lambda seconds: cooldowns.append(seconds)
+        ddl,
+        '_extend_rate_limit_backoff',
+        lambda seconds, *args: cooldowns.append(seconds),
+    )
+    scheduled = []
+    monkeypatch.setattr(
+        ddl,
+        '_schedule_item_retry',
+        lambda q, queued, seconds: scheduled.append((queued, seconds)),
     )
     monkeypatch.setattr(
         ddl.getcomics,
@@ -318,7 +476,7 @@ def test_transient_download_is_requeued_without_link_rotation(monkeypatch):
     ddl._ddl_worker(work_queue, {})
 
     assert cooldowns == [90]
-    assert work_queue.get_nowait() == item
+    assert scheduled == [(item, 90)]
     assert fake_db.upserts[-1][1]['status'] == 'Queued'
 
 
@@ -348,22 +506,97 @@ def test_host_limited_download_does_not_pause_other_workers(monkeypatch):
     monkeypatch.setattr(ddl.mylar, 'DDL_LOCK', False)
     monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
     monkeypatch.setattr(ddl.logger, 'warn', lambda *args, **kwargs: None)
-    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda: None)
-    monkeypatch.setattr(ddl, '_extend_rate_limit_backoff', lambda seconds: (_ for _ in ()).throw(AssertionError('global cooldown')))
+    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda *args: None)
+    monkeypatch.setattr(ddl, '_extend_rate_limit_backoff', lambda seconds, *args: (_ for _ in ()).throw(AssertionError('global cooldown')))
     monkeypatch.setattr(ddl, '_schedule_item_retry', lambda q, queued, seconds: scheduled.append((queued, seconds)))
     monkeypatch.setattr(ddl.mega, 'MegaNZ', lambda: SimpleNamespace(ddl_download=lambda *args: {
         'success': False, 'filename': None, 'path': None,
         'transient': True, 'retry_after': 300, 'shared_cooldown': False,
+        'host_retry_limit': 3, 'resume': 12345,
     }))
 
     ddl._ddl_worker(work_queue, {})
 
     assert scheduled == [(item, 300)]
     assert item['host_retry_count'] == 1
+    assert item['resume'] == 12345
     assert any(
         values == {'host_retry_count': 1}
         for _, values, _ in fake_db.upserts
     )
+
+
+def test_failed_download_tracks_exact_candidate_for_mirror_rotation(
+    monkeypatch,
+):
+    item = {
+        'id': 'format-specific-failure',
+        'site': 'DDL(GetComics)',
+        'link': 'https://getcomics.example/hd-mediafire',
+        'mainlink': 'https://getcomics.example/release',
+        'series': 'Series #6 (HD-Digital)',
+        'year': '2024',
+        'size': '87 MB',
+        'comicid': 'comic',
+        'issueid': 'issue',
+        'oneoff': False,
+        'link_type': 'GC-Media',
+        'filename': None,
+        'comicinfo': [{'pack': False, 'IssueNumber': '6'}],
+        'packinfo': None,
+        'remote_filesize': 0,
+        'resume': None,
+    }
+
+    class Result:
+        def fetchone(self):
+            return {'status': 'Queued'}
+
+    class FakeDB:
+        def selectone(self, sql, args=None):
+            return Result()
+
+        def upsert(self, table, values, control):
+            pass
+
+    work_queue = queue.Queue()
+    work_queue.put(item)
+    work_queue.put('exit')
+    failures = {}
+    monkeypatch.setattr(ddl.db, 'DBConnection', FakeDB)
+    monkeypatch.setattr(
+        ddl.mylar, 'CONFIG', SimpleNamespace(POST_PROCESSING=False)
+    )
+    monkeypatch.setattr(ddl.mylar, 'DDL_LOCK', False)
+    monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
+    monkeypatch.setattr(ddl.logger, 'info', lambda *args, **kwargs: None)
+    monkeypatch.setattr(ddl.logger, 'fdebug', lambda *args, **kwargs: None)
+    monkeypatch.setattr(ddl, '_wait_for_rate_limit_backoff', lambda *args: None)
+    monkeypatch.setattr(ddl, '_rate_limit_backoff_remaining', lambda *args: 0)
+    monkeypatch.setattr(
+        ddl,
+        '_download_getcomics_item',
+        lambda *args, **kwargs: {
+            'success': False,
+            'filename': None,
+            'path': None,
+            'link_type_failure': 'GC-Media',
+        },
+    )
+    monkeypatch.setattr(
+        ddl.getcomics,
+        'GC',
+        lambda **kwargs: SimpleNamespace(
+            parse_downloadresults=lambda *args, **kwargs: {'success': True}
+        ),
+    )
+
+    ddl._ddl_worker(work_queue, failures)
+
+    failure = failures[item['id']][0]
+    assert failure['link_type'] == 'GC-Media'
+    assert failure['candidate_key']
+    assert item['link'] not in str(failure)
 
 
 def test_getcomics_http_429_is_reported_as_transient(monkeypatch, tmp_path):
@@ -381,6 +614,14 @@ def test_getcomics_http_429_is_reported_as_transient(monkeypatch, tmp_path):
             pass
 
     class Session:
+        proxies = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
         def get(self, *args, **kwargs):
             return Response()
 
@@ -401,6 +642,7 @@ def test_getcomics_http_429_is_reported_as_transient(monkeypatch, tmp_path):
         lambda: SimpleNamespace(upsert=lambda *args, **kwargs: None),
     )
     monkeypatch.setattr(getcomics.logger, 'warn', lambda *args, **kwargs: None)
+    monkeypatch.setattr(getcomics.requests, 'Session', Session)
 
     result = gc.downloadit(
         'release-comic',
@@ -413,6 +655,110 @@ def test_getcomics_http_429_is_reported_as_transient(monkeypatch, tmp_path):
     assert result['transient'] is True
     assert result['retry_after'] == 45
     assert result['success'] is False
+
+
+def test_getcomics_http_429_retries_with_fresh_download_session(
+    monkeypatch, tmp_path
+):
+    class Response:
+        def __init__(self, status_code, body=b'', headers=None):
+            self.status_code = status_code
+            self.url = 'https://files.example/Series%20001.cbz'
+            self.headers = headers or {}
+            self.body = body
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.exceptions.HTTPError(
+                    '%s response' % self.status_code, response=self
+                )
+
+        def close(self):
+            pass
+
+        def iter_content(self, chunk_size):
+            yield self.body
+
+    class ContextSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    class FreshSession:
+        def __init__(self):
+            self.proxies = {}
+            self.calls = 0
+
+        def get(self, *args, **kwargs):
+            self.calls += 1
+            return Response(
+                200,
+                b'archive',
+                {'Content-Length': '7', 'Accept-Ranges': 'bytes'},
+            )
+
+    initial = SimpleNamespace(
+        proxies={'https': 'https://proxy.example'},
+        get=lambda *args, **kwargs: Response(
+            429, headers={'Retry-After': '45'}
+        ),
+        close=mock.Mock(),
+    )
+    sessions = iter((ContextSession(), FreshSession()))
+    gc = getcomics.GC.__new__(getcomics.GC)
+    gc.headers = {}
+    gc.session = initial
+    gc.cookie_receipt = lambda: None
+    monkeypatch.setattr(mylar, 'DDL_LOCK', False)
+    monkeypatch.setattr(mylar, 'DDL_WORKER_COUNT', 3, raising=False)
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(DDL_LOCATION=str(tmp_path)),
+    )
+    monkeypatch.setattr(
+        getcomics.db,
+        'DBConnection',
+        lambda: SimpleNamespace(upsert=lambda *args, **kwargs: None),
+    )
+    monkeypatch.setattr(getcomics.requests, 'Session', lambda: next(sessions))
+    monkeypatch.setattr(getcomics.logger, 'info', lambda *args, **kwargs: None)
+
+    result = gc.downloadit(
+        'release-comic',
+        'https://download.example/link',
+        'release-page',
+        issueid='issue',
+        link_type='GC-Main',
+    )
+
+    assert result['success'] is True
+    assert result['filename'] == 'Series 001[__issue__].cbz'
+    assert (tmp_path / result['filename']).read_bytes() == b'archive'
+    assert gc.session.proxies == {'https': 'https://proxy.example'}
+    assert gc.session.calls == 1
+    initial.close.assert_called_once_with()
+
+
+def test_resume_keeps_exact_persisted_shared_pack_filename(tmp_path):
+    filename = 'Series Pack[__older-issue__].zip'
+    partial = tmp_path / filename
+    partial.write_bytes(b'partial archive')
+
+    class Cursor:
+        def fetchone(self):
+            return {'filename': filename}
+
+    database = SimpleNamespace(selectone=lambda *args, **kwargs: Cursor())
+
+    assert getcomics._validated_resume_filename(
+        database, 'shared-pack', str(tmp_path), partial.stat().st_size
+    ) == filename
+    assert getcomics._validated_resume_filename(
+        database, 'shared-pack', str(tmp_path), partial.stat().st_size + 1
+    ) is None
 
 
 def test_release_page_429_preserves_cached_html(monkeypatch, tmp_path):
@@ -428,6 +774,13 @@ def test_release_page_429_preserves_cached_html(monkeypatch, tmp_path):
     gc.session = SimpleNamespace(get=lambda *args, **kwargs: Response())
     gc.cookie_receipt = lambda: None
     monkeypatch.setattr(
+        getcomics.requests,
+        'Session',
+        lambda: SimpleNamespace(
+            proxies={}, get=lambda *args, **kwargs: Response()
+        ),
+    )
+    monkeypatch.setattr(
         mylar,
         'CONFIG',
         SimpleNamespace(CACHE_DIR=str(tmp_path)),
@@ -440,12 +793,61 @@ def test_release_page_429_preserves_cached_html(monkeypatch, tmp_path):
 
     result = gc.loadsite('release', 'https://getcomics.example/release')
 
-    assert result == {
-        'success': False,
-        'transient': True,
-        'retry_after': 75,
-    }
+    assert result['success'] is False
+    assert result['transient'] is True
+    assert result['retry_after'] == 75
+    assert result['shared_cooldown'] is False
+    assert result['throttle_key'] == 'getcomics.example'
     assert cached.read_text() == 'valid prior release page'
+
+
+def test_release_page_429_retries_once_with_fresh_session(monkeypatch, tmp_path):
+    class Response:
+        def __init__(self, status_code, body=b'', headers=None):
+            self.status_code = status_code
+            self.body = body
+            self.headers = headers or {}
+
+        def close(self):
+            pass
+
+        def iter_content(self, chunk_size):
+            yield self.body
+
+    initial = SimpleNamespace(
+        proxies={'https': 'https://proxy.example'},
+        get=lambda *args, **kwargs: Response(
+            429, headers={'Retry-After': '75'}
+        ),
+        close=mock.Mock(),
+    )
+    fresh = SimpleNamespace(
+        proxies={},
+        get=mock.Mock(return_value=Response(200, b'fresh release page')),
+    )
+    gc = getcomics.GC.__new__(getcomics.GC)
+    gc.headers = {}
+    gc.session = initial
+    gc.cookie_receipt = lambda: None
+    monkeypatch.setattr(getcomics.requests, 'Session', lambda: fresh)
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(CACHE_DIR=str(tmp_path)),
+    )
+    monkeypatch.setattr(getcomics.logger, 'info', lambda *args, **kwargs: None)
+    html_cache = tmp_path / 'html_cache'
+    html_cache.mkdir()
+
+    result = gc.loadsite('release', 'https://getcomics.example/release')
+
+    assert result == {'success': True}
+    assert (html_cache / 'getcomics-release.html').read_bytes() == (
+        b'fresh release page'
+    )
+    assert fresh.proxies == {'https': 'https://proxy.example'}
+    initial.close.assert_called_once_with()
+    fresh.get.assert_called_once()
 
 
 def test_single_file_pack_rejects_a_different_issue():
@@ -676,6 +1078,22 @@ def test_startup_recovers_downloads_and_cached_postprocessing(
     assert recovered == {'downloads': 1, 'postprocessing': 1}
     assert 'i.ComicID=d.comicid' in fake_db.completed_query
     assert 'a.ComicID=d.comicid' in fake_db.completed_query
+    assert 'quality_upgrade_attempts' in fake_db.completed_query
+    assert "q.state IN ('searching','snatched','validating')" in (
+        fake_db.completed_query
+    )
+    assert "RTRIM(COALESCE(d.mainlink,''),'/')=" in (
+        fake_db.completed_query
+    )
+    assert "RTRIM(COALESCE(q.candidate_url,''),'/')" in (
+        fake_db.completed_query
+    )
+    assert "RTRIM(COALESCE(q.candidate_resolved_url,''),'/')" in (
+        fake_db.completed_query
+    )
+    assert fake_db.completed_query.count(
+        "active.status IN ('Queued','Downloading')"
+    ) == 3
     payload = download_queue.get_nowait()
     assert payload['id'] == '100-comic'
     assert payload['comicinfo'][0]['IssueNumber'] == '1'

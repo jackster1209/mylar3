@@ -5,7 +5,13 @@ import json
 import os
 
 import mylar
-from mylar import db, performance, provider_outcomes, queue_recovery
+from mylar import (
+    db,
+    performance,
+    provider_outcomes,
+    provider_transport,
+    queue_recovery,
+)
 
 
 ACTIVE_JOB_STATES = ("queued", "dispatched", "running")
@@ -133,6 +139,23 @@ def _watchdog_status():
         "next_run": next_run.isoformat() if next_run is not None else None,
         "interval_minutes": 15,
         "stuck_after_minutes": 120,
+    }
+
+
+def _self_heal_status():
+    scheduler = getattr(mylar, 'SCHED', None)
+    job = None
+    if scheduler is not None:
+        try:
+            job = scheduler.get_job('acquisition_self_heal')
+        except Exception:
+            pass
+    next_run = getattr(job, 'next_run_time', None) if job is not None else None
+    return {
+        'status': 'running' if next_run is not None else 'missing',
+        'next_run': next_run.isoformat() if next_run is not None else None,
+        'interval_minutes': 5,
+        'stranded_after_minutes': 30,
     }
 
 
@@ -303,6 +326,14 @@ def _build_verdict(data, now=None):
         _signal(signals, "yellow", "Pull List", "Pull List needs attention", warning)
     if data["watchdog"].get("status") != "running":
         _signal(signals, "yellow", "Watchdog", "The stuck-download watchdog is missing", "Mylar cannot proactively alert on stalled DDL work.")
+    if data['self_heal'].get('status') != 'running':
+        _signal(
+            signals,
+            'yellow',
+            'Recovery',
+            'The acquisition self-healer is missing',
+            'Provably orphaned DDL work will require manual recovery.',
+        )
     for table in ("issues", "annuals"):
         failed = int(data["current_issues"][table].get("Failed") or 0)
         if failed:
@@ -313,9 +344,24 @@ def _build_verdict(data, now=None):
         elif row.get("age_hours") is not None and row["age_hours"] > 12:
             _signal(signals, "yellow", "Provider", "%s catalog is stale" % row.get("provider"), "Last refreshed %.1f hours ago." % row["age_hours"])
     latest_pull = pull.get("latest_job") or {}
+    latest_completed = {
+        row.get("job_type"): _parse_datetime(row.get("finished_at"))
+        for row in data.get("latest_completed_jobs", [])
+        if row.get("job_type") and row.get("finished_at")
+    }
     for row in data["failed_jobs"]:
         age = _age_hours(row.get("finished_at") or row.get("requested_at"), current)
         if age is None or age > 24:
+            continue
+        failed_time = _parse_datetime(
+            row.get("finished_at") or row.get("requested_at")
+        )
+        if (
+            row.get("job_type") == "quality_monitor"
+            and latest_completed.get("quality_monitor")
+            and failed_time
+            and latest_completed["quality_monitor"] > failed_time
+        ):
             continue
         if row.get("job_type") in ("pull_refresh", "pull_scheduled"):
             latest_time = _parse_datetime(latest_pull.get("requested_at"))
@@ -383,6 +429,11 @@ def snapshot(database=None, now=None):
         "SELECT job_key, job_type, requested_at, finished_at, attempts, error FROM background_jobs "
         "WHERE state='failed' ORDER BY requested_at DESC LIMIT 25",
     )
+    latest_completed_jobs = _safe_select(
+        database,
+        "SELECT job_type, MAX(finished_at) AS finished_at FROM background_jobs "
+        "WHERE state='completed' AND finished_at IS NOT NULL GROUP BY job_type",
+    )
     failed_ddl = _safe_select(
         database,
         "SELECT ID, issueid, comicid, series, year, filename, status, site, updated_date "
@@ -391,7 +442,12 @@ def snapshot(database=None, now=None):
     failures = _safe_select(
         database,
         "SELECT IssueID, ComicID, path, status, reason, validated_at FROM acquisition_validation "
-        "WHERE status NOT IN ('valid','passed','verified') ORDER BY validated_at DESC LIMIT 25",
+        "WHERE status NOT IN ('valid','passed','verified') AND ("
+        "EXISTS (SELECT 1 FROM issues WHERE issues.IssueID=acquisition_validation.IssueID "
+        "AND issues.Status IN ('Downloaded','Archived')) OR "
+        "EXISTS (SELECT 1 FROM annuals WHERE annuals.IssueID=acquisition_validation.IssueID "
+        "AND annuals.Status IN ('Downloaded','Archived') AND NOT annuals.Deleted)) "
+        "ORDER BY validated_at DESC LIMIT 25",
     )
     recovery = queue_recovery.reconcile(database=database, now=current, apply=False)
     try:
@@ -409,6 +465,7 @@ def snapshot(database=None, now=None):
         "active_jobs": active_jobs,
         "active_ddl": active_ddl,
         "failed_jobs": failed_jobs,
+        "latest_completed_jobs": latest_completed_jobs,
         "failed_ddl": failed_ddl,
         "validation_failures": failures,
         "maintenance": _maintenance_status(database, current),
@@ -417,7 +474,9 @@ def snapshot(database=None, now=None):
         "pull": _pull_status(database, current),
         "storage": _storage_status(),
         "watchdog": _watchdog_status(),
+        "self_heal": _self_heal_status(),
         "recovery": recovery,
+        "provider_throttles": provider_transport.snapshot(),
         "performance": _compact_performance(database, current),
     }
     data["verdict"] = _build_verdict(data, current)

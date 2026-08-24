@@ -1,5 +1,7 @@
 from mylar import cmtagmylar
+from types import SimpleNamespace
 import zipfile
+from PIL import Image
 from lib.comictaggerlib.options import Options
 
 
@@ -37,6 +39,129 @@ def test_cbz_skips_archive_conversion():
     assert cmtagmylar._requires_archive_conversion('Issue 001.cbz') is False
     assert cmtagmylar._requires_archive_conversion('Issue 001.CBZ') is False
     assert cmtagmylar._requires_archive_conversion('Issue 001.cbr') is True
+
+
+def test_mislabeled_zip_cbr_is_atomically_normalized_to_cbz(tmp_path):
+    cbr = tmp_path / 'Issue 001.CBR'
+    with zipfile.ZipFile(cbr, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+
+    normalized = cmtagmylar._normalize_mislabeled_zip(cbr)
+
+    assert normalized == str(tmp_path / 'Issue 001.cbz')
+    assert not cbr.exists()
+    assert zipfile.is_zipfile(normalized)
+
+
+def test_real_cbr_is_not_renamed(tmp_path):
+    cbr = tmp_path / 'Issue 001.cbr'
+    cbr.write_bytes(b'Rar!\x1a\x07\x00payload')
+
+    assert cmtagmylar._normalize_mislabeled_zip(cbr) == cbr
+    assert cbr.exists()
+
+
+def test_mislabeled_zip_refuses_to_replace_existing_cbz(tmp_path):
+    cbr = tmp_path / 'Issue 001.cbr'
+    with zipfile.ZipFile(cbr, 'w') as archive:
+        archive.writestr('001.jpg', b'image')
+    cbz = tmp_path / 'Issue 001.cbz'
+    cbz.write_bytes(b'existing')
+
+    try:
+        cmtagmylar._normalize_mislabeled_zip(cbr)
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError('existing CBZ was not protected')
+
+    assert cbr.exists()
+    assert cbz.read_bytes() == b'existing'
+
+
+def test_mislabeled_rar_cbz_is_atomically_normalized_to_cbr(
+    monkeypatch, tmp_path
+):
+    cbz = tmp_path / 'Issue 004.cbz'
+    cbz.write_bytes(b'Rar!\x1a\x07\x00payload')
+    monkeypatch.setattr(
+        cmtagmylar,
+        '_safe_rar_image_members',
+        lambda path: ['%03d.jpg' % number for number in range(1, 5)],
+    )
+
+    normalized = cmtagmylar._normalize_mislabeled_rar(cbz)
+
+    assert normalized == str(tmp_path / 'Issue 004.cbr')
+    assert not cbz.exists()
+    assert (tmp_path / 'Issue 004.cbr').read_bytes().startswith(b'Rar!')
+
+
+def test_rar_fallback_accepts_complete_warning_extract(monkeypatch, tmp_path):
+    cbr = tmp_path / 'Issue 019.cbr'
+    cbr.write_bytes(b'Rar! warning archive')
+    members = ['Issue 019/%03d.jpg' % number for number in range(1, 5)]
+    monkeypatch.setattr(
+        cmtagmylar, '_safe_rar_image_members', lambda path: members
+    )
+
+    def extract(command, **kwargs):
+        destination = command[-1]
+        for member in members:
+            page = tmp_path / 'page.jpg'
+            Image.new('RGB', (4, 4), color='white').save(page)
+            target = cmtagmylar.os.path.join(destination, member)
+            cmtagmylar.os.makedirs(cmtagmylar.os.path.dirname(target), exist_ok=True)
+            cmtagmylar.shutil.copy(page, target)
+        return SimpleNamespace(returncode=3, stdout='Total errors: 8')
+
+    monkeypatch.setattr(cmtagmylar.subprocess, 'run', extract)
+
+    converted = cmtagmylar._fallback_rar_to_cbz(cbr, unrar_cmd='unrar')
+
+    assert converted == str(tmp_path / 'Issue 019.cbz')
+    with zipfile.ZipFile(converted) as archive:
+        assert archive.testzip() is None
+        assert len(archive.namelist()) == 4
+
+
+def test_rar_fallback_rejects_crc_warning(monkeypatch, tmp_path):
+    cbr = tmp_path / 'Issue 019.cbr'
+    cbr.write_bytes(b'Rar! corrupt archive')
+    monkeypatch.setattr(
+        cmtagmylar,
+        '_safe_rar_image_members',
+        lambda path: ['001.jpg', '002.jpg', '003.jpg', '004.jpg'],
+    )
+    monkeypatch.setattr(
+        cmtagmylar.subprocess,
+        'run',
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=3, stdout='CRC failed in 003.jpg'
+        ),
+    )
+
+    assert cmtagmylar._fallback_rar_to_cbz(cbr, unrar_cmd='unrar') is None
+    assert not (tmp_path / 'Issue 019.cbz').exists()
+
+
+def test_rar_fallback_uses_cached_error_type_when_module_alias_is_missing(
+    monkeypatch, tmp_path
+):
+    cbr = tmp_path / 'Issue 019.cbr'
+    cbr.write_bytes(b'Rar! unreadable archive')
+
+    def unreadable(*args, **kwargs):
+        raise cmtagmylar._RARFILE_ERROR('unreadable')
+
+    monkeypatch.setattr(
+        cmtagmylar.rarfile,
+        'RarFile',
+        unreadable,
+    )
+    monkeypatch.delattr(cmtagmylar.rarfile, 'Error')
+
+    assert cmtagmylar._fallback_rar_to_cbz(cbr, unrar_cmd='unrar') is None
 
 
 def test_comictagger_version_is_cached(monkeypatch):

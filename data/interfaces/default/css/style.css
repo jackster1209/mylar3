@@ -2753,3 +2753,30 @@ img.mylarload.lastbad {
   line-height: 1.35;
   margin-top: 3px;
 }
+.quality-page { padding-bottom: 40px; }
+.quality-message { margin: 10px 0 18px; color: #666; }
+.quality-summary { display: grid; grid-template-columns: repeat(5,minmax(120px,1fr)); gap: 12px; margin-bottom: 18px; }
+.quality-summary div,.quality-panel { background:#fff; border:1px solid #d7d7d7; border-radius:5px; box-shadow:0 1px 2px rgba(0,0,0,.05); }
+.quality-summary div { padding:18px; }
+.quality-summary strong { display:block; font-size:28px; color:#333; }
+.quality-summary span,.quality-table small { display:block; color:#777; margin-top:4px; }
+.quality-summary .quality-urgent strong { color:#b83a2d; }
+.quality-summary .quality-available strong { color:#278049; }
+.quality-panel { padding:18px; margin-bottom:18px; }
+.quality-panel h2 { margin-top:0; }
+#quality_settings { display:flex; flex-wrap:wrap; align-items:center; gap:14px 22px; }
+#quality_settings input[type=number] { width:65px; }
+.quality-note { margin:14px 0 0; color:#666; max-width:1000px; }
+.quality-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:18px; }
+.quality-heading p { margin-top:3px; color:#777; }
+.quality-table-scroll { overflow-x:auto; }
+.quality-table { width:100%; border-collapse:collapse; }
+.quality-table th,.quality-table td { text-align:left; padding:10px 8px; border-bottom:1px solid #e5e5e5; vertical-align:top; }
+.quality-table th { color:#666; font-size:11px; text-transform:uppercase; }
+.quality-badge { display:inline-block; border-radius:12px; padding:3px 8px; background:#e8e8e8; color:#555; font-size:11px; }
+.quality-very_low,.quality-upgrade_first,.quality-rejected { background:#f8d7d3; color:#8e2d23; }
+.quality-low,.quality-upgrade_likely { background:#fde9c5; color:#835d12; }
+.quality-standard,.quality-compare_release { background:#dceafb; color:#285f94; }
+.quality-high,.quality-very_high,.quality-upgraded,.quality-completed,.quality-available { background:#d7eedf; color:#25633a; }
+.quality-muted { color:#999; }
+@media(max-width:900px){.quality-summary{grid-template-columns:repeat(2,1fr)}.quality-heading{display:block}}

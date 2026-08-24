@@ -29,7 +29,7 @@ from decimal import Decimal, InvalidOperation
 from xml.dom.minidom import parseString
 import mylar
 
-from mylar import download_validation, logger, db, helpers, updater, notifiers, filechecker, weeklypull, getimage
+from mylar import download_validation, logger, db, helpers, updater, notifiers, filechecker, weeklypull, getimage, quality
 
 
 def _explicit_issueid_for_file(parsed_issueid, supplied_issueid, comiccount):
@@ -37,6 +37,20 @@ def _explicit_issueid_for_file(parsed_issueid, supplied_issueid, comiccount):
     if parsed_issueid is None and supplied_issueid is not None and comiccount == 1:
         return str(supplied_issueid)
     return parsed_issueid
+
+
+def _quality_upgrade_allows_downloaded_issue(myDB, issue, supplied_issueid):
+    """Allow only the requested Downloaded issue during an active upgrade."""
+    if issue is None or supplied_issueid is None:
+        return False
+    try:
+        issueid = str(issue['IssueID'])
+    except (KeyError, IndexError, TypeError):
+        return False
+    return bool(
+        issueid == str(supplied_issueid)
+        and quality.active_upgrade(supplied_issueid, myDB)
+    )
 
 
 def _nested_comic_file(fl):
@@ -47,6 +61,31 @@ def _nested_comic_file(fl):
         fl['comiclocation'], fl['sub'], fl['comicfilename']
     )
     return candidate if os.path.isfile(candidate) else None
+
+
+def _cover_only_release(fl):
+    """Identify provider files that contain covers but no comic pages."""
+    text = ' '.join(str(fl.get(key) or '') for key in (
+        'series_name', 'comicfilename', 'sub'
+    ))
+    normalized = re.sub(r'[\s_\.\-]+', '', text).casefold()
+    if 'coveronly' in normalized or 'coversonly' in normalized:
+        return True
+    basename = os.path.basename(str(fl.get('comicfilename') or ''))
+    return bool(re.search(
+        r'\b(?:variant(?:\s+cover)?|cover\s+variant|virgin\s+cover|'
+        r'sketch\s+cover|vc)\b',
+        basename,
+        re.IGNORECASE,
+    ))
+
+
+def _quality_pack_extra_release(fl):
+    """Identify non-story pack extras that must not win an upgrade match."""
+    subdirectory = re.sub(
+        r'[\s_\.\-]+', '', str(fl.get('sub') or '')
+    ).casefold()
+    return _cover_only_release(fl) or 'variantcovers' in subdirectory
 
 
 def _manual_issue_lookup(myDB, issueid, comicid=None):
@@ -152,6 +191,20 @@ def _trust_anchored_ddl_issue_year(
     )
 
 
+def _ddl_pack_issue_in_scope(
+    ddl, apicall, comiccount, issue_status, active_quality_upgrade=False
+):
+    """Import every confidently matched member of a downloaded DDL pack.
+
+    Once Mylar has paid the bandwidth and storage cost of a multi-file
+    archive, discarding valid watched-series members wastes the archive and
+    guarantees later duplicate downloads. Filename, series, issue, and year
+    validation still run before this gate, so this only broadens status scope;
+    it does not admit unidentified or mismatched files.
+    """
+    return True
+
+
 def _cleanup_completed_ddl_pack(pack_path, ddl_location):
     """Remove a fully-accounted-for extracted DDL pack from the cache."""
     if not pack_path or not ddl_location:
@@ -171,6 +224,19 @@ def _cleanup_completed_ddl_pack(pack_path, ddl_location):
         return False
     shutil.rmtree(pack_path)
     return True
+
+
+def _ddl_pack_is_fully_accounted(matched_count, archive_count):
+    """Only discard an extracted pack when every archive member was matched."""
+    try:
+        return int(archive_count) > 0 and int(matched_count) == int(archive_count)
+    except (TypeError, ValueError):
+        return False
+
+
+def _preserve_quality_pack_cache(active_quality_upgrade, comiccount):
+    """Keep a multi-file quality pack available for subsequent issues."""
+    return bool(active_quality_upgrade and int(comiccount or 0) > 1)
 
 
 def _is_shared_cache_root(path, ddl_location):
@@ -214,6 +280,88 @@ def _ddl_pack_issue_bounds(pack_numbers):
     return (min(first, last), max(first, last))
 
 
+def _ddl_single_archive_collection_evidence(source_name, expected_bounds):
+    """Return whether one archive positively identifies itself as a collection.
+
+    A provider page can advertise a range while each underlying link is one
+    named book.  Absence of a trailing issue number is therefore not evidence
+    that the downloaded file contains the whole range.  Require either the
+    expected issue range in the actual filename or explicit collection wording
+    before one validated file may satisfy sibling IssueIDs.
+    """
+    if not source_name or expected_bounds is None:
+        return False
+    source_bounds = _ddl_pack_issue_bounds(source_name)
+    if source_bounds == expected_bounds:
+        return True
+    normalized = ' '.join(
+        re.findall(r'[a-z0-9]+', os.path.basename(str(source_name)).casefold())
+    )
+    return bool(
+        re.search(
+            r'\b(?:collected|collection|complete collection|compendium|omnibus)\b',
+            normalized,
+        )
+    )
+
+
+def _ddl_pack_member_volume_issue(
+    myDB, download_info, comicid, filename, series_volume
+):
+    """Recover issue numbers from ``Series vol N`` pack member names.
+
+    Some European album packs label each ordinary issue as a volume.  The
+    generic filename parser correctly treats that wording cautiously, but a
+    completed persisted DDL pack gives us enough bounded context to map the
+    member without weakening normal filename matching.
+    """
+    if (
+        not download_info
+        or download_info.get('provider') != 'DDL'
+        or not download_info.get('id')
+        or comicid is None
+        or not filename
+        or series_volume is None
+    ):
+        return None
+
+    pack = myDB.selectone(
+        'SELECT * FROM ddl_info WHERE ID=?', [download_info['id']]
+    ).fetchone()
+    if (
+        pack is None
+        or not pack['pack']
+        or str(pack['comicid']) != str(comicid)
+        or pack['status'] != 'Completed'
+    ):
+        return None
+
+    bounds = _ddl_pack_issue_bounds(pack['issues'])
+    member_match = re.search(
+        r'(?<![A-Za-z0-9])vol(?:ume)?\.?\s*#?\s*'
+        r'([0-9]+(?:\.[0-9]+)?)(?![0-9])',
+        os.path.basename(filename),
+        re.I,
+    )
+    volume_match = re.search(r'([0-9]+(?:\.[0-9]+)?)', str(series_volume))
+    if bounds is None or member_match is None or volume_match is None:
+        return None
+    if Decimal(member_match.group(1)) != Decimal(volume_match.group(1)):
+        return None
+
+    member_number = int(Decimal(member_match.group(1)) * 1000)
+    if not bounds[0] <= member_number <= bounds[1]:
+        return None
+    issue = myDB.selectone(
+        'SELECT Issue_Number, Status FROM issues '
+        'WHERE ComicID=? AND Int_IssueNumber=?',
+        [comicid, member_number],
+    ).fetchone()
+    if issue is None or issue['Status'] not in ('Wanted', 'Snatched'):
+        return None
+    return issue['Issue_Number']
+
+
 def _ddl_processed_source_name(nzb_name, manual_info):
     """Return the comic filename represented by a post-processing item."""
     if isinstance(manual_info, dict):
@@ -221,6 +369,13 @@ def _ddl_processed_source_name(nzb_name, manual_info):
         if source_path:
             return os.path.basename(source_path)
     return os.path.basename(nzb_name) if nzb_name else nzb_name
+
+
+def _metadata_failure_path(manual_info, directory=None, filename=None):
+    """Return the retained source without requiring auto-PP locals."""
+    if manual_info is not None:
+        return manual_info['ComicLocation']
+    return os.path.join(directory, filename)
 
 
 def _mark_single_file_ddl_pack(
@@ -272,18 +427,78 @@ def _mark_single_file_ddl_pack(
         return []
 
     explicit_issue = helpers.ddl_single_file_issue_number(source_name)
-    if explicit_issue is not None:
-        # The provider returned one ordinary issue rather than a collected
-        # archive.  Keep the successfully processed trigger, but do not let it
-        # stand in for every issue in the advertised pack.
+    if explicit_issue is None and source_name:
+        volume_member = re.search(
+            r'(?<![A-Za-z0-9])vol(?:ume)?\.?\s*#?\s*'
+            r'([0-9]+(?:\.[0-9]+)?)(?![0-9])',
+            os.path.basename(source_name),
+            re.I,
+        )
+        trigger_issue = next(
+            (
+                issue
+                for issue in issues
+                if str(issue['IssueID']) == str(trigger_issueid)
+            ),
+            None,
+        )
+        if volume_member is not None and trigger_issue is not None:
+            try:
+                if Decimal(volume_member.group(1)) == Decimal(
+                    str(trigger_issue['Issue_Number'])
+                ):
+                    explicit_issue = volume_member.group(1)
+            except (InvalidOperation, TypeError, ValueError):
+                pass
+    collection_evidence = _ddl_single_archive_collection_evidence(
+        source_name, bounds
+    )
+    if explicit_issue is not None or not collection_evidence:
+        # The provider returned one ordinary issue, or the actual filename did
+        # not prove that it is the advertised collection. Keep the validated
+        # trigger, return unresolved siblings to Wanted, and exhaust this exact
+        # release so it cannot repeatedly fan the same file out to them.
+        reset_issueids = []
         for issue in issues:
             if (
                 str(issue['IssueID']) != str(trigger_issueid)
                 and issue['Status'] == 'Snatched'
             ):
+                active_sibling = myDB.selectone(
+                    "SELECT ID FROM ddl_info WHERE issueid=? AND ID<>? "
+                    "AND status IN ('Queued','Downloading','Processing') "
+                    "LIMIT 1",
+                    [issue['IssueID'], download_info['id']],
+                ).fetchone()
+                if active_sibling is not None:
+                    logger.info(
+                        '[DDL-PACK-SAFETY] Keeping sibling IssueID %s '
+                        'Snatched because active download %s still owns it.',
+                        issue['IssueID'],
+                        active_sibling['ID'],
+                    )
+                    continue
                 myDB.upsert(
                     'issues', {'Status': 'Wanted'}, {'IssueID': issue['IssueID']}
                 )
+                myDB.action(
+                    "UPDATE snatched SET Status='Failed' "
+                    "WHERE IssueID=? AND ComicID=? AND Status='Snatched' "
+                    "AND Provider LIKE 'DDL%'",
+                    [issue['IssueID'], comicid],
+                )
+                reset_issueids.append(str(issue['IssueID']))
+        if reset_issueids:
+            myDB.upsert(
+                'ddl_info', {'status': 'Failed'}, {'ID': download_info['id']}
+            )
+            logger.warn(
+                '[DDL-PACK-SAFETY] One validated archive did not prove '
+                'collection membership; kept IssueID %s and returned sibling '
+                'IssueIDs to Wanted: %s',
+                trigger_issueid,
+                ', '.join(reset_issueids),
+            )
         return [str(trigger_issueid)]
 
     location = os.path.basename(library_path)
@@ -453,6 +668,10 @@ class PostProcessor(object):
             self.comicid = None
 
         self.issuearcid = None
+
+    def _release_api_lock(self):
+        if self.apicall is True and mylar.APILOCK is True:
+            mylar.APILOCK = False
 
     def _log(self, message, level=logger): #.message):  #level=logger.MESSAGE):
         """
@@ -911,6 +1130,11 @@ class PostProcessor(object):
                     filelist = flc.listFiles()
                     if filelist['comiccount'] == 0: # is None:
                         logger.warn('There were no files located - check the debugging logs if you think this is in error.')
+                        # API-triggered post-processing takes the global lock in
+                        # __init__.  An empty or concurrently-consumed folder is
+                        # still a completed request; leaving the lock set here
+                        # permanently stalls every later post-processing item.
+                        self._release_api_lock()
                         self.valreturn.append({"self.log": self.log,
                                                "mode": 'stop'})
                         return self.queue.put(self.valreturn)
@@ -955,12 +1179,23 @@ class PostProcessor(object):
                 manual_arclist = []
                 oneoff_issuelist = []
                 manual_list = []
+                active_quality_upgrade = bool(
+                    self.issueid is not None
+                    and quality.active_upgrade(self.issueid, myDB)
+                )
                 for fl in filelist['comiclist']:
-                    if all([fl['series_name'] is not None, fl['series_name'] != '']) and mylar.CONFIG.IGNORE_COVERS is True:
-                        cvchk = re.sub(r'[\s\s+\_\.]', '', fl['series_name']).lower()
-                        if any(['coveronly' in cvchk, 'coversonly' in cvchk]):
-                            logger.fdebug('Cover only detected. Ignoring result.')
-                            continue
+                    if (
+                        _cover_only_release(fl)
+                        and mylar.CONFIG.IGNORE_COVERS is True
+                    ) or (
+                        active_quality_upgrade
+                        and _quality_pack_extra_release(fl)
+                    ):
+                        logger.info(
+                            '[QUALITY-UPGRADE] Non-story pack extra ignored: %s',
+                            fl.get('comicfilename'),
+                        )
+                        continue
 
                     if os.path.isfile(fl['comiclocation']):
                         full_filename = fl['comiclocation']
@@ -1318,7 +1553,13 @@ class PostProcessor(object):
                             if not dbcheck and mylar.CONFIG.ANNUALS_ON:
                                 dbcheck = myDB.selectone('SELECT Status FROM annuals WHERE ComicID=? and Int_IssueNumber=?', [wv['ComicID'], tmp_iss]).fetchone()
                             if dbcheck:
-                                if any([dbcheck['Status'] == 'Wanted', dbcheck['Status'] == 'Snatched']):
+                                if any([
+                                    dbcheck['Status'] == 'Wanted',
+                                    dbcheck['Status'] == 'Snatched',
+                                    _quality_upgrade_allows_downloaded_issue(
+                                        myDB, dbcheck, self.issueid
+                                    ),
+                                ]):
                                     logger.fdebug('Series is 100%s complete, but specific issue %s matched up to a %s status. Let\'s Go!' % ('%', tmp_iss, dbcheck['Status']))
                                 else:
                                     logger.fdebug('Series is 100%s complete, however status is not Wanted (or Snatched), but %s. Set to Wanted for this to post-process on the next run.' % ('%', dbcheck['Status']))
@@ -1476,6 +1717,26 @@ class PostProcessor(object):
                                 logger.warn('[Exception: %s] Unable to properly match up/retrieve issue number (or volume) for this [CS: %s] [WATCHMATCH: %s]' % (e, cs, watchmatch))
                                 nm+=1
                                 continue
+
+                            if just_the_digits is None:
+                                pack_member_issue = _ddl_pack_member_volume_issue(
+                                    myDB,
+                                    self.download_info,
+                                    cs['ComicID'],
+                                    fl.get('comicfilename'),
+                                    fl.get('series_volume'),
+                                )
+                                if pack_member_issue is not None:
+                                    just_the_digits = pack_member_issue
+                                    logger.info(
+                                        '%s[DDL-PACK-MEMBER] Treating volume label in '
+                                        '%s as issue #%s within the persisted pack.'
+                                        % (
+                                            module,
+                                            fl.get('comicfilename'),
+                                            pack_member_issue,
+                                        )
+                                    )
 
                             if just_the_digits is not None:
                                 temploc= just_the_digits.replace('_', ' ')
@@ -1635,6 +1896,29 @@ class PostProcessor(object):
                                         logger.info('%s[ISSUE-VERIFY] Found matching issue for ComicID: %s / IssueID: %s' % (module, cs['ComicID'], isc['IssueID']))
                                     else:
                                         logger.info('%s[ISSUE-VERIFY] Found matching issue # %s for ComicID: %s / IssueID: %s' % (module, fcdigit, cs['ComicID'], isc['IssueID']))
+
+                                # A provider-anchored DDL pack already names the
+                                # target ComicID.  Apply its unambiguous issue-year
+                                # exception before the legacy date prefilter; the
+                                # later copy of this check is unreachable when an
+                                # on-sale date is several months before the cover
+                                # year (a common pattern for older comics).
+                                if datematch == 'False' and _trust_anchored_ddl_issue_year(
+                                    self.ddl,
+                                    self.apicall,
+                                    self.comicid,
+                                    cs['ComicID'],
+                                    issuechk,
+                                ):
+                                    logger.warn(
+                                        '%s[ISSUE-VERIFY][ANCHORED DDL] Ignoring filename year %s '
+                                        'for the unique ComicID %s issue #%s match.',
+                                        module,
+                                        watchmatch['issue_year'],
+                                        cs['ComicID'],
+                                        temploc,
+                                    )
+                                    datematch = 'True'
 
                                 if datematch == "True":
                                     #need to reset this to False here so that the True doesn't carry down and avoid the year checks due to the True
@@ -1804,6 +2088,27 @@ class PostProcessor(object):
                                         datematch = 'True'
 
                                     if datematch == 'True':
+                                        if not _ddl_pack_issue_in_scope(
+                                            self.ddl,
+                                            self.apicall,
+                                            filelist['comiccount'],
+                                            isc['Status'],
+                                            active_quality_upgrade,
+                                        ):
+                                            logger.info(
+                                                '%s[DDL-PACK-SCOPE] Ignoring '
+                                                '%s #%s because IssueID %s is '
+                                                'in status %s.'
+                                                % (
+                                                    module,
+                                                    cs['ComicName'],
+                                                    isc['Issue_Number'],
+                                                    isc['IssueID'],
+                                                    isc['Status'],
+                                                )
+                                            )
+                                            datematch = 'False'
+                                            continue
                                         if watchmatch['sub']:
                                             logger.fdebug('%s[SUB: %s][CLOCATION: %s]' % (module, watchmatch['sub'], watchmatch['comiclocation']))
                                             clocation = os.path.join(watchmatch['comiclocation'], watchmatch['sub'], watchmatch['comicfilename']) #helpers.conversion(watchmatch['comicfilename']))
@@ -2731,6 +3036,25 @@ class PostProcessor(object):
                         logger.info('%s No matches for Manual Run ... exiting.' % module)
                     if mylar.APILOCK is True:
                         mylar.APILOCK = False
+                    if (
+                        self.issueid is not None
+                        and quality.active_upgrade(self.issueid, myDB)
+                    ):
+                        quality.download_failed(
+                            self.issueid,
+                            'post-processing found no matching issue in the '
+                            'downloaded archive',
+                            myDB,
+                        )
+                        if (
+                            self.ddl is True
+                            and not _preserve_quality_pack_cache(
+                                active_quality_upgrade, filelist['comiccount']
+                            )
+                        ):
+                            _cleanup_completed_ddl_pack(
+                                self.nzb_folder, mylar.CONFIG.DDL_LOCATION
+                            )
                     self.valreturn.append({"self.log": self.log,
                                            "mode": 'stop'})
                     return self.queue.put(self.valreturn)
@@ -2781,7 +3105,11 @@ class PostProcessor(object):
                             #file is no longer present in location / can't be accessed.
                             break
 
-                    dupthis = helpers.duplicate_filecheck(ml['ComicLocation'], ComicID=comicid, IssueID=issueid)
+                    if quality.active_upgrade(issueid, myDB):
+                        logger.info('%s[QUALITY-UPGRADE] Bypassing legacy size-only duplicate check for IssueID %s.', module, issueid)
+                        dupthis = {'action': 'write'}
+                    else:
+                        dupthis = helpers.duplicate_filecheck(ml['ComicLocation'], ComicID=comicid, IssueID=issueid)
                     if dupthis['action'] == 'dupe_src' or dupthis['action'] == 'dupe_file':
                         #check if duplicate dump folder is enabled and if so move duplicate file in there for manual intervention.
                         #'dupe_file' - do not write new file as existing file is better quality
@@ -2887,6 +3215,12 @@ class PostProcessor(object):
                         self.ddl is True,
                         self.failed_files == 0,
                         len(manual_list) > 1,
+                        _ddl_pack_is_fully_accounted(
+                            len(manual_list), filelist['comiccount']
+                        ),
+                        not _preserve_quality_pack_cache(
+                            active_quality_upgrade, filelist['comiccount']
+                        ),
                     ]
                 ):
                     try:
@@ -2904,6 +3238,21 @@ class PostProcessor(object):
                                 '%s Removed completed DDL pack cache: %s'
                                 % (module, self.nzb_folder)
                             )
+                elif all(
+                    [
+                        self.ddl is True,
+                        self.failed_files == 0,
+                        len(manual_list) > 1,
+                        not _ddl_pack_is_fully_accounted(
+                            len(manual_list), filelist['comiccount']
+                        ),
+                    ]
+                ):
+                    logger.warn(
+                        '%s[DDL-PACK-SAFETY] Preserving extracted pack cache: '
+                        '%s of %s archive members were confidently matched.'
+                        % (module, len(manual_list), filelist['comiccount'])
+                    )
 
                 if all(
                     [
@@ -3171,6 +3520,18 @@ class PostProcessor(object):
                     logger.info('%s Destination Path : %s' % (module, grab_dst))
                     logger.info('%s[%s] %s into directory : %s' % (module, mylar.CONFIG.FILE_OPTS, ofilename, grab_dst))
 
+                    upgrade_validation = quality.validate_replacement(issueid, grab_src, myDB)
+                    if upgrade_validation.get('upgrade') and not upgrade_validation.get('accepted'):
+                        logger.warn(
+                            '%s[QUALITY-UPGRADE] Rejected replacement for IssueID %s: %s',
+                            module, issueid, upgrade_validation.get('reason')
+                        )
+                        self._log('Quality upgrade rejected: %s' % upgrade_validation.get('reason'))
+                        myDB.action('DELETE from nzblog WHERE issueid=?', [issueid])
+                        self.tidyup(src_location, True, cacheonly=True)
+                        self.valreturn.append({'self.log': self.log, 'mode': 'stop'})
+                        return self.queue.put(self.valreturn)
+
                     try:
                         checkspace = helpers.get_free_space(grdst)
                         if checkspace is False:
@@ -3180,7 +3541,9 @@ class PostProcessor(object):
                         fileoperation = helpers.file_ops(grab_src, grab_dst)
                         if not fileoperation:
                             raise OSError
+                        quality.complete_replacement(issueid, grab_dst, myDB)
                     except Exception as e:
+                        quality.fail_replacement(issueid, 'final file operation failed: %s' % e, myDB)
                         logger.error('%s Failed to %s %s: %s' % (module, mylar.CONFIG.FILE_OPTS, grab_src, e))
                         self._log("Failed to %s %s: %s" % (mylar.CONFIG.FILE_OPTS, grab_src, e))
                         self.valreturn.append({"self.log": self.log,
@@ -3580,16 +3943,21 @@ class PostProcessor(object):
                     pcheck = "fail"
 
                 if pcheck == "fail":
+                    metadata_failure_path = _metadata_failure_path(
+                        ml,
+                        directory=odir if ml is None else None,
+                        filename=ofilename,
+                    )
                     self._log("Unable to write metadata successfully - check mylar.log file. Stopping before library publication.")
                     logger.error(
                         '%s Unable to write metadata successfully. Retaining %s '
                         'outside the library and stopping post-processing.',
                         module,
-                        os.path.join(odir, ofilename),
+                        metadata_failure_path,
                     )
                     return self._abort_metadata_failure(
                         myDB,
-                        os.path.join(odir, ofilename),
+                        metadata_failure_path,
                         issueid,
                         comicid,
                         annual=annchk != 'no',
@@ -3727,6 +4095,76 @@ class PostProcessor(object):
             logger.fdebug('%s Source: %s' % (module, src))
             logger.fdebug('%s Destination: %s' % (module, dst))
 
+            upgrade_validation = quality.validate_replacement(issueid, src, myDB)
+            if upgrade_validation.get('upgrade') and not upgrade_validation.get('accepted'):
+                logger.warn(
+                    '%s[QUALITY-UPGRADE] Rejected replacement for IssueID %s: %s',
+                    module, issueid, upgrade_validation.get('reason')
+                )
+                self._log('Quality upgrade rejected: %s' % upgrade_validation.get('reason'))
+                myDB.action('DELETE from nzblog WHERE issueid=?', [issueid])
+                self.tidyup(odir, True, cacheonly=True)
+                self.failed_files += 1
+                self.valreturn.append({
+                    'self.log': self.log,
+                    'mode': 'stop',
+                    'issueid': issueid,
+                    'comicid': comicid,
+                })
+                return self.queue.put(self.valreturn)
+
+            acquisition_validation = download_validation.validate_and_record(
+                src,
+                issueid,
+                comicid=comicid,
+                expected_series=series,
+                expected_issue=issuenumOG,
+                expected_title=(
+                    (self.download_info or {}).get('series')
+                    or issuenzb['IssueName']
+                ),
+                expected_booktype=comicnzb['Type'],
+                annual=annchk != 'no',
+                require_metadata=bool(mylar.CONFIG.ENABLE_META),
+                database=myDB,
+            )
+            if not acquisition_validation['status']:
+                download_validation.mark_failed_state(
+                    myDB,
+                    issueid,
+                    annual=annchk != 'no',
+                )
+                retry_queued = False
+                if self.ddl and self.download_info:
+                    retry_queued = download_validation.retry_rejected_ddl(
+                        myDB,
+                        issueid,
+                        comicid,
+                        self.download_info.get('id'),
+                        annual=annchk != 'no',
+                    )
+                logger.error(
+                    '%s[ACQUISITION-VALIDATION] Refusing library publication '
+                    'for IssueID %s: %s',
+                    module,
+                    issueid,
+                    acquisition_validation['reason'],
+                )
+                self._log(
+                    'Acquisition validation failed: %s'
+                    % acquisition_validation['reason']
+                )
+                if retry_queued:
+                    self._log('A different DDL candidate was queued automatically.')
+                self.failed_files += 1
+                self.valreturn.append({
+                    'self.log': self.log,
+                    'mode': 'stop',
+                    'issueid': issueid,
+                    'comicid': comicid,
+                })
+                return self.queue.put(self.valreturn)
+
             if ml is None:
                 #downtype = for use with updater on history table to set status to 'Downloaded'
                 downtype = 'True'
@@ -3753,6 +4191,7 @@ class PostProcessor(object):
                     if not fileoperation:
                         raise OSError
                 except Exception as e:
+                    quality.fail_replacement(issueid, 'final file operation failed: %s' % e, myDB)
                     self._log("Failed to %s %s - check log for exact error." % (mylar.CONFIG.FILE_OPTS, src))
                     self._log("Post-Processing ABORTED.")
                     logger.error('%s Failed to %s %s: %s' % (module, mylar.CONFIG.FILE_OPTS, src, e))
@@ -3788,6 +4227,7 @@ class PostProcessor(object):
                     if not fileoperation:
                         raise OSError
                 except Exception as e:
+                    quality.fail_replacement(issueid, 'final file operation failed: %s' % e, myDB)
                     logger.error('%s Failed to %s %s: %s' % (module, mylar.CONFIG.FILE_OPTS, src, e))
                     logger.error('%s Post-Processing ABORTED.' %module)
                     self.failed_files +=1
@@ -3825,6 +4265,11 @@ class PostProcessor(object):
                 comicid=comicid,
                 expected_series=series,
                 expected_issue=issuenumOG,
+                expected_title=(
+                    (self.download_info or {}).get('series')
+                    or issuenzb['IssueName']
+                ),
+                expected_booktype=comicnzb['Type'],
                 annual=annchk != 'no',
                 require_metadata=bool(mylar.CONFIG.ENABLE_META),
                 database=myDB,
@@ -3835,6 +4280,15 @@ class PostProcessor(object):
                     issueid,
                     annual=annchk != 'no',
                 )
+                retry_queued = False
+                if self.ddl and self.download_info:
+                    retry_queued = download_validation.retry_rejected_ddl(
+                        myDB,
+                        issueid,
+                        comicid,
+                        self.download_info.get('id'),
+                        annual=annchk != 'no',
+                    )
                 logger.error(
                     '%s[ACQUISITION-VALIDATION] Refusing Downloaded status for '
                     'IssueID %s: %s',
@@ -3851,6 +4305,13 @@ class PostProcessor(object):
                     detail='post-process identity validation failed: %s'
                     % validation['reason'],
                 )
+                if retry_queued:
+                    logger.info(
+                        '%s[ACQUISITION-VALIDATION] Queued a different DDL '
+                        'candidate for IssueID %s.',
+                        module,
+                        issueid,
+                    )
                 self.failed_files += 1
                 self.valreturn.append({
                     'self.log': self.log,
@@ -3859,6 +4320,14 @@ class PostProcessor(object):
                     'comicid': comicid,
                 })
                 return self.queue.put(self.valreturn)
+
+            if not quality.complete_replacement(issueid, dst, myDB):
+                quality.record_archive_quality(
+                    dst,
+                    issueid,
+                    comicid=comicid,
+                    database=myDB,
+                )
 
             #delete entry from nzblog table
             myDB.action('DELETE from nzblog WHERE issueid=?', [issueid])

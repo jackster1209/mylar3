@@ -7,6 +7,38 @@ from mylar import search
 from mylar import search_filer
 
 
+def test_pack_year_overlap_uses_requested_issue_year(monkeypatch):
+    monkeypatch.setattr(
+        search_filer.helpers,
+        'issue_number_parser',
+        lambda value: SimpleNamespace(asInt=int(value) * 1000),
+    )
+    issue_info = {
+        'issues': [
+            {
+                'int_iss': 1000,
+                'issue_date': '2003-07-01',
+                'release_date': '2003-07-01',
+            },
+            {
+                'int_iss': 33000,
+                'issue_date': '2005-01-01',
+                'release_date': '2005-01-01',
+            },
+        ]
+    }
+
+    assert search_filer.search_check._ddl_pack_years_overlap(
+        '1988-2003', issue_info, '2003', requested_issue='1'
+    )
+    assert not search_filer.search_check._ddl_pack_years_overlap(
+        '1988-2003', issue_info, '2003', requested_issue='33'
+    )
+
+
+REAL_FILE_CHECKER = search_filer.filechecker.FileChecker
+
+
 class DummyFileChecker:
     def __init__(self, *args, **kwargs):
         pass
@@ -217,6 +249,130 @@ def test_fractional_getcomics_issue_reaches_exact_member_inspection(monkeypatch)
     assert result is not None
     assert result['pack_issuelist']['exact_member_required'] is True
     assert result['pack_issuelist']['issues'][0]['issueid'] == '187422'
+
+
+@pytest.mark.unit
+def test_decimal_getcomics_catalog_alias_is_accepted(monkeypatch):
+    monkeypatch.setattr(search_filer.filechecker, 'FileChecker', REAL_FILE_CHECKER)
+    mylar.CONFIG.CUSTOM_ISSUE_EXCEPTIONS = []
+    mylar.CONFIG.ZERO_LEVEL_N = '0'
+    mylar.CONFIG.ANNUALS_ON = False
+    info = search_info(allow_packs=False)
+    info.update({
+        'ComicName': 'The Amazing Spider-Man',
+        'ComicYear': '2014',
+        'SeriesYear': '2014',
+        'ComicVersion': 'v3',
+        'IssueID': '466322',
+        'ComicID': '73420',
+        'IssueNumber': '1.5',
+        'findcomiciss': '1.5',
+        'intIss': 1500,
+        'StoreDate': '2014-09-10',
+        'IssueDate': '2014-11-01',
+    })
+    entry = {
+        'title': 'The Amazing Spider-Man #1.5 (2014)',
+        'pubdate': 'Wed, 25 May 2016 00:00:00',
+        'filename': 'The Amazing Spider-Man #1.5 (2014)',
+        'size': '0M',
+        'pack': False,
+        'series': 'The Amazing Spider-Man',
+        'volume': None,
+        'gc_booktype': 'issue',
+        'issues': '1.5',
+        'link': 'https://getcomics.org/marvel/amazing-spider-man-1-5/',
+        'year': '2014',
+        'id': 'catalog-decimal',
+        'site': 'DDL(GetComics)',
+        'catalog': True,
+    }
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
+
+
+@pytest.mark.unit
+def test_print_issue_rejects_collected_release_with_matching_volume_number():
+    info = search_info(allow_packs=False)
+    info.update({
+        'ComicName': 'Wonder Woman',
+        'ComicYear': '2023',
+        'SeriesYear': '2023',
+        'IssueID': '986586',
+        'ComicID': '149984',
+        'IssueNumber': '3',
+        'findcomiciss': '3',
+        'intIss': 3000,
+    })
+    entry = {
+        'title': 'Wonder Woman Vol. 3 - The Villainy of Our Fears (TPB) (2023)',
+        'pubdate': 'Sun, 24 Sep 2023 00:00:00',
+        'filename': 'Wonder Woman Vol. 3 - The Villainy of Our Fears (TPB)',
+        'size': '742M',
+        'pack': False,
+        'series': 'Wonder Woman Vol. 3',
+        'volume': None,
+        'gc_booktype': 'TPB',
+        'issues': '3',
+        'link': 'https://getcomics.org/dc/wonder-woman-vol-3-tpb/',
+        'year': '2023',
+        'id': 'wrong-trade',
+        'site': 'DDL(GetComics)',
+    }
+
+    assert search_filer.search_check()._process_entry(entry, info) is None
+
+
+@pytest.mark.unit
+def test_print_issue_accepts_explicit_bounded_collection_pack_when_enabled(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        search_filer.helpers,
+        'issue_find_ids',
+        lambda *args: {
+            'valid': True,
+            'issue_range': list(range(1, 6)),
+            'issues': [
+                {
+                    'issueid': '159533',
+                    'int_iss': 1000,
+                    'issuenumber': '1',
+                    'issue_date': '2000-11-01',
+                    'release_date': '2000-11-01',
+                }
+            ],
+        },
+    )
+    info = search_info(allow_packs=True)
+    info.update({
+        'ComicName': 'Blacksad',
+        'ComicYear': '2000',
+        'SeriesYear': '2000',
+        'ComicVersion': None,
+        'IssueID': '159533',
+        'ComicID': '26644',
+        'IssueNumber': '1',
+        'findcomiciss': '1',
+        'intIss': 1000,
+        'StoreDate': '2000-11-01',
+        'IssueDate': '2000-11-01',
+    })
+    entry = pack_entry(
+        'Blacksad Complete Collection',
+        'Blacksad Vol. 1 - 5 (2000-2010)',
+        '2000-2010',
+        '#1 - 5',
+        'blacksad-pack',
+    )
+    entry['series'] = 'Blacksad'
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
+    assert result['pack_numbers'] == '#1 - 5'
 
 
 @pytest.mark.unit
@@ -499,6 +655,48 @@ def test_correct_multiyear_pack_is_accepted_when_enabled(monkeypatch):
 
 
 @pytest.mark.unit
+def test_series_start_year_pack_accepts_later_issue(monkeypatch):
+    monkeypatch.setattr(
+        search_filer.helpers,
+        'issue_find_ids',
+        lambda *args, **kwargs: {
+            'valid': True,
+            'issue_range': [1, 2, 3, 4, 5],
+            'issues': [{
+                'issueid': '267090',
+                'int_iss': 4000,
+                'issuenumber': '4',
+                'issue_date': '2011-05-01',
+                'release_date': '2011-03-30',
+            }],
+        },
+    )
+    entry = pack_entry(
+        'Ultimate X Vol. 1',
+        'Ultimate X Vol. 1 #1 - 5 (2010)',
+        '2010',
+        '#1 - 5',
+        'ultimate-x-pack',
+    )
+    entry['series'] = 'Ultimate X'
+    entry['volume'] = '1'
+    info = search_info(allow_packs=True)
+    info.update({
+        'ComicName': 'Ultimate X', 'ComicID': '31375',
+        'ComicVersion': None, 'ComicYear': '2011', 'SeriesYear': '2010',
+        'IssueID': '267090', 'IssueNumber': '4', 'findcomiciss': '4',
+        'intIss': 4000, 'IssueDate': '2011-05-01',
+        'StoreDate': '2011-03-30',
+    })
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
+    assert result['nzbid'] == 'ultimate-x-pack'
+    assert result['SeriesYear'] == '2010'
+
+
+@pytest.mark.unit
 def test_safe_int_rejects_unicode_dash():
     assert search_filer.search_check._safe_int('–') is None
     assert search_filer.search_check._safe_int('2020') == 2020
@@ -538,6 +736,182 @@ def test_exact_getcomics_issue_can_ignore_stale_postdate(monkeypatch):
     assert search_filer.search_check._ddl_exact_issue_can_ignore_postdate(
         entry, '9', '2020-09-01', '2021-05-01'
     )
+
+
+@pytest.mark.unit
+def test_early_exact_release_is_scoped_to_matching_sibling_volume(monkeypatch):
+    class FakeDatabase:
+        def select(self, query, args):
+            assert args == ['Legends of the Dark Knight', '4', '880306']
+            return [{
+                'IssueID': '843939',
+                'ReleaseDate': '2021-04-23',
+                'IssueDate': '2021-04-23',
+                'DigitalDate': '0000-00-00',
+            }]
+
+    monkeypatch.setattr(
+        search_filer.db, 'DBConnection', lambda: FakeDatabase()
+    )
+
+    assert search_filer.search_check._ddl_postdate_matches_other_watched_volume(
+        '880306',
+        'Legends of the Dark Knight',
+        '4',
+        '2021-04-27',
+        '2021-10-01',
+        '2021-08-17',
+    )
+    assert not search_filer.search_check._ddl_postdate_matches_other_watched_volume(
+        '880306',
+        'Legends of the Dark Knight',
+        '4',
+        '2021-08-18',
+        '2021-10-01',
+        '2021-08-17',
+    )
+
+
+@pytest.mark.unit
+def test_getcomics_explicit_dual_number_is_narrowly_recognized():
+    checker = search_filer.search_check()
+    entry = {
+        'title': 'The Mortal Thor #14 (#800) (2026)',
+        'site': 'DDL(GetComics)',
+        'pack': False,
+    }
+
+    assert checker._ddl_explicit_issue_numbers(entry) == {14000, 800000}
+    assert checker._ddl_explicit_issue_matches(entry, '800')
+    assert checker._ddl_explicit_issue_matches(entry, '14')
+    assert checker._ddl_parser_title(entry, '800') == (
+        'The Mortal Thor #14 (2026)'
+    )
+    assert not checker._ddl_explicit_issue_matches(entry, '801')
+    assert checker._ddl_parser_title(entry, '801') == entry['title']
+    assert not checker._ddl_explicit_issue_matches(
+        {**entry, 'title': 'The Mortal Thor #14 (800) (2026)'}, '800'
+    )
+    assert not checker._ddl_explicit_issue_matches(
+        {**entry, 'pack': True}, '800'
+    )
+
+
+@pytest.mark.unit
+def test_getcomics_dual_number_matches_watched_legacy_issue(monkeypatch):
+    class DualNumberFileChecker:
+        def __init__(self, *args, **kwargs):
+            self.file = kwargs.get('file')
+
+        def listFiles(self):
+            assert self.file == 'The Mortal Thor #14 (2026)'
+            return {
+                'booktype': 'issue',
+                'parse_status': 'success',
+                'issue_number': '14',
+                'issue_year': '2026',
+                'series_volume': None,
+            }
+
+        def matchIT(self, parsed):
+            return {
+                'process_status': 'match',
+                'justthedigits': '14',
+                'booktype': parsed['booktype'],
+            }
+
+    monkeypatch.setattr(
+        search_filer.filechecker, 'FileChecker', DualNumberFileChecker
+    )
+    info = search_info(allow_packs=False)
+    info.update({
+        'ComicName': 'The Mortal Thor',
+        'ComicID': '166460',
+        'IssueID': '1188293',
+        'ComicYear': '2025',
+        'SeriesYear': '2025',
+        'IssueDate': '2026-10-01',
+        'StoreDate': '2026-08-19',
+        'ComicVersion': None,
+        'IssueNumber': '800',
+        'findcomiciss': '800',
+        'intIss': 800000,
+    })
+    entry = {
+        'title': 'The Mortal Thor #14 (#800) (2026)',
+        'pubdate': 'Wed, 19 Aug 2026 00:00:00',
+        'filename': 'The Mortal Thor #14 (#800) (2026)',
+        'size': '90M',
+        'pack': False,
+        'series': 'The Mortal Thor',
+        'gc_booktype': 'issue',
+        'issues': None,
+        'link': 'https://getcomics.org/marvel/the-mortal-thor-14-800-2026/',
+        'year': '2026',
+        'id': 'dual-number-thor',
+        'site': 'DDL(GetComics)',
+    }
+
+    result = search_filer.search_check()._process_entry(entry, info)
+
+    assert result is not None
+    assert result['IssueID'] == '1188293'
+    assert result['IssueNumber'] == '800'
+
+
+@pytest.mark.unit
+def test_getcomics_dual_number_rejects_different_legacy_issue(monkeypatch):
+    class DualNumberFileChecker:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def listFiles(self):
+            return {
+                'booktype': 'issue',
+                'parse_status': 'success',
+                'issue_number': '14',
+                'issue_year': '2026',
+                'series_volume': None,
+            }
+
+        def matchIT(self, parsed):
+            return {
+                'process_status': 'match',
+                'justthedigits': '14',
+                'booktype': parsed['booktype'],
+            }
+
+    monkeypatch.setattr(
+        search_filer.filechecker, 'FileChecker', DualNumberFileChecker
+    )
+    info = search_info(allow_packs=False)
+    info.update({
+        'ComicName': 'The Mortal Thor',
+        'ComicYear': '2025',
+        'SeriesYear': '2025',
+        'IssueDate': '2026-10-01',
+        'StoreDate': '2026-08-19',
+        'ComicVersion': None,
+        'IssueNumber': '800',
+        'findcomiciss': '800',
+        'intIss': 800000,
+    })
+    entry = {
+        'title': 'The Mortal Thor #14 (#801) (2026)',
+        'pubdate': 'Wed, 19 Aug 2026 00:00:00',
+        'filename': 'The Mortal Thor #14 (#801) (2026)',
+        'size': '90M',
+        'pack': False,
+        'series': 'The Mortal Thor',
+        'gc_booktype': 'issue',
+        'issues': None,
+        'link': 'https://getcomics.org/marvel/wrong/',
+        'year': '2026',
+        'id': 'wrong-dual-number-thor',
+        'site': 'DDL(GetComics)',
+    }
+
+    assert search_filer.search_check()._process_entry(entry, info) is None
 
 
 @pytest.mark.unit

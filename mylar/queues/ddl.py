@@ -11,45 +11,46 @@ import zipfile
 import mylar
 from remotezip import RemoteZip
 from .. import logger, helpers
-from mylar import db, getcomics, notifiers
-from mylar.downloaders import mediafire, mega, pixeldrain
+from mylar import db, getcomics, notifiers, provider_transport
+from mylar.downloaders import mediafire, mega, pixeldrain, terabox
 
 
 _DOWNLOAD_LOCKS = {}
 _DOWNLOAD_LOCKS_GUARD = threading.Lock()
-_RATE_LIMIT_UNTIL = 0.0
-_RATE_LIMIT_GUARD = threading.Lock()
 _STUCK_ALERTED = set()
+_DEFAULT_THROTTLE_KEY = 'provider:getcomics'
 
 
-def _extend_rate_limit_backoff(seconds):
-    """Extend the process-wide DDL cooldown and return its deadline."""
-    global _RATE_LIMIT_UNTIL
+def _record_quality_path(item, state, reason=None, database=None):
+    """Persist one exact route outcome when this is a quality upgrade."""
     try:
-        seconds = max(1, int(seconds))
-    except (TypeError, ValueError):
-        seconds = 120
-    with _RATE_LIMIT_GUARD:
-        _RATE_LIMIT_UNTIL = max(
-            _RATE_LIMIT_UNTIL,
-            time.monotonic() + seconds,
+        from mylar import quality
+        quality.record_candidate_path_outcome(
+            item.get('issueid'),
+            item.get('link'),
+            state,
+            reason=reason,
+            database=database,
         )
-        return _RATE_LIMIT_UNTIL
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Unable to record candidate path state: %s',
+            error,
+        )
 
 
-def _wait_for_rate_limit_backoff():
-    """Prevent every DDL worker from hammering a throttled source."""
-    while True:
-        with _RATE_LIMIT_GUARD:
-            remaining = _RATE_LIMIT_UNTIL - time.monotonic()
-        if remaining <= 0:
-            return
-        time.sleep(min(remaining, 5))
+def _extend_rate_limit_backoff(seconds, key=None):
+    """Extend one provider host's cooldown and return its deadline."""
+    return provider_transport.defer(key or _DEFAULT_THROTTLE_KEY, seconds)
 
 
-def _rate_limit_backoff_remaining():
-    with _RATE_LIMIT_GUARD:
-        return max(0.0, _RATE_LIMIT_UNTIL - time.monotonic())
+def _wait_for_rate_limit_backoff(key=None):
+    """Honor the selected provider host's shared request boundary."""
+    return provider_transport.wait(key or _DEFAULT_THROTTLE_KEY)
+
+
+def _rate_limit_backoff_remaining(key=None):
+    return provider_transport.remaining(key or _DEFAULT_THROTTLE_KEY)
 
 
 def _schedule_item_retry(queue, item, seconds):
@@ -63,10 +64,47 @@ def _schedule_item_retry(queue, item, seconds):
     timer.start()
 
 
+def _item_throttle_key(item):
+    return (
+        item.get('_throttle_key')
+        or item.get('link')
+        or item.get('mainlink')
+        or _DEFAULT_THROTTLE_KEY
+    )
+
+
 def _download_record_lock(record_id):
     """Return the process-local lock that serializes one ddl_info row."""
     with _DOWNLOAD_LOCKS_GUARD:
         return _DOWNLOAD_LOCKS.setdefault(str(record_id), threading.Lock())
+
+
+def _record_getcomics_failure(failures, record_id, failure):
+    """Record an exact failure, then fail over host-wide after one repeat.
+
+    GetComics redirect tokens and lightly reformatted release metadata can
+    change between page loads.  Exact identity gets one chance to preserve a
+    distinct same-host candidate; a second failure proves that continuing on
+    the host is unsafe and would otherwise create a tight retry loop.
+    """
+    bucket = failures.setdefault(record_id, [])
+    bucket.append(failure)
+    failed_type = getcomics.canonical_link_type(
+        failure.get('link_type') if isinstance(failure, dict) else failure
+    )
+    same_host = sum(
+        getcomics.canonical_link_type(
+            item.get('link_type') if isinstance(item, dict) else item
+        ) == failed_type
+        for item in bucket
+    )
+    if same_host >= 2 and not any(
+        not isinstance(item, dict)
+        and getcomics.canonical_link_type(item) == failed_type
+        for item in bucket
+    ):
+        bucket.append(failed_type)
+    return bucket
 
 
 def ddl_worker_count():
@@ -208,10 +246,27 @@ def recover_persisted_downloads(queue, pp_queue):
         "SELECT d.* FROM ddl_info d JOIN issues i ON i.IssueID=d.issueid "
         "AND i.ComicID=d.comicid "
         "WHERE d.status='Completed' AND i.Status='Snatched' "
+        "AND NOT EXISTS (SELECT 1 FROM ddl_info active WHERE "
+        "active.issueid=d.issueid AND active.ID!=d.ID AND "
+        "active.status IN ('Queued','Downloading')) "
         "UNION ALL "
         "SELECT d.* FROM ddl_info d JOIN annuals a ON a.IssueID=d.issueid "
         "AND a.ComicID=d.comicid "
-        "WHERE d.status='Completed' AND a.Status='Snatched'"
+        "WHERE d.status='Completed' AND a.Status='Snatched' "
+        "AND NOT EXISTS (SELECT 1 FROM ddl_info active WHERE "
+        "active.issueid=d.issueid AND active.ID!=d.ID AND "
+        "active.status IN ('Queued','Downloading')) "
+        "UNION "
+        "SELECT d.* FROM ddl_info d WHERE d.status='Completed' AND EXISTS ("
+        "SELECT 1 FROM quality_upgrade_attempts q WHERE q.IssueID=d.issueid "
+        "AND q.state IN ('searching','snatched','validating') "
+        "AND (RTRIM(COALESCE(d.mainlink,''),'/')="
+        "RTRIM(COALESCE(q.candidate_url,''),'/') OR "
+        "RTRIM(COALESCE(d.mainlink,''),'/')="
+        "RTRIM(COALESCE(q.candidate_resolved_url,''),'/'))) "
+        "AND NOT EXISTS (SELECT 1 FROM ddl_info active WHERE "
+        "active.issueid=d.issueid AND active.ID!=d.ID AND "
+        "active.status IN ('Queued','Downloading'))"
     )
     seen_paths = set()
     for item in completed:
@@ -538,27 +593,48 @@ def _download_remote_zip_member(item):
     try:
         if os.path.exists(temporary):
             os.remove(temporary)
-        client = getcomics.GC()
-        client.cookie_receipt()
-        with RemoteZip(
-            item['link'],
-            session=client.session,
-            headers=client.headers,
-            timeout=(30, 60),
-        ) as archive:
-            info = archive.getinfo(member)
-            if info.file_size != expected_size or info.CRC != expected_crc:
-                raise ValueError(
-                    'provider member changed (expected size/CRC %s/%s, got %s/%s)'
-                    % (
-                        expected_size,
-                        expected_crc,
-                        info.file_size,
-                        info.CRC,
+        for attempt in range(2):
+            try:
+                client = getcomics.GC()
+                client.cookie_receipt()
+                with RemoteZip(
+                    item['link'],
+                    session=client.session,
+                    headers=client.headers,
+                    timeout=(30, 60),
+                ) as archive:
+                    info = archive.getinfo(member)
+                    if (
+                        info.file_size != expected_size
+                        or info.CRC != expected_crc
+                    ):
+                        raise ValueError(
+                            'provider member changed (expected size/CRC '
+                            '%s/%s, got %s/%s)'
+                            % (
+                                expected_size,
+                                expected_crc,
+                                info.file_size,
+                                info.CRC,
+                            )
+                        )
+                    with archive.open(info, 'r') as source, open(
+                        temporary, 'wb'
+                    ) as dest:
+                        shutil.copyfileobj(source, dest, length=1024 * 1024)
+                break
+            except Exception as range_error:
+                if (
+                    attempt == 0
+                    and "doesn't support range requests"
+                    in str(range_error).lower()
+                ):
+                    logger.warn(
+                        '[DDL-REMOTE-ZIP] Provider omitted range support for '
+                        '%s; retrying once with a fresh session.', member,
                     )
-                )
-            with archive.open(info, 'r') as source, open(temporary, 'wb') as dest:
-                shutil.copyfileobj(source, dest, length=1024 * 1024)
+                    continue
+                raise
         if os.path.getsize(temporary) != expected_size:
             raise IOError(
                 'incomplete member: expected %s bytes, received %s'
@@ -593,13 +669,37 @@ def _download_remote_zip_member(item):
                 temporary,
                 cleanup_error,
             )
-        return {
+        result = {
             'success': False,
             'filename': target_name,
             'path': None,
-            'links_exhausted': True,
             'link_type_failure': 'GC-RemoteZip',
         }
+        message = str(error).lower()
+        if any(
+            marker in message
+            for marker in (
+                'read timed out',
+                'network unreachable',
+                'network is unreachable',
+                'failed to establish a new connection',
+                'max retries exceeded',
+                "doesn't support range requests",
+            )
+        ):
+            result.update({
+                'transient': True,
+                'retry_after': 30,
+                'shared_cooldown': False,
+                'host_retry_limit': 6,
+            })
+            logger.warn(
+                '[DDL-REMOTE-ZIP] Preserving %s for a bounded host retry.',
+                member,
+            )
+        else:
+            result['links_exhausted'] = True
+        return result
 
 
 def _download_getcomics_item(item, remote_filesize=0):
@@ -617,15 +717,23 @@ def _download_getcomics_item(item, remote_filesize=0):
 
     try:
         if link_type in ('GC-Main', 'GC-Mirror'):
-            return getcomics.GC().downloadit(
-                item['id'],
-                item['link'],
-                item['mainlink'],
-                item['resume'],
-                item['issueid'],
-                remote_filesize,
-                link_type=link_type,
-            )
+            try:
+                return getcomics.GC().downloadit(
+                    item['id'],
+                    item['link'],
+                    item['mainlink'],
+                    item['resume'],
+                    item['issueid'],
+                    remote_filesize,
+                    link_type=link_type,
+                )
+            finally:
+                # The legacy direct downloader owns this process-wide lock,
+                # but setup failures can escape before its internal cleanup.
+                # A stuck True value leaves a live worker permanently asleep
+                # with persisted work still queued.  This dispatch is
+                # synchronous, so releasing the lock on every exit is safe.
+                mylar.DDL_LOCK = False
         if link_type == 'GC-Mega':
             return mega.MegaNZ().ddl_download(
                 item['link'],
@@ -696,6 +804,10 @@ def _download_getcomics_item(item, remote_filesize=0):
             if exact_list_item and result.get('success'):
                 result['exact_collection_item'] = True
             return result
+        if link_type == 'GC-Terabox':
+            return terabox.TeraBox().ddl_download(
+                item['link'], item['id'], item['issueid']
+            )
     except Exception as error:
         # A host resolver performs network I/O before every downloader reaches
         # its own streaming error handler.  Never let a transient DNS, TLS, or
@@ -793,11 +905,43 @@ def _ddl_worker(queue, link_type_failure):
                 mylar.DDL_QUEUED.append(item['id'])
 
             try:
-                link_type_failure[item['id']].append(item['link_type_failure'])
+                prior_failure = item['link_type_failure']
             except Exception:
                 pass
+            else:
+                if not isinstance(prior_failure, dict):
+                    prior_failure = getcomics.getcomics_candidate_failure(
+                        prior_failure, item.get('link'), item
+                    )
+                _record_getcomics_failure(
+                    link_type_failure, item['id'], prior_failure
+                )
 
-            _wait_for_rate_limit_backoff()
+            throttle_key = _item_throttle_key(item)
+            throttle_remaining = _rate_limit_backoff_remaining(throttle_key)
+            if throttle_remaining > 0:
+                myDB.upsert(
+                    'ddl_info',
+                    {
+                        'status': 'Queued',
+                        'updated_date': datetime.datetime.now().strftime(
+                            '%Y-%m-%d %H:%M'
+                        ),
+                    },
+                    {'id': item['id']},
+                )
+                _schedule_item_retry(
+                    queue, item, max(1, int(throttle_remaining) + 1)
+                )
+                logger.info(
+                    '[DDL-RATE-LIMIT] Deferred %s for %.1f seconds while %s '
+                    'cools down; this worker remains available to other hosts.',
+                    item['series'], throttle_remaining,
+                    provider_transport.host_key(throttle_key),
+                )
+                record_lock.release()
+                continue
+            _wait_for_rate_limit_backoff(throttle_key)
             logger.info('Now loading request from DDL queue: %s' % item['series'])
 
             ctrlval = {'id':      item['id']}
@@ -855,17 +999,25 @@ def _ddl_worker(queue, link_type_failure):
                 and item['site'] == 'DDL(GetComics)'
                 and not ddzstat.get('shared_cooldown', True)
             ):
+                if ddzstat.get('resume') is not None:
+                    item['resume'] = int(ddzstat['resume'])
                 try:
                     retry_count = int(item.get('host_retry_count') or 0) + 1
                 except (TypeError, ValueError):
                     retry_count = 1
+                try:
+                    retry_limit = max(
+                        1, int(ddzstat.get('host_retry_limit') or 1)
+                    )
+                except (TypeError, ValueError):
+                    retry_limit = 1
                 item['host_retry_count'] = retry_count
                 myDB.upsert(
                     'ddl_info',
                     {'host_retry_count': retry_count},
                     {'id': item['id']},
                 )
-                if retry_count > 1:
+                if retry_count > retry_limit:
                     ddzstat.pop('transient', None)
                     logger.warn(
                         '[DDL-HOST-LIMIT] Exhausted bounded retry for %s; '
@@ -875,6 +1027,16 @@ def _ddl_worker(queue, link_type_failure):
 
             if ddzstat.get('transient'):
                 retry_after = ddzstat.get('retry_after', 120)
+                if ddzstat.get('throttle_key'):
+                    item['_throttle_key'] = ddzstat['throttle_key']
+                throttle_key = _item_throttle_key(item)
+                _record_quality_path(
+                    item,
+                    'temporary',
+                    reason='download route requested a retry in %s seconds'
+                    % retry_after,
+                    database=myDB,
+                )
                 myDB.upsert(
                     'ddl_info',
                     {
@@ -886,13 +1048,13 @@ def _ddl_worker(queue, link_type_failure):
                     {'id': item['id']},
                 )
                 if ddzstat.get('shared_cooldown', True):
-                    _extend_rate_limit_backoff(retry_after)
-                    queue.put(item)
+                    _extend_rate_limit_backoff(retry_after, throttle_key)
+                    _schedule_item_retry(queue, item, retry_after)
                     logger.warn(
-                        '[DDL-RATE-LIMIT] Requeued %s unchanged; all DDL workers '
-                        'will honor a shared %s-second cooldown.',
-                        item['series'],
-                        retry_after,
+                        '[DDL-RATE-LIMIT] Scheduled %s unchanged after a '
+                        'shared %s-second cooldown for %s.',
+                        item['series'], retry_after,
+                        provider_transport.host_key(throttle_key),
                     )
                 else:
                     _schedule_item_retry(queue, item, retry_after)
@@ -942,6 +1104,12 @@ def _ddl_worker(queue, link_type_failure):
                 ddzstat['link_type_failure'] = item['link_type']
 
             if ddzstat['success'] is True:
+                _record_quality_path(
+                    item,
+                    'completed',
+                    reason='archive downloaded successfully',
+                    database=myDB,
+                )
                 tdnow = datetime.datetime.now()
                 nval = {'status':  'Completed',
                         'updated_date': tdnow.strftime('%Y-%m-%d %H:%M')}
@@ -1000,25 +1168,43 @@ def _ddl_worker(queue, link_type_failure):
                 ddl_cleanup(item['id'])
             else:
                 if item['site'] == 'DDL(GetComics)':
+                    _record_quality_path(
+                        item,
+                        'failed',
+                        reason=ddzstat.get(
+                            'reason',
+                            'download attempt failed for this exact route',
+                        ),
+                        database=myDB,
+                    )
                     try:
                         ltf = ddzstat['links_exhausted']
                     except KeyError:
                         logger.info('[Status: %s] Failed to download item from %s : %s ' % (ddzstat['success'], item['link_type'], ddzstat))
-                        try:
-                            link_type_failure[item['id']].append(item['link_type'])
-                        except KeyError:
-                            link_type_failure[item['id']] = [item['link_type']]
+                        failed_candidate = getcomics.getcomics_candidate_failure(
+                            item['link_type'], item.get('link'), item
+                        )
+                        _record_getcomics_failure(
+                            link_type_failure, item['id'], failed_candidate
+                        )
                         logger.fdebug('[%s] link_type_failure: %s' % (item['id'], link_type_failure))
-                        if _rate_limit_backoff_remaining() > 0:
+                        throttle_key = _item_throttle_key(item)
+                        throttle_remaining = _rate_limit_backoff_remaining(
+                            throttle_key
+                        )
+                        if throttle_remaining > 0:
                             myDB.upsert(
                                 'ddl_info', {'status': 'Queued'}, ctrlval
                             )
-                            queue.put(item)
+                            _schedule_item_retry(
+                                queue,
+                                item,
+                                max(1, int(throttle_remaining) + 1),
+                            )
                             logger.warn(
                                 '[DDL-RATE-LIMIT] A sibling worker entered '
-                                'cooldown while %s failed. Requeued it '
-                                'without parsing or exhausting links.',
-                                item['series'],
+                                'a host cooldown while %s failed. Deferred it '
+                                'without parsing or exhausting links.', item['series'],
                             )
                         else:
                             ggc = getcomics.GC(comicid=item['comicid'], issueid=item['issueid'], oneoff=item['oneoff'])
@@ -1029,15 +1215,31 @@ def _ddl_worker(queue, link_type_failure):
                                 item['packinfo'],
                                 link_type_failure[item['id']],
                             )
-                            if retry_result and retry_result.get('transient'):
+                            if retry_result and retry_result.get('exact_member'):
+                                _finalize_exact_member_handoff(
+                                    myDB,
+                                    item,
+                                    ctrlval,
+                                    link_type_failure,
+                                )
+                            elif retry_result and retry_result.get('transient'):
                                 retry_after = retry_result.get(
                                     'retry_after', 120
                                 )
-                                _extend_rate_limit_backoff(retry_after)
+                                throttle_key = (
+                                    retry_result.get('throttle_key')
+                                    or _item_throttle_key(item)
+                                )
+                                item['_throttle_key'] = throttle_key
+                                _extend_rate_limit_backoff(
+                                    retry_after, throttle_key
+                                )
                                 myDB.upsert(
                                     'ddl_info', {'status': 'Queued'}, ctrlval
                                 )
-                                queue.put(item)
+                                _schedule_item_retry(
+                                    queue, item, retry_after
+                                )
                                 logger.warn(
                                     '[DDL-RATE-LIMIT] Release-page retry for '
                                     '%s was throttled. Requeued unchanged.',
@@ -1047,13 +1249,21 @@ def _ddl_worker(queue, link_type_failure):
                                 retry_result
                                 and retry_result.get('links_exhausted') is not None
                             ):
-                                if _rate_limit_backoff_remaining() > 0:
+                                throttle_key = _item_throttle_key(item)
+                                throttle_remaining = (
+                                    _rate_limit_backoff_remaining(throttle_key)
+                                )
+                                if throttle_remaining > 0:
                                     myDB.upsert(
                                         'ddl_info',
                                         {'status': 'Queued'},
                                         ctrlval,
                                     )
-                                    queue.put(item)
+                                    _schedule_item_retry(
+                                        queue,
+                                        item,
+                                        max(1, int(throttle_remaining) + 1),
+                                    )
                                 else:
                                     _finalize_exhausted_getcomics(
                                         myDB,
@@ -1077,6 +1287,30 @@ def _ddl_worker(queue, link_type_failure):
             time.sleep(5)
 
 
+def _finalize_exact_member_handoff(myDB, item, ctrlval, link_type_failure):
+    """Close a full-pack parent after retry routing queues an exact child."""
+    myDB.upsert(
+        'ddl_info',
+        {
+            'status': 'Superseded',
+            'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
+        },
+        ctrlval,
+    )
+    link_type_failure.pop(item['id'], None)
+    try:
+        mylar.DDL_QUEUED.remove(item['id'])
+    except ValueError:
+        pass
+    ddl_cleanup(item['id'])
+    logger.info(
+        '[DDL-REMOTE-ZIP] Closed superseded parent %s after handing '
+        'IssueID %s to an exact-member child.',
+        item['id'],
+        item['issueid'],
+    )
+
+
 def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
     """Return an exhausted GetComics item to a searchable state."""
     failures = link_type_failure.get(item['id'], [])
@@ -1094,6 +1328,21 @@ def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
         },
         ctrlval,
     )
+    from mylar import quality
+    if quality.download_failed(
+        item['issueid'], 'all download mirrors for the candidate failed', myDB
+    ):
+        link_type_failure.pop(item['id'], None)
+        try:
+            mylar.DDL_QUEUED.remove(item['id'])
+        except ValueError:
+            pass
+        ddl_cleanup(item['id'])
+        logger.info(
+            '[QUALITY-UPGRADE] Restored IssueID %s after candidate mirrors failed.',
+            item['issueid'],
+        )
+        return
     helpers.reverse_the_pack_snatch(
         item['id'],
         item['comicid'],

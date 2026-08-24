@@ -44,6 +44,7 @@ def test_finalize_exhausted_getcomics_marks_failed_and_clears_runtime_state():
         mock.patch.object(ddl.helpers, 'reverse_the_pack_snatch') as reverse,
         mock.patch.object(ddl, 'ddl_cleanup') as cleanup,
         mock.patch.object(ddl.notifiers, 'notify_operational') as notify,
+        mock.patch('mylar.quality.download_failed', return_value=False),
         mock.patch('mylar.queues.search.queue_next_wanted') as advance,
         mock.patch.object(ddl.logger, 'info'),
     ):
@@ -81,6 +82,7 @@ def test_finalize_exhausted_getcomics_tolerates_missing_runtime_entry():
         mock.patch.object(ddl.helpers, 'reverse_the_pack_snatch'),
         mock.patch.object(ddl, 'ddl_cleanup'),
         mock.patch.object(ddl.notifiers, 'notify_operational'),
+        mock.patch('mylar.quality.download_failed', return_value=False),
         mock.patch('mylar.queues.search.queue_next_wanted'),
         mock.patch.object(ddl.logger, 'info'),
     ):
@@ -90,6 +92,57 @@ def test_finalize_exhausted_getcomics_tolerates_missing_runtime_entry():
             {'id': '123'},
             {},
         )
+
+
+def test_exact_member_handoff_closes_superseded_parent():
+    database = mock.Mock()
+    failures = {'pack-1': ['GC-Media']}
+
+    with (
+        mock.patch.object(ddl.mylar, 'DDL_QUEUED', ['pack-1']),
+        mock.patch.object(ddl, 'ddl_cleanup') as cleanup,
+        mock.patch.object(ddl.logger, 'info'),
+    ):
+        ddl._finalize_exact_member_handoff(
+            database,
+            {'id': 'pack-1', 'issueid': 'issue-10'},
+            {'id': 'pack-1'},
+            failures,
+        )
+
+        assert ddl.mylar.DDL_QUEUED == []
+
+    database.upsert.assert_called_once()
+    assert database.upsert.call_args.args[1]['status'] == 'Superseded'
+    cleanup.assert_called_once_with('pack-1')
+    assert failures == {}
+
+
+def test_finalize_exhausted_upgrade_restores_without_wanted_requeue():
+    database = mock.Mock()
+    failures = {'123': ['GC-Main']}
+    with (
+        mock.patch.object(ddl.mylar, 'DDL_QUEUED', ['123']),
+        mock.patch.object(ddl.helpers, 'reverse_the_pack_snatch') as reverse,
+        mock.patch.object(ddl, 'ddl_cleanup') as cleanup,
+        mock.patch.object(ddl.notifiers, 'notify_operational') as notify,
+        mock.patch('mylar.quality.download_failed', return_value=True),
+        mock.patch('mylar.queues.search.queue_next_wanted') as advance,
+        mock.patch.object(ddl.logger, 'info'),
+    ):
+        ddl._finalize_exhausted_getcomics(
+            database,
+            {'id': '123', 'issueid': 'issue-1', 'comicid': 'comic-1'},
+            {'id': '123'},
+            failures,
+        )
+
+        assert ddl.mylar.DDL_QUEUED == []
+    cleanup.assert_called_once_with('123')
+    reverse.assert_not_called()
+    notify.assert_not_called()
+    advance.assert_not_called()
+    assert failures == {}
 
 
 def test_reverse_exhausted_pack_restores_same_snatch_batch_to_wanted():

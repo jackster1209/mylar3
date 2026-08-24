@@ -128,6 +128,32 @@ def test_issue_find_ids_prefers_non_downloaded_duplicate(monkeypatch):
     assert [issue['issueid'] for issue in result['issues']] == ['wanted-duplicate']
     assert mylar.PACK_ISSUEIDS_DONT_QUEUE == {'wanted-duplicate': 'pack-id'}
     assert info_logs == []
+
+
+def test_issue_find_ids_does_not_expand_pack_into_skipped_issues(monkeypatch):
+    rows = [
+        _pack_issue(1, 'Skipped'),
+        _pack_issue(2, 'Wanted'),
+        _pack_issue(3, 'Snatched'),
+        _pack_issue(4, 'Failed'),
+    ]
+    monkeypatch.setattr(helpers.db, 'DBConnection', lambda: _PackIssueDB(rows))
+    monkeypatch.setattr(helpers.logger, 'info', lambda *args, **kwargs: None)
+    monkeypatch.setattr(mylar, 'PACK_ISSUEIDS_DONT_QUEUE', {}, raising=False)
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(ZERO_LEVEL_N='0x', ZERO_LEVEL='0'),
+    )
+
+    result = helpers.issue_find_ids(
+        'Example', 'comic-id', '#1-4', '2', 'pack-id'
+    )
+
+    assert result['valid'] is True
+    assert [issue['issueid'] for issue in result['issues']] == [
+        'issue-2', 'issue-3', 'issue-4'
+    ]
 import tests.fixtures
 from tests.fixtures import patch_datetime, patch_time
 
@@ -689,6 +715,29 @@ def test_where_am_i(monkeypatch, expected_output, ignore_host_return, ENABLE_HTT
 # updateComicLocation
 # cleanhtml
 # checkthepub
+def test_check_file_condition_accepts_valid_sfx_rar(monkeypatch, tmp_path):
+    archive = tmp_path / 'Issue 035.cbr'
+    archive.write_bytes(b'MZP\x00stub' + helpers.magic_numbers['RAR'] + b'payload')
+
+    class RarArchive:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def testrar(self):
+            return None
+
+    monkeypatch.setattr(helpers.rarfile, 'RarFile', lambda *args, **kwargs: RarArchive())
+
+    result = helpers.check_file_condition(str(archive))
+
+    assert result == {
+        'status': True, 'type': 'RAR', 'quality': 'Good condition.'
+    }
+
+
 # annual_update
 # latestdate_fix
 # upgrade_dynamic

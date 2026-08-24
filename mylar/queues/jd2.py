@@ -10,6 +10,87 @@ from mylar import db
 from mylar.downloaders.jdownloader2 import JDownloader2
 
 
+def _record_quality_path(myDB, item, state, reason):
+    try:
+        from mylar import quality
+        quality.record_candidate_path_outcome(
+            item.get('issueid'),
+            item.get('link'),
+            state,
+            reason=reason,
+            database=myDB,
+        )
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Unable to record JD2 candidate path state: %s',
+            error,
+        )
+
+
+def _restore_primary_wanted(myDB, issueid, record_id):
+    """Return a failed primary acquisition to Wanted when no sibling is active."""
+    active = myDB.select(
+        "SELECT ID FROM ddl_info WHERE issueid=? AND ID<>? "
+        "AND status IN ('Queued', 'Downloading', 'Processing')",
+        [str(issueid), str(record_id)],
+    )
+    if active:
+        logger.info(
+            '[JD2-QUEUE] IssueID %s still has an active sibling download; '
+            'leaving its status unchanged.',
+            issueid,
+        )
+        return False
+
+    myDB.action(
+        "UPDATE issues SET Status='Wanted' "
+        "WHERE IssueID=? AND Status='Snatched'",
+        [str(issueid)],
+    )
+    myDB.action(
+        "UPDATE annuals SET Status='Wanted' "
+        "WHERE IssueID=? AND Status='Snatched'",
+        [str(issueid)],
+    )
+    logger.info(
+        '[JD2-QUEUE] Returned failed primary acquisition IssueID %s to Wanted.',
+        issueid,
+    )
+    return True
+
+
+def _finalize_failed_job(myDB, item, record_id, job_status):
+    myDB.upsert(
+        'ddl_info',
+        {
+            'status': 'Failed',
+            'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
+        },
+        {'id': record_id},
+    )
+    issueid = item.get('issueid') if isinstance(item, dict) else None
+    if not issueid:
+        return False
+    from mylar import quality
+    _record_quality_path(
+        myDB,
+        item,
+        'failed',
+        'JDownloader reported terminal failure: %s' % job_status,
+    )
+    if quality.download_failed(
+        issueid,
+        'JDownloader reported terminal failure: %s' % job_status,
+        myDB,
+    ):
+        logger.info(
+            '[QUALITY-UPGRADE] Restored IssueID %s after JD2 candidate failure.',
+            issueid,
+        )
+        return True
+    return _restore_primary_wanted(myDB, issueid, record_id)
+
+
 def jd2_queue_monitor(queue):
     jd2_client = JDownloader2()
     myDB = db.DBConnection()
@@ -137,13 +218,8 @@ def jd2_queue_monitor(queue):
 
                         if stale:
                             if myDB is not None:
-                                myDB.upsert(
-                                    'ddl_info',
-                                    {
-                                        'status': 'Failed',
-                                        'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
-                                    },
-                                    {'id': record_id},
+                                _finalize_failed_job(
+                                    myDB, item, record_id, 'job disappeared'
                                 )
                             continue
 
@@ -152,6 +228,12 @@ def jd2_queue_monitor(queue):
                         continue
 
                     if job_status in completed_states:
+                        _record_quality_path(
+                            myDB,
+                            item,
+                            'completed',
+                            'JDownloader completed the route',
+                        )
                         myDB.upsert(
                                 'ddl_info',
                                 {
@@ -198,14 +280,9 @@ def jd2_queue_monitor(queue):
                         continue
 
                     if job_status in failed_states:
-                        myDB.upsert(
-                                'ddl_info',
-                                {
-                                    'status': 'Failed',
-                                    'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
-                                },
-                                {'id': record_id},
-                            )
+                        _finalize_failed_job(
+                            myDB, item, record_id, job_status
+                        )
                         logger.warn('[JD2-QUEUE] Download %s reported failure state (%s).', job_filename, job_status)
                         continue
 

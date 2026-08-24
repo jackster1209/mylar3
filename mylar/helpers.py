@@ -2258,7 +2258,10 @@ def crc(filename):
 
     return hashlib.md5(filename).hexdigest()
 
-def issue_find_ids(ComicName, ComicID, pack, IssueNumber, pack_id):
+def issue_find_ids(
+    ComicName, ComicID, pack, IssueNumber, pack_id,
+    include_downloaded_issueid=None,
+):
 
     #logger.fdebug('pack: %s' % pack)
     myDB = db.DBConnection()
@@ -2322,11 +2325,22 @@ def issue_find_ids(ComicName, ComicID, pack, IssueNumber, pack_id):
     for iss in pack_issues:
        int_iss = issue_number_parser(str(iss)).asInt
        matching_issues = issues_by_number.get(int_iss, [])
-       xb = next(
-           (issue_row for issue_row in matching_issues
-            if issue_row['Status'] != 'Downloaded'),
-           None,
-       )
+       xb = None
+       if include_downloaded_issueid is not None:
+           xb = next(
+               (
+                   issue_row for issue_row in matching_issues
+                   if str(issue_row['IssueID'])
+                   == str(include_downloaded_issueid)
+               ),
+               None,
+           )
+       if xb is None:
+           xb = next(
+               (issue_row for issue_row in matching_issues
+                if issue_row['Status'] in ('Wanted', 'Snatched', 'Failed')),
+               None,
+           )
        if xb is None:
            if matching_issues:
                ignores.append(iss)
@@ -2345,8 +2359,11 @@ def issue_find_ids(ComicName, ComicID, pack, IssueNumber, pack_id):
 
     if ignores:
         ignored_range = '%s-%s' % (ignores[0], ignores[-1]) if len(ignores) > 1 else str(ignores[0])
-        logger.info('[%s issue(s), range %s] already exist in the pack in a Downloaded state. Mark an issue as anything '
-                    'other than Wanted if you want it included in the pack download.' % (len(ignores), ignored_range))
+        logger.info(
+            '[%s issue(s), range %s] are outside active acquisition states '
+            'and will not be claimed by this pack.'
+            % (len(ignores), ignored_range)
+        )
 
     if valid:
         for wv in write_valids:
@@ -4432,6 +4449,17 @@ magic_numbers = {
     '7Z' :  bytes([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C])
 }
 
+
+def _embedded_rar_signature(file_path, scan_bytes=4 * 1024 * 1024):
+    """Recognize a bounded self-extracting RAR wrapper."""
+    if not str(file_path).casefold().endswith(('.cbr', '.rar')):
+        return False
+    try:
+        with open(file_path, 'rb') as archive:
+            return magic_numbers['RAR'] in archive.read(scan_bytes)
+    except OSError:
+        return False
+
 def check_file_condition(file_path):
     """ Use magic numbers to confirm a file type, and do some sanity checks for quality of
         the file (CRC checks, etc.)
@@ -4467,7 +4495,10 @@ def check_file_condition(file_path):
             return {'status': False, 'type' : 'ZIP', 'quality': f'Error processing zip compressed file: {e}.'}
 
         return {'status': True, 'type' : 'ZIP', 'quality': 'Good condition.'}
-    elif header.startswith(magic_numbers['RAR']):
+    elif (
+        header.startswith(magic_numbers['RAR'])
+        or _embedded_rar_signature(file_path)
+    ):
         try:
             with rarfile.RarFile(file_path, mode='r') as rarf:
                 test_result = rarf.testrar()

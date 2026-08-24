@@ -1,3 +1,4 @@
+import io
 import queue
 
 import pytest
@@ -7,6 +8,7 @@ from unittest import mock
 
 import mylar
 from mylar import getcomics
+from mylar import helpers
 from mylar import provider_catalog
 from mylar import search_filer
 
@@ -45,6 +47,62 @@ def pack_state(last_issue=50):
     return comicinfo, packinfo
 
 
+def test_active_ddl_record_is_reused():
+    class Database:
+        @staticmethod
+        def selectone(query, args=None):
+            return SimpleNamespace(fetchone=lambda: {'status': 'Downloading'})
+
+    assert getcomics._ddl_record_is_active(Database(), 'pack-id')
+
+
+def test_active_ddl_record_does_not_block_its_own_mirror_retry():
+    class Database:
+        @staticmethod
+        def selectone(query, args=None):
+            return SimpleNamespace(fetchone=lambda: {'status': 'Downloading'})
+
+    assert not getcomics._ddl_record_is_active(
+        Database(), 'release-id', retry_record_id='release-id'
+    )
+    assert getcomics._ddl_record_is_active(
+        Database(), 'different-release', retry_record_id='release-id'
+    )
+
+
+@pytest.mark.unit
+def test_quality_pack_can_include_only_requested_downloaded_issue(monkeypatch):
+    class Database:
+        @staticmethod
+        def select(query, args=None):
+            return [
+                {
+                    'IssueID': 'wanted-upgrade', 'Int_IssueNumber': 5000,
+                    'Issue_Number': '5', 'IssueDate': '2003-01-01',
+                    'ReleaseDate': '2003-01-01', 'Status': 'Downloaded',
+                },
+                {
+                    'IssueID': 'other-downloaded', 'Int_IssueNumber': 6000,
+                    'Issue_Number': '6', 'IssueDate': '2003-02-01',
+                    'ReleaseDate': '2003-02-01', 'Status': 'Downloaded',
+                },
+            ]
+
+    monkeypatch.setattr(helpers.db, 'DBConnection', lambda: Database())
+    monkeypatch.setattr(
+        helpers, 'issue_number_parser',
+        lambda value: SimpleNamespace(asInt=int(value) * 1000),
+    )
+
+    result = helpers.issue_find_ids(
+        'Gotham Central', '10', '#1 - 40', '5', 'pack-id',
+        include_downloaded_issueid='wanted-upgrade',
+    )
+
+    assert result['valid'] is True
+    assert [row['issueid'] for row in result['issues']] == ['wanted-upgrade']
+
+
 @pytest.mark.unit
 def test_getcomics_release_labels_use_canonical_queue_link_types():
     assert {
@@ -80,11 +138,609 @@ def test_getcomics_release_labels_use_canonical_queue_link_types():
 
 
 @pytest.mark.unit
+def test_read_online_section_boundary_is_case_insensitive():
+    soup = BeautifulSoup(
+        '<a title="READ ONLINE">READ ONLINE</a>', 'html.parser'
+    )
+
+    assert getcomics._is_read_online_anchor(soup.a) is True
+
+
+@pytest.mark.unit
 def test_jdownloader_only_mirrors_are_not_sent_to_native_ddl():
     assert getcomics.queueable_link_type('PixelDrain') is True
     assert getcomics.queueable_link_type('TeraBox') is False
     assert getcomics.queueable_link_type('TeraBox', jd2_available=True) is True
+    assert getcomics.jdownloader_required('TeraBox') is True
+    assert getcomics.jdownloader_required('MediaFire') is False
+    assert getcomics.jdownloader_required('Unrecognized Host') is False
+    assert getcomics.jdownloader_fallback('MediaFire') is False
+    assert getcomics.jdownloader_fallback('MediaFire', 'GC-Pixel') is False
+    assert getcomics.jdownloader_fallback('Mega', 'GC-Media') is False
+    assert getcomics.jdownloader_fallback('PixelDrain', 'GC-Media') is False
+
+
+def test_authenticated_official_cli_makes_terabox_native(monkeypatch):
+    monkeypatch.setattr(getcomics, 'terabox_native_available', lambda: True)
+
+    assert getcomics.queueable_link_type('TeraBox') is True
+    assert getcomics.jdownloader_required('TeraBox') is False
     assert getcomics._jd2_priority_key('DataNodes') == 'datanodes'
+
+
+def test_quality_upgrade_prefers_authorized_native_terabox(monkeypatch):
+    monkeypatch.setattr(getcomics, 'terabox_native_available', lambda: True)
+    links = [
+        {'site': 'pixeldrain', 'links': 'https://gc/pixel'},
+        {'site': 'terabox', 'links': 'https://gc/tera'},
+    ]
+
+    assert getcomics._native_terabox_quality_candidate(
+        links, quality_upgrade=True
+    ) == links[1]
+
+
+def test_quality_selection_merges_probed_native_paths(monkeypatch):
+    from mylar import quality
+
+    monkeypatch.setattr(
+        quality, 'active_upgrade',
+        lambda issueid: {'candidate_url': 'https://getcomics.org/release/'},
+    )
+    monkeypatch.setattr(
+        quality, 'candidate_paths',
+        lambda issueid, candidate_url: [
+            {
+                'host': 'download now', 'link_type': 'GC-Main',
+                'wrapper_url': 'https://gc/main', 'native_supported': 1,
+                'availability_state': 'advertised',
+                'download_state': 'failed', 'variant': 'normal',
+                'advertised_size': '210 MB',
+            },
+            {
+                'host': 'terabox', 'link_type': 'GC-Terabox',
+                'wrapper_url': 'https://gc/tera', 'native_supported': 1,
+                'availability_state': 'available',
+                'download_state': 'untried', 'variant': 'normal',
+                'advertised_size': '210 MB',
+            },
+            {
+                'host': 'pixeldrain', 'link_type': 'GC-Pixel',
+                'wrapper_url': 'https://gc/related', 'native_supported': 1,
+                'availability_state': 'advertised',
+                'download_state': 'untried', 'variant': 'normal',
+                'advertised_size': '1.2 GB',
+            },
+        ],
+    )
+
+    links = getcomics._known_quality_candidate_links(
+        '231663', 'https://getcomics.info/?p=343499',
+        'Guarding the Globe #1 - 6',
+    )
+
+    assert [link['site'] for link in links] == ['terabox']
+    assert links[0]['links'] == 'https://gc/tera'
+    assert links[0]['quality_probed'] is True
+
+
+def test_pack_download_year_filter_rejects_explicit_wrong_volume_year():
+    links = [
+        {'site': 'terabox', 'year': '2013'},
+        {'site': 'pixeldrain', 'year': '2011-2012'},
+        {'site': 'download now', 'year': None},
+    ]
+
+    assert getcomics._matching_download_years(links, {'2012'}) == links[1:]
+
+
+def test_pack_download_year_filter_accepts_series_start_year():
+    links = [
+        {'year': '2010', 'site': 'download now'},
+        {'year': '2012', 'site': 'download now'},
+    ]
+
+    expected_years = {'2011', '2010'}
+
+    assert getcomics._matching_download_years(links, expected_years) == links[:1]
+
+
+def test_normal_download_does_not_override_host_priority_with_terabox(
+    monkeypatch,
+):
+    monkeypatch.setattr(getcomics, 'terabox_native_available', lambda: True)
+    links = [{'site': 'terabox', 'links': 'https://gc/tera'}]
+
+    assert getcomics._native_terabox_quality_candidate(
+        links, quality_upgrade=False
+    ) is None
+
+
+@pytest.mark.unit
+def test_quality_upgrade_keeps_hd_digital_across_mirror_retries():
+    downloads = [
+        {'site_type': 'HD-Digital:pixeldrain', 'site': 'pixeldrain'},
+        {'site_type': 'HD-Digital:mediafire', 'site': 'mediafire'},
+        {'site_type': 'SD-Digital:mediafire', 'site': 'mediafire'},
+        {'site_type': 'HD-Upscaled:mega', 'site': 'mega'},
+    ]
+
+    selected, variant = getcomics._quality_upgrade_downloads(downloads)
+
+    assert variant == 'HD-Digital'
+    assert [item['site'] for item in selected] == ['pixeldrain', 'mediafire']
+
+
+@pytest.mark.unit
+def test_wanted_quality_preference_beats_host_priority():
+    downloads = [
+        {
+            'site_type': 'normal:pixeldrain', 'site': 'pixeldrain',
+            'release_group': 'normal',
+        },
+        {
+            'site_type': 'HD-Digital:mediafire', 'site': 'mediafire',
+            'release_group': 'HD-Digital',
+        },
+        {
+            'site_type': 'SD-Digital:pixeldrain', 'site': 'pixeldrain',
+            'release_group': 'SD-Digital',
+        },
+    ]
+
+    selected, variant = getcomics._quality_first_wanted_downloads(
+        downloads, prefer_quality=True
+    )
+
+    assert variant == 'HD-Digital'
+    assert selected == downloads[1:2]
+
+
+@pytest.mark.unit
+def test_wanted_quality_preference_uses_native_hd_before_ai_upscale():
+    downloads = [
+        {
+            'site_type': 'HD-Upscaled:pixeldrain', 'site': 'pixeldrain',
+            'release_group': 'HD-Upscaled',
+        },
+        {
+            'site_type': 'HD-Digital:mega', 'site': 'mega',
+            'release_group': 'HD-Digital',
+        },
+    ]
+
+    selected, variant = getcomics._quality_first_wanted_downloads(
+        downloads, prefer_quality=True
+    )
+
+    assert variant == 'HD-Digital'
+    assert selected == downloads[1:]
+
+
+@pytest.mark.unit
+def test_wanted_quality_preference_can_preserve_legacy_host_order():
+    downloads = [
+        {'site_type': 'normal:pixeldrain', 'site': 'pixeldrain'},
+        {'site_type': 'HD-Digital:mediafire', 'site': 'mediafire'},
+    ]
+
+    assert getcomics._quality_first_wanted_downloads(
+        downloads, prefer_quality=False
+    ) == (downloads, None)
+
+
+@pytest.mark.unit
+def test_wanted_quality_mirror_uses_host_order_after_quality_ranking():
+    downloads = [
+        {'site_type': 'HD-Digital:mega', 'site': 'mega'},
+        {'site_type': 'HD-Digital:mediafire', 'site': 'mediafire'},
+        {'site_type': 'HD-Digital:mirror download',
+         'site': 'mirror download'},
+    ]
+
+    assert getcomics._preferred_download_host(
+        downloads, ['pixeldrain', 'main', 'mediafire', 'mega']
+    ) == downloads[2]
+
+
+@pytest.mark.unit
+def test_quality_upgrade_allows_unlabelled_but_refuses_sd_or_upscaled_only():
+    normal = [{'site_type': 'normal:pixeldrain', 'site': 'pixeldrain'}]
+    lower = [
+        {'site_type': 'SD-Digital:mediafire', 'site': 'mediafire'},
+        {'site_type': 'HD-Upscaled:mega', 'site': 'mega'},
+    ]
+
+    assert getcomics._quality_upgrade_downloads(normal) == (normal, 'normal')
+    assert getcomics._quality_upgrade_downloads(lower) == ([], None)
+
+
+@pytest.mark.unit
+def test_quality_upgrade_allows_upscaled_when_explicitly_enabled():
+    downloads = [
+        {'site_type': 'SD-Digital:mediafire', 'site': 'mediafire'},
+        {'site_type': 'HD-Upscaled:mega', 'site': 'mega'},
+        {'site_type': 'HD-Upscaled:pixeldrain', 'site': 'pixeldrain'},
+    ]
+
+    selected, variant = getcomics._quality_upgrade_downloads(
+        downloads, allow_ai_upscaled=True
+    )
+
+    assert variant == 'HD-Upscaled'
+    assert [item['site'] for item in selected] == ['mega', 'pixeldrain']
+
+
+@pytest.mark.unit
+def test_quality_upgrade_keeps_only_largest_repeated_release_group():
+    larger = [
+        {
+            'site_type': 'normal:datanodes', 'site': 'datanodes',
+            'size': '51 MB', 'release_group': 'normal',
+        },
+        {
+            'site_type': 'normal:vikingfile', 'site': 'vikingfile',
+            'size': '51 MB', 'release_group': 'normal',
+        },
+    ]
+    smaller = [
+        {
+            'site_type': 'normal:rootz', 'site': 'rootz',
+            'size': '20 MB', 'release_group': 'normal#2',
+        },
+    ]
+
+    selected, variant = getcomics._quality_upgrade_downloads(larger + smaller)
+
+    assert variant == 'normal'
+    assert selected == larger
+
+
+@pytest.mark.unit
+def test_quality_upgrade_does_not_fall_through_to_unrelated_page_section():
+    verified_issue = [
+        {
+            'site_type': 'normal:terabox', 'site': 'terabox',
+            'size': '55 MB', 'release_group': 'normal',
+            'quality_probed': True,
+        },
+        {
+            'site_type': 'normal:pixeldrain', 'site': 'pixeldrain',
+            'size': '55 MB', 'release_group': 'normal',
+            'quality_probed': True,
+        },
+    ]
+    unrelated_old_pack = [{
+        'site_type': 'normal:pixeldrain', 'site': 'pixeldrain',
+        'size': '1.2 GB', 'release_group': 'normal#2',
+    }]
+
+    selected, variant = getcomics._quality_upgrade_downloads(
+        verified_issue + unrelated_old_pack
+    )
+
+    assert variant == 'normal'
+    assert selected == verified_issue
+
+
+@pytest.mark.unit
+def test_repeated_release_sections_keep_canonical_variant_and_distinct_options(monkeypatch):
+    sections = {}
+    first = getcomics._new_release_section(sections, 'normal', 'Example #12')
+    second = getcomics._new_release_section(sections, 'normal', 'Example #12')
+    sections[first].update({
+        'size': '51 MB',
+        'links': [{'site': 'datanodes', 'size': '51 MB'}],
+    })
+    sections[second].update({
+        'size': '20 MB',
+        'links': [{'site': 'rootz', 'size': '20 MB'}],
+    })
+    recorded = {}
+    monkeypatch.setattr(
+        'mylar.quality.record_candidate_options',
+        lambda issueid, url, options, paths=None: recorded.update(
+            options=options, paths=paths
+        ),
+    )
+
+    getcomics._record_quality_options('123', 'https://example.test/12', sections)
+
+    assert list(sections) == ['normal', 'normal#2']
+    assert recorded['options'] == [
+        {'variant': 'normal', 'size': '51 MB', 'hosts': ['datanodes']},
+        {'variant': 'normal', 'size': '20 MB', 'hosts': ['rootz']},
+    ]
+    assert [path['host'] for path in recorded['paths']] == [
+        'datanodes', 'rootz'
+    ]
+
+
+@pytest.mark.unit
+def test_quality_pack_options_share_one_verified_issue_range(monkeypatch):
+    sections = {
+        'normal': {
+            'links': [{
+                'site': 'download now', 'series': 'The Ultimates',
+                'issues': '#1 - 13', 'year': '2002-2004',
+                'links': 'https://getcomics.org/dls/example',
+            }],
+        },
+    }
+    shared = {}
+    monkeypatch.setattr(
+        'mylar.quality.record_candidate_options', lambda *args, **kwargs: True
+    )
+    monkeypatch.setattr(
+        'mylar.quality.record_pack_candidate_siblings',
+        lambda *args, **kwargs: shared.update(args=args),
+    )
+
+    getcomics._record_quality_options(
+        '120092', 'https://getcomics.info/?p=49819', sections,
+        pack=True,
+        comicinfo=[{'ComicName': 'The Ultimates', 'IssueNumber': '7'}],
+    )
+
+    assert shared['args'] == (
+        '120092', 'https://getcomics.info/?p=49819',
+        'The Ultimates #1 - 13 (2002-2004)', 1, 13,
+    )
+
+
+@pytest.mark.unit
+def test_release_path_inspection_keeps_native_and_live_terabox_distinct():
+    release_html = '''
+      <p style="text-align: center;">Example HD-Digital |
+        Language: English | Year: 2026 | Size: 84 MB</p>
+      <p style="text-align: center;"><div class="aio-pulse">
+        <a title="PIXELDRAIN" href="https://getcomics.info/pixel">PixelDrain</a>
+      </div></p>
+      <p style="text-align: center;"><div class="aio-pulse">
+        <a title="TERABOX" href="https://getcomics.info/tera">TeraBox</a>
+      </div></p>
+    '''
+
+    class Response:
+        def __init__(self, url, text, status=200):
+            self.url = url
+            self.text = text
+            self.status_code = status
+            self.encoding = 'utf-8'
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(self.status_code)
+
+        def iter_content(self, chunk_size=None):
+            yield self.text.encode()
+
+        def close(self):
+            pass
+
+    class Session:
+        def get(self, url, **kwargs):
+            if url == 'https://getcomics.org/example/':
+                return Response(url, release_html)
+            assert url == 'https://getcomics.info/tera'
+            return Response(
+                'https://www.terabox.com/sharing/link?surl=abc',
+                '<title>Example 001 (2026) (Digital).cbz</title>',
+            )
+
+    result = getcomics.inspect_release_paths(
+        'https://getcomics.org/example/', session=Session()
+    )
+
+    assert result['success'] is True
+    assert [path['link_type'] for path in result['paths']] == [
+        'GC-Pixel', 'GC-Terabox'
+    ]
+    native, terabox = result['paths']
+    assert native['native_supported'] is True
+    assert native['availability_state'] == 'advertised'
+    assert native['variant'] == 'HD-Digital'
+    assert native['size'] == '84 MB'
+    assert terabox['native_supported'] is False
+    assert terabox['availability_state'] == 'live'
+    assert terabox['target_host'] == 'www.terabox.com'
+
+
+@pytest.mark.unit
+def test_release_path_inspection_scopes_split_pack_sizes_per_section():
+    release_html = '''
+      <p><strong>Example (Part 1)</strong> | <strong>Language:</strong>
+        English | <strong>Year:</strong> 2026 | <strong>Size:</strong> 1.5 GB</p>
+      <p><div class="aio-pulse"><a title="DOWNLOAD NOW"
+        href="https://getcomics.info/part1-main">Download Now</a></div>
+      <p><div class="aio-pulse"><a title="MIRROR DOWNLOAD"
+        href="https://getcomics.info/part1-mirror">Mirror Download</a></div>
+      <p><div class="aio-pulse"><a title="MEGA"
+        href="https://getcomics.info/part1-mega">Mega Link</a></div>
+      <p><strong>Example (Part 2)</strong> | <strong>Language:</strong>
+        English | <strong>Year:</strong> 2026 | <strong>Size:</strong> 1.2 GB</p>
+      <p><div class="aio-pulse"><a title="DOWNLOAD NOW"
+        href="https://getcomics.info/part2-main">Download Now</a></div>
+      <p><div class="aio-pulse"><a title="MIRROR DOWNLOAD"
+        href="https://getcomics.info/part2-mirror">Mirror Download</a></div>
+      <p><div class="aio-pulse"><a title="MEGA"
+        href="https://getcomics.info/part2-mega">Mega Link</a></div>
+    '''
+
+    class Response:
+        status_code = 200
+        encoding = 'utf-8'
+        text = release_html
+
+        def iter_content(self, chunk_size=None):
+            yield self.text.encode()
+
+        def close(self):
+            pass
+
+    class Session:
+        def get(self, _url, **_kwargs):
+            return Response()
+
+    result = getcomics.inspect_release_paths(
+        'https://getcomics.org/example/', session=Session()
+    )
+
+    assert [path['size'] for path in result['paths']] == [
+        '1.5 GB', '1.5 GB', '1.5 GB', '1.2 GB', '1.2 GB', '1.2 GB',
+    ]
+    assert result['paths'][0]['release_section']
+    assert len({path['release_section'] for path in result['paths'][:3]}) == 1
+    assert len({path['release_section'] for path in result['paths'][3:]}) == 1
+    assert result['paths'][0]['release_section'] != result['paths'][3]['release_section']
+
+
+def test_release_path_inspection_bounds_slow_page_reads(monkeypatch):
+    class Response:
+        status_code = 200
+        encoding = 'utf-8'
+
+        def iter_content(self, chunk_size=None):
+            assert chunk_size == 64 * 1024
+            yield b'x' * chunk_size
+
+        def close(self):
+            pass
+
+    class Session:
+        def get(self, _url, **kwargs):
+            assert kwargs['stream'] is True
+            assert kwargs['timeout'] == (20, 20)
+            return Response()
+
+    ticks = iter((0.0, 41.0))
+    monkeypatch.setattr(getcomics.time, 'monotonic', lambda: next(ticks))
+
+    result = getcomics.inspect_release_paths(
+        'https://getcomics.org/example/', session=Session()
+    )
+
+    assert result['status'] == 'temporary'
+    assert result['paths'] == []
+    assert 'bounded read time' in result['reason']
+
+
+@pytest.mark.unit
+def test_quality_candidate_url_is_prioritized_without_hiding_alternatives():
+    candidates = [
+        {'entry': {'link': 'https://example.test/new'}},
+        {'entry': {'link': 'https://example.test/older'}},
+    ]
+
+    ordered = getcomics._prefer_release_url(
+        candidates, 'https://example.test/older/'
+    )
+
+    assert ordered == [candidates[1], candidates[0]]
+
+
+@pytest.mark.unit
+def test_quality_candidate_pack_reuses_exact_page_without_provider_search():
+    provider = object.__new__(getcomics.GC)
+    provider.query = {
+        'comicname': 'Gotham Central', 'issue': '31', 'year': '2005'
+    }
+    provider.url = 'https://getcomics.org'
+    provider.pack_receipts = []
+    candidate = {
+        'candidate_title': 'gotham central 1 40 free download',
+        'candidate_url': (
+            'https://getcomics.org/dc/gotham-central-1-40-free-download/'
+        ),
+        'created_at': '2026-08-20T16:15:35+00:00',
+    }
+
+    results = list(provider.quality_candidate_results({}, candidate))
+
+    assert len(results) == 1
+    assert results[0]['link'] == candidate['candidate_url']
+    assert results[0]['pack'] is True
+    assert results[0]['series'] == 'gotham central'
+    assert results[0]['issues'] == '#1 - 40'
+
+
+@pytest.mark.unit
+def test_quality_candidate_scopes_disjoint_pack_to_requested_range():
+    provider = object.__new__(getcomics.GC)
+    provider.query = {
+        'comicname': 'Fantastic Four', 'issue': '601', 'year': '2012'
+    }
+    provider.url = 'https://getcomics.org'
+    provider.pack_receipts = []
+    candidate = {
+        'candidate_title': (
+            'fantastic four vol 3 1 70 500 611 annuals #1998 (2012)'
+        ),
+        'candidate_url': (
+            'https://getcomics.org/marvel/'
+            'fantastic-four-vol-3-1-70-500-611-annuals-1998-2012/'
+        ),
+        'created_at': '2026-08-20T16:15:35+00:00',
+    }
+
+    results = list(provider.quality_candidate_results({}, candidate))
+
+    assert len(results) == 1
+    assert results[0]['link'] == candidate['candidate_url']
+    assert results[0]['pack'] is True
+    assert results[0]['series'] == 'fantastic four'
+    assert results[0]['volume'] == '3'
+    assert results[0]['issues'] == '#500 - 611'
+
+
+@pytest.mark.unit
+def test_quality_candidate_refuses_non_getcomics_host():
+    provider = object.__new__(getcomics.GC)
+    provider.query = {'comicname': 'Example', 'issue': '7', 'year': '2024'}
+    provider.url = 'https://getcomics.org'
+    provider.pack_receipts = []
+    candidate = {
+        'candidate_title': 'Example #1-10',
+        'candidate_url': 'https://evil.example/example-1-10/',
+        'created_at': '2026-08-20T16:15:35+00:00',
+    }
+
+    assert list(provider.quality_candidate_results({}, candidate)) == []
+
+
+@pytest.mark.unit
+def test_quality_candidate_accepts_official_alternate_getcomics_host():
+    provider = object.__new__(getcomics.GC)
+    provider.query = {'comicname': 'Friday', 'issue': '8', 'year': '2023'}
+    provider.url = 'https://getcomics.org'
+    provider.pack_receipts = []
+    candidate = {
+        'candidate_title': 'Friday #1 - 9 (2020-2024)',
+        'candidate_url': 'https://getcomics.info/?p=278333',
+        'created_at': '2026-08-20T16:15:35+00:00',
+    }
+
+    results = list(provider.quality_candidate_results({}, candidate))
+
+    assert len(results) == 1
+    assert results[0]['link'] == candidate['candidate_url']
+    assert results[0]['pack'] is True
+    assert results[0]['issues'] == '#1 - 9'
+
+
+@pytest.mark.unit
+def test_quality_candidate_refuses_http_on_official_host():
+    provider = object.__new__(getcomics.GC)
+    provider.query = {'comicname': 'Example', 'issue': '7', 'year': '2024'}
+    provider.url = 'https://getcomics.org'
+    provider.pack_receipts = []
+    candidate = {
+        'candidate_title': 'Example #1-10',
+        'candidate_url': 'http://getcomics.info/?p=123',
+        'created_at': '2026-08-20T16:15:35+00:00',
+    }
+
+    assert list(provider.quality_candidate_results({}, candidate)) == []
 
 
 @pytest.mark.unit
@@ -208,6 +864,50 @@ def test_weekly_result_returns_issue_page_without_inspecting_pack():
 
 
 @pytest.mark.unit
+def test_weekly_annual_without_number_uses_archive_after_page_exhausted():
+    weekly_url = (
+        'https://getcomics.org/other-comics/2023-12-27-weekly-pack/'
+    )
+    response = mock.Mock(
+        status_code=200,
+        text='''
+        <html><head>
+          <meta property="og:url" content="%s">
+          <meta property="og:title" content="2023.12.27 Weekly Pack - GetComics">
+        </head><body class="postid-12345">
+          <h3>JPG</h3><ul><li>2023.12.27 DC Week (1.8 GB):
+            <a href="https://getcomics.org/dls/pack">PIXELDRAIN</a>
+          </li><li>2023.12.27 DC Week (WebP) (337 MB):
+            <a href="https://getcomics.org/dls/webp-pack">PIXELDRAIN</a>
+          </li></ul>
+          <h3>DC COMICS:</h3><ul><li>Action Comics 2023 Annual :
+            <a href="https://getcomics.org/dc/wrong-page/">Download</a>
+          </li></ul>
+        </body></html>
+        ''' % weekly_url,
+    )
+    client = object.__new__(getcomics.GC)
+    client.query = {
+        'comicname': 'Action Comics 2023 Annual',
+        'issue': '1',
+        'year': '2023',
+    }
+    client.url = 'https://getcomics.org'
+    client.headers = {}
+    client.session = mock.Mock()
+    client.session.get.return_value = response
+
+    results = list(client.weekly_pack_results(
+        {'StoreDate': '2023-12-26'}, prefer_archive=True
+    ))
+
+    assert len(results) == 1
+    assert results[0]['weekly_pack'] is True
+    assert results[0]['filename'] == 'Action Comics 2023 Annual'
+    assert results[0]['link'] == weekly_url
+
+
+@pytest.mark.unit
 def test_catalog_result_handles_provider_year_inside_annual_title(monkeypatch):
     monkeypatch.setattr(
         provider_catalog,
@@ -241,6 +941,272 @@ def test_catalog_result_handles_provider_year_inside_annual_title(monkeypatch):
     assert results[0]['link'].endswith(
         '/superman-2026-annual-year-one-thousand-1-2026/'
     )
+
+
+@pytest.mark.unit
+def test_catalog_result_restores_decimal_punctuation_in_legacy_slug(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        provider_catalog,
+        'get_getcomics_candidates',
+        lambda year: [{
+            'source_url': (
+                'https://getcomics.org/marvel/amazing-spider-man-1-5/'
+            ),
+            'title': 'amazing spider man 1 5',
+            'published_date': '2016-05-25',
+            'category': 'marvel',
+        }],
+    )
+    client = object.__new__(getcomics.GC)
+    client.url = 'https://getcomics.org'
+    client.query = {
+        'comicname': 'The Amazing Spider-Man',
+        'issue': '1.5',
+        'year': '2014',
+    }
+    client.oneoff = False
+    client.title_oneoff = False
+    client.pack_receipts = []
+
+    results = list(client.catalog_results({'booktype': 'Print'}))
+
+    assert len(results) == 1
+    assert results[0]['title'] == 'The Amazing Spider-Man #1.5 (2014)'
+    assert results[0]['issues'] == '1.5'
+    assert results[0]['year'] == '2014'
+
+
+@pytest.mark.unit
+def test_catalog_collection_inspects_exact_series_bounded_range(monkeypatch):
+    source = 'https://getcomics.org/other-comics/blacksad-collection/'
+    monkeypatch.setattr(
+        provider_catalog,
+        'get_getcomics_series_candidates',
+        lambda series: [
+            {
+                'source_url': source,
+                'title': 'blacksad collection',
+                'published_date': '2025-05-24',
+                'category': 'other-comics',
+            },
+            {
+                'source_url': 'https://getcomics.org/other-comics/not-blacksad/',
+                'title': 'Blacksad Stories Collection',
+                'published_date': '2025-05-24',
+                'category': 'other-comics',
+            },
+        ],
+    )
+    response = mock.Mock(
+        status_code=200,
+        text=f'''<html><head>
+        <meta property="og:url" content="{source}">
+        </head><body class="postid-22472">
+          <p><strong>Blacksad Vol. 1 - 5</strong>
+            Language: English | Year: 2000-2010 | Size: 180 MB</p>
+          <p><a href="https://getcomics.org/dls/blacksad">Download Now</a>
+             <a href="https://getcomics.org/dls/blacksad-mirror">MEGA</a></p>
+        </body></html>''',
+    )
+    client = object.__new__(getcomics.GC)
+    client.url = 'https://getcomics.org'
+    client.query = {'comicname': 'Blacksad', 'issue': '2', 'year': '2000'}
+    client.headers = {}
+    client.session = mock.Mock()
+    client.session.get.return_value = response
+    client.jd2 = None
+
+    results = list(client.catalog_collection_results({
+        'allow_packs': True,
+        'IssueNumber': '2',
+    }))
+
+    assert len(results) == 1
+    assert results[0]['catalog_collection'] is True
+    assert results[0]['series'] == 'Blacksad'
+    assert results[0]['issues'] == '#1 - 5'
+    assert results[0]['link'] == source
+    client.session.get.assert_called_once()
+
+
+@pytest.mark.unit
+def test_catalog_collection_prefers_issue_run_over_overlapping_volumes(
+    monkeypatch,
+):
+    source = (
+        'https://getcomics.org/other-comics/'
+        'y-the-last-man-1-60-volume-1-10-extras-free-download/'
+    )
+    monkeypatch.setattr(
+        provider_catalog,
+        'get_getcomics_series_candidates',
+        lambda series: [{
+            'source_url': source,
+            'title': (
+                'y the last man 1 60 volume 1 10 extras free download'
+            ),
+            'published_date': '2025-05-04',
+            'category': 'other-comics',
+        }],
+    )
+    response = mock.Mock(
+        status_code=200,
+        text=f'''<html><head>
+        <meta property="og:url" content="{source}">
+        </head><body class="postid-1952">
+          <p><strong>Y - The Last Man #1 - 60 (2003-2008)</strong>
+            Language: English | Year: 2003-2008 | Size: 582 MB</p>
+          <p><a href="https://getcomics.org/dls/issues">Download Now</a></p>
+          <p><strong>Y - The Last Man - Volume 1 - 10 (2003-2008)</strong>
+            Language: English | Year: 2003-2008 | Size: 1.4 GB</p>
+          <p><a href="https://getcomics.org/dls/volumes">Download Now</a></p>
+        </body></html>''',
+    )
+    client = object.__new__(getcomics.GC)
+    client.url = 'https://getcomics.org'
+    client.query = {
+        'comicname': 'Y: The Last Man', 'issue': '4', 'year': '2002',
+    }
+    client.headers = {}
+    client.session = mock.Mock()
+    client.session.get.return_value = response
+    client.jd2 = None
+
+    results = list(client.catalog_collection_results({
+        'allow_packs': True,
+        'IssueNumber': '4',
+    }))
+
+    assert len(results) == 1
+    assert results[0]['issues'] == '#1 - 60'
+    assert results[0]['catalog_collection'] is True
+
+
+@pytest.mark.unit
+def test_catalog_collection_prefers_narrow_subrange_over_whole_run(
+    monkeypatch,
+):
+    source = 'https://getcomics.org/marvel/wolverine-vol-3-1-90-annuals/'
+    monkeypatch.setattr(
+        provider_catalog,
+        'get_getcomics_series_candidates',
+        lambda series: [{
+            'source_url': source,
+            'title': 'wolverine vol 3 1 90 annuals',
+            'published_date': '2019-08-09',
+            'category': 'marvel',
+        }],
+    )
+    monkeypatch.setattr(
+        getcomics,
+        '_parse_legacy_issue_pack_links',
+        lambda *args, **kwargs: [
+            {
+                'series': 'Wolverine #31 - 50',
+                'site': 'download now',
+                'year': '2005-2007',
+                'issues': '#31 - 50',
+                'size': '505 MB',
+                'links': 'https://getcomics.org/dls/wolverine-31-50',
+                'pack': True,
+            },
+            {
+                'series': 'Wolverine Vol. 3 #1 - 90 + Annuals',
+                'site': 'download now',
+                'year': None,
+                'issues': '#1 - 90',
+                'size': '1.1 GB',
+                'links': 'https://getcomics.org/dls/wolverine-1-90',
+                'pack': True,
+            },
+        ],
+    )
+    response = mock.Mock(
+        status_code=200,
+        text=f'''<html><head>
+        <meta property="og:url" content="{source}">
+        </head><body class="postid-7199"></body></html>''',
+    )
+    client = object.__new__(getcomics.GC)
+    client.url = 'https://getcomics.org'
+    client.query = {'comicname': 'Wolverine', 'issue': '40', 'year': '2006'}
+    client.headers = {}
+    client.session = mock.Mock()
+    client.session.get.return_value = response
+    client.jd2 = None
+
+    results = list(client.catalog_collection_results({
+        'allow_packs': True,
+        'IssueNumber': '40',
+    }))
+
+    assert len(results) == 1
+    assert results[0]['issues'] == '#31 - 50'
+    assert results[0]['size'] == '505 MB'
+
+
+@pytest.mark.unit
+def test_split_pack_selector_prefers_unique_narrowest_range():
+    mirrors = [
+        {
+            'series': 'Wolverine #31 - 50',
+            'issues': '#31 - 50',
+            'year': '2005-2007',
+            'links': 'https://example.test/wolverine-31-50-main',
+        },
+        {
+            'series': 'Wolverine #31 - 50',
+            'issues': '#31 - 50',
+            'year': '2005-2007',
+            'links': 'https://example.test/wolverine-31-50-mirror',
+        },
+        {
+            'series': 'Wolverine Vol. 3 #1 - 90 + Annuals',
+            'issues': '#1 - 90',
+            'year': None,
+            'links': 'https://example.test/wolverine-1-90',
+        },
+    ]
+
+    selected = getcomics._select_pack_download(
+        mirrors, '40', 'Wolverine'
+    )
+
+    assert selected['issues'] == '#31 - 50'
+
+
+@pytest.mark.unit
+def test_catalog_collection_title_requires_exact_series():
+    assert getcomics._catalog_collection_title_matches(
+        'Blacksad (Collection) (2000-2010)', 'Blacksad'
+    ) is True
+    assert getcomics._catalog_collection_title_matches(
+        'Blacksad the Collected Stories (2020)', 'Blacksad'
+    ) is True
+    assert getcomics._catalog_collection_title_matches(
+        'Blacksad Stories Collection', 'Blacksad'
+    ) is False
+    assert getcomics._catalog_collection_title_matches(
+        'Y The Last Man 1 60 Volume 1 10 Extras Free Download',
+        'Y: The Last Man',
+    ) is True
+    assert getcomics._catalog_collection_title_matches(
+        'Wolverine Vol 3 1 90 Annuals', 'Wolverine'
+    ) is True
+    assert getcomics._catalog_collection_title_matches(
+        'Wolverine #25 (2026)', 'Wolverine'
+    ) is False
+    assert getcomics._catalog_collection_title_matches(
+        'Y The Last Man Omnibus Fan Made 2019', 'Y: The Last Man'
+    ) is False
+    assert getcomics._catalog_collection_title_matches(
+        'Y The Last Man Book 1 5 2014 2015', 'Y: The Last Man'
+    ) is False
+    assert getcomics._catalog_collection_title_matches(
+        'Y The Last Man Stories 1 60', 'Y: The Last Man'
+    ) is False
 
 
 def _release_candidate(link, pack=False):
@@ -964,6 +1930,193 @@ def test_direct_download_ranges_are_bounded_and_contiguous():
     ]
 
 
+def test_parallel_range_batches_append_only_complete_ordered_data(
+    tmp_path, monkeypatch,
+):
+    payload = bytes(range(100))
+
+    class Response:
+        status_code = 206
+
+        def __init__(self, start, end):
+            self.headers = {
+                'Content-Range': 'bytes %s-%s/%s'
+                % (start, end, len(payload)),
+            }
+            self.start = start
+            self.end = end
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_content(self, chunk_size=None):
+            yield payload[self.start:self.end + 1]
+
+    class Session:
+        cookies = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def get(self, _link, headers=None, **_kwargs):
+            start, end = map(
+                int, headers['Range'].removeprefix('bytes=').split('-')
+            )
+            return Response(start, end)
+
+    monkeypatch.setattr(getcomics.requests, 'Session', Session)
+    destination = tmp_path / 'archive.zip'
+    destination.write_bytes(payload[:20])
+
+    written = getcomics._write_parallel_range_batches(
+        Session(), 'https://one.comicfiles.ru/archive.zip', {},
+        str(destination), 20, len(payload), workers=4, segment_size=10,
+    )
+
+    assert written == 80
+    assert destination.read_bytes() == payload
+    assert not list(tmp_path.glob('*.range-*.part'))
+
+
+def test_direct_download_parallel_workers_are_bounded(monkeypatch):
+    monkeypatch.delenv('MYLAR_CDN_SEGMENTS', raising=False)
+    assert getcomics._direct_download_parallel_workers() == 2
+
+    monkeypatch.setenv('MYLAR_CDN_SEGMENTS', '100')
+    assert getcomics._direct_download_parallel_workers() == 2
+
+    monkeypatch.setenv('MYLAR_CDN_SEGMENTS', '2')
+    assert getcomics._direct_download_parallel_workers() == 2
+
+    monkeypatch.setenv('MYLAR_CDN_SEGMENTS', 'invalid')
+    assert getcomics._direct_download_parallel_workers() == 2
+
+
+def test_parallel_range_batch_failure_preserves_contiguous_partial(
+    tmp_path, monkeypatch,
+):
+    payload = bytes(range(100))
+
+    class Response:
+        status_code = 206
+
+        def __init__(self, start, end):
+            self.headers = {
+                'Content-Range': 'bytes %s-%s/%s'
+                % (start, end, len(payload)),
+            }
+            self.start = start
+            self.end = end
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_content(self, chunk_size=None):
+            if self.start == 30:
+                raise getcomics.requests.exceptions.ReadTimeout('test')
+            yield payload[self.start:self.end + 1]
+
+    class Session:
+        cookies = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def get(self, _link, headers=None, **_kwargs):
+            start, end = map(
+                int, headers['Range'].removeprefix('bytes=').split('-')
+            )
+            return Response(start, end)
+
+    monkeypatch.setattr(getcomics.requests, 'Session', Session)
+    destination = tmp_path / 'archive.zip'
+    destination.write_bytes(payload[:20])
+
+    with pytest.raises(getcomics.BoundedRangeRetry):
+        getcomics._write_parallel_range_batches(
+            Session(), 'https://one.comicfiles.ru/archive.zip', {},
+            str(destination), 20, 60, workers=4, segment_size=10,
+            )
+
+    assert destination.read_bytes() == payload[:30]
+    assert not list(tmp_path.glob('*.range-*.part'))
+
+
+def test_parallel_limit_falls_back_from_latest_contiguous_offset(
+    tmp_path, monkeypatch,
+):
+    destination = tmp_path / 'archive.zip'
+    destination.write_bytes(b'12345')
+
+    def parallel(*_args, **_kwargs):
+        with open(destination, 'ab') as stream:
+            stream.write(b'678')
+        raise getcomics.BoundedRangeRetry('host limited parallel requests')
+
+    starts = []
+
+    def bounded(_session, _url, _headers, stream, start, end):
+        starts.append((start, end))
+        stream.write(b'90')
+
+    monkeypatch.setattr(getcomics, '_write_parallel_range_batches', parallel)
+    monkeypatch.setattr(
+        getcomics, '_iter_byte_ranges', lambda start, total: [(start, total - 1)]
+    )
+    monkeypatch.setattr(getcomics, '_write_bounded_range', bounded)
+
+    written = getcomics._write_adaptive_parallel_ranges(
+        object(), 'https://one.comicfiles.ru/archive.zip', {},
+        str(destination), 5, 10,
+    )
+
+    assert written == 5
+    assert starts == [(8, 9)]
+    assert destination.read_bytes() == b'1234567890'
+
+
+def test_parallel_limit_falls_back_when_destination_does_not_exist(
+    tmp_path, monkeypatch,
+):
+    destination = tmp_path / 'archive.zip'
+
+    def parallel(*_args, **_kwargs):
+        raise getcomics.BoundedRangeRetry('first batch was host limited')
+
+    starts = []
+
+    def bounded(_session, _url, _headers, stream, start, end):
+        starts.append((start, end))
+        stream.write(b'payload')
+
+    monkeypatch.setattr(getcomics, '_write_parallel_range_batches', parallel)
+    monkeypatch.setattr(
+        getcomics, '_iter_byte_ranges', lambda start, total: [(start, total - 1)]
+    )
+    monkeypatch.setattr(getcomics, '_write_bounded_range', bounded)
+
+    written = getcomics._write_adaptive_parallel_ranges(
+        object(), 'https://one.comicfiles.ru/archive.zip', {},
+        str(destination), 0, 7,
+    )
+
+    assert written == 7
+    assert starts == [(0, 6)]
+    assert destination.read_bytes() == b'payload'
+
+
 @pytest.mark.unit
 def test_collection_queue_ids_are_scoped_to_watched_series():
     assert getcomics._ddl_queue_id('7609', '70918', True) == '7609-70918'
@@ -987,6 +2140,12 @@ def test_collection_queue_ids_are_scoped_to_watched_series():
     assert getcomics._ddl_queue_id(
         '13045-71032-17-30', '71032', True, issue_range='#17 - 30'
     ) == '13045-71032-17-30'
+    assert getcomics._ddl_exact_member_queue_id(
+        '83452', '27642', '239443'
+    ) == '83452-27642-239443'
+    assert getcomics._ddl_exact_member_queue_id(
+        '83452', '27642', '345548'
+    ) == '83452-27642-345548'
 
 
 def test_retry_queue_ids_reuse_the_existing_record():
@@ -1028,8 +2187,12 @@ def test_predictable_issue_slug_and_fuzzy_year_candidates():
     ) == [
         'giant-size-incredible-hulk-1-2024',
         'giant-size-incredible-hulk-1',
+        'giant-size-incredible-hulk-2024',
+        'giant-size-incredible-hulk',
         'giant-size-hulk-1-2024',
         'giant-size-hulk-1',
+        'giant-size-hulk-2024',
+        'giant-size-hulk',
     ]
 
 
@@ -1160,6 +2323,54 @@ def test_oneoff_direct_probe_uses_separate_canonical_issue_context():
     assert results[0]['link'] == legacy_url
 
 
+def test_oneoff_direct_probe_allows_boundary_cover_year():
+    exact_url = (
+        'https://getcomics.org/marvel/logan-shadow-society-1-1997/'
+    )
+
+    def response_for(url, **kwargs):
+        if url != exact_url:
+            return mock.Mock(status_code=404)
+        return mock.Mock(
+            status_code=200,
+            text=f'''<html><head>
+            <meta property="og:url" content="{exact_url}">
+            <meta property="og:title" content="Logan Shadow Society #1 (1997) - GetComics">
+            </head><body class="postid-12346">Year : 1997 | Size : 70 MB</body></html>''',
+        )
+
+    database = mock.Mock()
+    database.selectone.return_value.fetchone.return_value = {
+        'ComicPublisher': 'Marvel'
+    }
+    gc = getcomics.GC.__new__(getcomics.GC)
+    gc.query = {
+        'comicname': 'Logan: Shadow Society',
+        'issue': '1',
+        'year': '1996',
+    }
+    gc.url = 'https://getcomics.org'
+    gc.headers = {}
+    gc.session = mock.Mock()
+    gc.session.get.side_effect = response_for
+    gc.pack_receipts = []
+    gc.oneoff = False
+
+    with mock.patch.object(getcomics.db, 'DBConnection', return_value=database):
+        results = list(gc.direct_issue_results({
+            'chktpb': 0,
+            'ComicID': '28565',
+            'IssueNumber': '1',
+            'UseFuzzy': None,
+            'booktype': 'One-Shot',
+            'IssueDate': '1996-12-31',
+        }))
+
+    assert len(results) == 1
+    assert results[0]['link'] == exact_url
+    assert results[0]['year'] == '1997'
+
+
 @pytest.mark.unit
 def test_oneoff_alias_accepts_only_safe_brand_adjective_difference():
     query = {
@@ -1182,6 +2393,53 @@ def test_oneoff_alias_accepts_only_safe_brand_adjective_difference():
     assert getcomics._oneoff_alias_result(
         'Giant-Size Hulk Deluxe Edition #1 (2024)', query, oneoff=True
     ) is None
+
+
+@pytest.mark.unit
+def test_numberless_exact_oneoff_is_issue_one_only():
+    query = {
+        'comicname': 'Logan: Path of the Warlord',
+        'issue': '1',
+        'year': '1996',
+    }
+
+    result = getcomics._oneoff_alias_result(
+        'Logan Path of the Warlord (1996)', query, oneoff=True
+    )
+    assert result['series'] == query['comicname']
+    assert result['year'] == '1996'
+    assert getcomics._oneoff_alias_result(
+        'Logan Path of the Warlord (1996)',
+        dict(query, issue='2'),
+        oneoff=True,
+    ) is None
+    assert getcomics._oneoff_alias_result(
+        'Logan Path of the Warlord Omnibus (1996)', query, oneoff=True
+    ) is None
+
+
+@pytest.mark.unit
+def test_numberless_exact_oneoff_can_defer_year_to_page_metadata():
+    result = getcomics._oneoff_alias_result(
+        'X-Men Original Sin',
+        {'comicname': 'X-Men: Original Sin', 'issue': '1', 'year': '2008'},
+        oneoff=True,
+    )
+
+    assert result['year'] is None
+
+
+@pytest.mark.unit
+def test_numberless_oneoff_adds_bounded_direct_slugs():
+    slugs = getcomics._direct_issue_slugs(
+        'Logan: Path of the Warlord', '1', '1996', oneoff=True
+    )
+
+    assert 'logan-path-of-the-warlord-1996' in slugs
+    assert 'logan-path-of-the-warlord' in slugs
+    assert 'logan-path-of-the-warlord' not in getcomics._direct_issue_slugs(
+        'Logan: Path of the Warlord', '1', '1996', oneoff=False
+    )
 
 
 @pytest.mark.unit
@@ -1611,6 +2869,91 @@ def test_remote_pack_member_requires_unique_exact_series_issue_and_year(
 
 
 @pytest.mark.unit
+def test_remote_pack_member_prefers_regular_issue_over_infinite_companion(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(
+            IGNORE_SEARCH_WORDS=[],
+            CUSTOM_ISSUE_EXCEPTIONS=[],
+            ZERO_LEVEL_N='0',
+        ),
+    )
+    companion = SimpleNamespace(
+        filename='Avengers vs. X-Men 006 Infinite (2012) (Digital).cbr',
+        file_size=35_250_493,
+        CRC=1_276_899_904,
+        is_dir=lambda: False,
+    )
+    regular = SimpleNamespace(
+        filename=(
+            'Avengers vs. X-Men 06 (of 12) (2012) (6 Covers) '
+            '(2048px).cbr'
+        ),
+        file_size=80_558_555,
+        CRC=2_267_546_840,
+        is_dir=lambda: False,
+    )
+
+    selected = getcomics._select_remote_zip_issue_member(
+        [companion, regular],
+        'Avengers Vs. X-Men',
+        '6',
+        {'2012'},
+        128 * 1024 * 1024,
+    )
+
+    assert selected is regular
+
+
+@pytest.mark.unit
+def test_remote_pack_member_rejects_variant_cover_payload(monkeypatch):
+    monkeypatch.setattr(
+        mylar,
+        'CONFIG',
+        SimpleNamespace(
+            IGNORE_SEARCH_WORDS=[],
+            CUSTOM_ISSUE_EXCEPTIONS=[],
+            ZERO_LEVEL_N='0',
+        ),
+    )
+    cover_only = SimpleNamespace(
+        filename=(
+            'Infinity Gauntlet 001 (2015) (digital) '
+            '(Skottie Young variant).cbz'
+        ),
+        file_size=1_782_817,
+        CRC=123,
+        is_dir=lambda: False,
+    )
+    regular = SimpleNamespace(
+        filename='Infinity Gauntlet 001 (2015) (digital).cbz',
+        file_size=42_000_000,
+        CRC=456,
+        is_dir=lambda: False,
+    )
+
+    selected = getcomics._select_remote_zip_issue_member(
+        [cover_only, regular],
+        'Infinity Gauntlet',
+        '1',
+        {'2015'},
+        128 * 1024 * 1024,
+    )
+
+    assert selected is regular
+    assert getcomics._select_remote_zip_issue_member(
+        [cover_only],
+        'Infinity Gauntlet',
+        '1',
+        {'2015'},
+        128 * 1024 * 1024,
+    ) is None
+
+
+@pytest.mark.unit
 def test_remote_pack_member_decodes_provider_fraction_escape(monkeypatch):
     monkeypatch.setattr(
         mylar,
@@ -1785,6 +3128,68 @@ def test_main_server_pack_member_returns_range_download_metadata(monkeypatch):
 
 
 @pytest.mark.unit
+def test_persisted_remote_zip_results_reuses_proven_sibling(monkeypatch):
+    archive_url = (
+        'https://one.comicfiles.ru/DC/U-Z/Watchmen/Watchmen.zip'
+    )
+
+    class Database:
+        @staticmethod
+        def select(query, args=None):
+            assert args == ['3622', 'Completed', 'GC-RemoteZip']
+            return [{
+                'ID': 'prior',
+                'link': archive_url,
+                'mainlink': 'https://getcomics.org/dc/watchmen-1-12/',
+            }]
+
+    monkeypatch.setattr(getcomics.db, 'DBConnection', lambda: Database())
+    monkeypatch.setattr(
+        getcomics,
+        '_pixeldrain_pack_issue_member',
+        lambda *args, **kwargs: {
+            'remote_zip_url': archive_url,
+            'remote_zip_member': 'Watchmen 09 (of 12) (1987).cbr',
+            'remote_zip_crc': '1570908911',
+            'remote_zip_member_size': 47446863,
+            'filename': 'Watchmen 09 (of 12) (1987).cbr',
+            'size': '45.2 MB',
+        },
+    )
+    provider = getcomics.GC.__new__(getcomics.GC)
+    provider.query = {
+        'comicname': 'Watchmen', 'issue': '9', 'year': '1987'
+    }
+    provider.comicid = '3622'
+    provider.session = object()
+    provider.headers = {}
+
+    results = list(provider.persisted_remote_zip_results({
+        'ComicID': '3622', 'IssueDate': '1987-01-01'
+    }))
+
+    assert len(results) == 1
+    assert results[0]['pack'] is False
+    assert results[0]['remote_zip_url'] == archive_url
+    assert results[0]['remote_zip_member'].startswith('Watchmen 09 ')
+    assert results[0]['link'] == (
+        'https://getcomics.org/dc/watchmen-1-12/'
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('url', [
+    'http://one.comicfiles.ru/Watchmen.zip',
+    'https://comicfiles.ru.evil.example/Watchmen.zip',
+    'https://user@one.comicfiles.ru/Watchmen.zip',
+    'https://one.comicfiles.ru:8443/Watchmen.zip',
+    'https://one.comicfiles.ru',
+])
+def test_persisted_remote_zip_url_rejects_untrusted_values(url):
+    assert getcomics._trusted_persisted_remote_zip_url(url) is None
+
+
+@pytest.mark.unit
 def test_check_for_pack_does_not_crash_on_plus_suffix():
     parser = getcomics.GC.__new__(getcomics.GC)
     parser.pack_receipts = []
@@ -1952,6 +3357,108 @@ def test_pack_mirror_filter_keeps_only_subrange_containing_requested_issue():
 
 
 @pytest.mark.unit
+def test_generic_single_page_pack_mirrors_inherit_verified_page_range():
+    downloads = [
+        {
+            'issues': None,
+            'series': 'Wolverine Origin',
+            'site_type': 'normal:download now',
+        },
+        {
+            'issues': None,
+            'series': 'Wolverine Origin',
+            'site_type': 'normal:mirror download',
+        },
+    ]
+
+    inherited = getcomics._inherit_single_page_pack_range(
+        downloads, '#1 - 6', 'Wolverine: The Origin'
+    )
+
+    assert [download['issues'] for download in inherited] == [
+        '#1 - 6', '#1 - 6'
+    ]
+    assert getcomics._matching_pack_downloads(
+        inherited, '5', 'Wolverine: The Origin'
+    ) == inherited
+    assert downloads[0]['issues'] is None
+
+
+@pytest.mark.unit
+def test_page_label_range_ignores_article_difference_after_range_parse():
+    downloads = [
+        {
+            'issues': None,
+            'series': 'Wolverine Origin #1 - 6',
+            'site_type': 'normal:download now',
+        },
+        {
+            'issues': None,
+            'series': 'Wolverine Origin #1 - 6',
+            'site_type': 'normal:mirror download',
+        },
+    ]
+
+    assert getcomics._matching_pack_downloads(
+        downloads, '4', 'Wolverine: The Origin'
+    ) == downloads
+
+
+@pytest.mark.unit
+def test_page_pack_range_does_not_override_explicit_or_unrelated_sections():
+    explicit = [
+        {'issues': '#1 - 3', 'series': 'Wolverine Origin'},
+        {'issues': None, 'series': 'Wolverine Origin'},
+    ]
+    unrelated = [
+        {'issues': None, 'series': 'Wolverine Origin'},
+        {'issues': None, 'series': 'Wolverine Origins'},
+    ]
+
+    assert getcomics._inherit_single_page_pack_range(
+        explicit, '#1 - 6', 'Wolverine: The Origin'
+    ) == explicit
+    assert getcomics._inherit_single_page_pack_range(
+        unrelated, '#1 - 6', 'Wolverine: The Origin'
+    ) == unrelated
+
+
+@pytest.mark.unit
+def test_remote_zip_timeout_opens_shared_archive_host_cooldown(monkeypatch):
+    archive_url = 'https://three.comicfiles.test/slow-pack.zip'
+
+    class TimeoutRemoteZip:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            raise getcomics.requests.exceptions.ReadTimeout('slow archive')
+
+        def __exit__(self, *args):
+            return False
+
+    getcomics.provider_transport.reset()
+    monkeypatch.setattr(
+        getcomics, '_pixeldrain_api_url', lambda link: archive_url
+    )
+    monkeypatch.setattr(getcomics, 'RemoteZip', TimeoutRemoteZip)
+
+    with pytest.raises(getcomics.requests.exceptions.ReadTimeout):
+        getcomics._pixeldrain_pack_issue_member(
+            mock.Mock(), {}, 'https://wrapper.test/pack',
+            'Prowler', '4', {'2017'},
+        )
+    assert getcomics.provider_transport.remaining(archive_url) > 0
+
+    with pytest.raises(getcomics.provider_transport.HostCooldown):
+        getcomics._pixeldrain_pack_issue_member(
+            mock.Mock(), {}, 'https://wrapper.test/pack',
+            'Prowler', '5', {'2017'},
+        )
+    getcomics.provider_transport.reset()
+
+
+@pytest.mark.unit
 def test_fractional_prelude_download_contains_integer_run():
     downloads = [
         {
@@ -1970,6 +3477,55 @@ def test_fractional_prelude_download_contains_integer_run():
     assert getcomics._matching_pack_downloads(
         downloads, '500', 'Daredevil'
     ) == []
+
+
+@pytest.mark.unit
+def test_shared_issue_page_keeps_only_requested_issue_mirrors():
+    downloads = [
+        {'issues': None, 'series': 'Robins #2', 'site': 'download now'},
+        {'issues': None, 'series': 'Robins #2', 'site': 'pixeldrain'},
+        {'issues': None, 'series': 'Robins #3', 'site': 'download now'},
+    ]
+
+    assert getcomics._matching_single_issue_downloads(
+        downloads, '2', 'Robins'
+    ) == downloads[:2]
+
+
+@pytest.mark.unit
+def test_shared_issue_page_refuses_only_explicit_wrong_issue():
+    downloads = [
+        {'issues': None, 'series': 'Action Comics #1061', 'site': 'download now'},
+    ]
+
+    assert getcomics._matching_single_issue_downloads(
+        downloads, '1', 'Action Comics 2023 Annual'
+    ) == []
+
+
+@pytest.mark.unit
+def test_failed_catalog_queue_id_keeps_its_release_hash():
+    assert getcomics._failed_release_record_key(
+        'catalog-fafa77b4148cf7ae-149984'
+    ) == 'catalog-fafa77b4148cf7ae'
+    assert getcomics._failed_release_record_key(
+        'quality-817c742e4152c5f6-139644'
+    ) == 'quality-817c742e4152c5f6'
+    assert getcomics._failed_release_record_key('326895-91078') == '326895'
+
+
+@pytest.mark.unit
+def test_failed_numeric_post_matches_search_article_prefix():
+    candidate = {
+        'entry': {
+            'id': 'post-326895',
+            'link': 'https://getcomics.org/dc/action-annual/',
+        }
+    }
+
+    assert getcomics._release_candidate_is_failed(
+        candidate, {'id:326895'}
+    )
 
 
 @pytest.mark.unit
@@ -2200,6 +3756,105 @@ def test_legacy_split_pack_uses_supported_mirrors_when_main_is_absent():
 
 
 @pytest.mark.unit
+def test_single_range_legacy_pack_retains_native_terabox_mirror(monkeypatch):
+    monkeypatch.setattr(
+        getcomics, 'terabox_native_available', lambda: True
+    )
+    soup = BeautifulSoup(
+        '''
+        <h3>Guarding the Globe Regular Issues</h3>
+        <ul>
+          <li>Guarding the Globe #1 - 6 (2010-2011) (210 MB):
+            <a href="https://getcomics.org/dls/main">Download Now</a>
+            <a href="https://getcomics.org/dls/tera">TERABOX</a>
+            <a href="https://getcomics.org/dls/mega">Mega</a>
+          </li>
+        </ul>
+        ''',
+        'html.parser',
+    )
+
+    mirrors = getcomics._matching_pack_downloads(
+        getcomics._parse_legacy_issue_pack_links(
+            soup, include_mirrors=True
+        ),
+        '2',
+        'Guarding the Globe',
+    )
+
+    assert [link['site'] for link in mirrors] == [
+        'download now', 'terabox', 'mega'
+    ]
+    assert getcomics._native_terabox_quality_candidate(
+        mirrors, quality_upgrade=True
+    ) == mirrors[1]
+
+
+@pytest.mark.unit
+def test_failed_format_keeps_distinct_same_host_candidate_eligible():
+    mirrors = [
+        {
+            'site': 'mediafire',
+            'series': 'Example #6 (HD-Digital)',
+            'links': 'https://getcomics.example/hd-mediafire',
+        },
+        {
+            'site': 'mediafire',
+            'series': 'Example #6 (SD-Digital)',
+            'links': 'https://getcomics.example/sd-mediafire',
+        },
+        {
+            'site': 'mega',
+            'series': 'Example #6 (SD-Digital)',
+            'links': 'https://getcomics.example/sd-mega',
+        },
+    ]
+    failure = getcomics.getcomics_candidate_failure(
+        'GC-Media', mirrors[0]['links']
+    )
+
+    assert 'hd-mediafire' not in str(failure)
+    assert getcomics._without_failed_getcomics_links(
+        mirrors, [failure]
+    ) == mirrors[1:]
+
+
+@pytest.mark.unit
+def test_failed_candidate_matches_after_encrypted_redirect_rotates():
+    attempted = {
+        'site': 'mediafire', 'series': 'Example #6 (HD-Digital)',
+        'year': '2026', 'issues': None, 'size': ' 48 MB',
+        'links': 'https://getcomics.example/first-token',
+    }
+    refreshed = dict(
+        attempted, links='https://getcomics.example/different-token'
+    )
+    alternate = dict(
+        refreshed, series='Example #6 (SD-Digital)', size='31 MB'
+    )
+    failure = getcomics.getcomics_candidate_failure(
+        'GC-Media', attempted['links'], attempted
+    )
+
+    assert getcomics._without_failed_getcomics_links(
+        [refreshed, alternate], [failure]
+    ) == [alternate]
+
+
+@pytest.mark.unit
+def test_legacy_host_failure_still_excludes_every_same_host_candidate():
+    mirrors = [
+        {'site': 'mediafire', 'links': 'https://example.test/hd'},
+        {'site': 'mediafire', 'links': 'https://example.test/sd'},
+        {'site': 'mega', 'links': 'https://example.test/mega'},
+    ]
+
+    assert getcomics._without_failed_getcomics_links(
+        mirrors, ['GC-Media']
+    ) == [mirrors[2]]
+
+
+@pytest.mark.unit
 def test_unlabelled_legacy_list_accepts_link_one_and_disambiguates_series():
     soup = BeautifulSoup(
         '''
@@ -2277,6 +3932,38 @@ def test_legacy_pack_heading_selects_following_download_button():
     assert selected['issues'] == '#1 - 16'
     assert selected['size'] == '1.4 GB'
     assert selected['links'].endswith('/marvel')
+
+
+@pytest.mark.unit
+def test_legacy_pack_heading_retains_supported_adjacent_mirrors():
+    soup = BeautifulSoup(
+        '''
+        <p><strong>Watchmen #1 - 12 (1986-1987)</strong>
+           <br><strong>Size:</strong> 605 MB</p>
+        <p>
+          <a title="Download Now" href="https://getcomics.org/dls/main">Download Now</a>
+          <a title="Mirror Download" href="https://getcomics.org/dls/mirror">Mirror Download</a>
+          <a title="MEGA" href="https://getcomics.org/dls/mega">MEGA</a>
+        </p>
+        <hr>
+        <p><a title="Download Now" href="https://getcomics.org/dls/unrelated">Download Now</a></p>
+        ''',
+        'html.parser',
+    )
+
+    links = getcomics._parse_legacy_section_pack_links(soup)
+
+    assert [link['site'] for link in links] == [
+        'download now',
+        'mirror download',
+        'mega',
+    ]
+    assert [link['links'].rsplit('/', 1)[-1] for link in links] == [
+        'main',
+        'mirror',
+        'mega',
+    ]
+    assert all(link['issues'] == '#1 - 12' for link in links)
 
 
 @pytest.mark.unit
@@ -2612,7 +4299,9 @@ def test_remote_zip_queue_persists_integrity_metadata(monkeypatch):
     }
     assert upserts[0][1]['remote_zip_member'] == entry['remote_zip_member']
     assert upserts[0][1]['remote_zip_crc'] == '2006585083'
+    assert upserts[0][2] == {'id': 'remotezip-1234-comic-issue'}
     payload = downloads.get_nowait()
+    assert payload['id'] == 'remotezip-1234-comic-issue'
     assert payload['link_type'] == 'GC-RemoteZip'
     assert payload['remote_zip_member_size'] == 10773142
     assert comicinfo[0]['pack'] is False
@@ -2867,6 +4556,136 @@ def test_response_total_size_uses_length_for_full_response():
     assert getcomics._response_total_size(Response()) == 44386383
 
 
+def test_bounded_range_resumes_truncated_response_from_written_offset():
+    class Response:
+        status_code = 206
+
+        def __init__(self, start, end, payload):
+            self.headers = {
+                'Content-Range': 'bytes %s-%s/10' % (start, end),
+            }
+            self.payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_content(self, chunk_size=None):
+            yield self.payload
+
+    class Session:
+        def __init__(self):
+            self.ranges = []
+
+        def get(self, _link, **kwargs):
+            requested = kwargs['headers']['Range']
+            self.ranges.append(requested)
+            if len(self.ranges) == 1:
+                return Response(0, 9, b'0123')
+            return Response(4, 9, b'456789')
+
+    session = Session()
+    destination = io.BytesIO()
+
+    assert getcomics._write_bounded_range(
+        session, 'https://example/archive', {}, destination, 0, 9
+    ) == 10
+    assert destination.getvalue() == b'0123456789'
+    assert session.ranges == ['bytes=0-9', 'bytes=4-9']
+
+
+def test_bounded_range_rejects_wrong_resume_offset():
+    class Response:
+        status_code = 206
+        headers = {'Content-Range': 'bytes 0-9/10'}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_content(self, chunk_size=None):
+            yield b'0123456789'
+
+    class Session:
+        def get(self, _link, **_kwargs):
+            return Response()
+
+    with pytest.raises(IOError, match='unexpected Content-Range'):
+        getcomics._write_bounded_range(
+            Session(), 'https://example/archive', {}, io.BytesIO(), 4, 9
+        )
+
+
+def test_bounded_range_requests_delayed_retry_after_server_errors():
+    class Response:
+        status_code = 502
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class Session:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, _link, **_kwargs):
+            self.calls += 1
+            return Response()
+
+    session = Session()
+    with pytest.raises(getcomics.BoundedRangeRetry):
+        getcomics._write_bounded_range(
+            session, 'https://example/archive', {}, io.BytesIO(), 0, 9,
+            max_attempts=3,
+        )
+    assert session.calls == 3
+
+
+def test_bounded_range_retries_a_slow_trickle(monkeypatch):
+    class Response:
+        status_code = 206
+        headers = {'Content-Range': 'bytes 0-1048575/1048576'}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_content(self, chunk_size=None):
+            assert chunk_size == 64 * 1024
+            yield b'x' * chunk_size
+
+    class Session:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, _link, **_kwargs):
+            self.calls += 1
+            return Response()
+
+    ticks = iter((0.0, 31.0))
+    monkeypatch.setattr(getcomics.time, 'monotonic', lambda: next(ticks))
+    destination = io.BytesIO()
+    session = Session()
+
+    with pytest.raises(getcomics.BoundedRangeRetry, match='made only'):
+        getcomics._write_bounded_range(
+            session, 'https://example/archive', {}, destination,
+            0, 1048575, max_attempts=1,
+        )
+
+    assert session.calls == 1
+    assert len(destination.getvalue()) == 64 * 1024
+
+
 def test_resume_at_remote_eof_recognizes_complete_local_file(tmp_path):
     path = tmp_path / 'Aquaman 029.zip'
     path.write_bytes(b'x' * 20)
@@ -2878,3 +4697,93 @@ def test_resume_at_remote_eof_recognizes_complete_local_file(tmp_path):
     assert getcomics._response_total_size(Response()) == 20
     assert getcomics._resume_is_already_complete(Response(), 20, path)
     assert not getcomics._resume_is_already_complete(Response(), 19, path)
+
+
+class _FailedRangeResult:
+    def __init__(self, row):
+        self.row = row
+
+    def fetchone(self):
+        return self.row
+
+
+class _FailedRangeDB:
+    def __init__(self, failed_issues):
+        self.failed_issues = failed_issues
+
+    def selectone(self, sql, args):
+        if 'FROM issues' in sql:
+            return _FailedRangeResult({'Int_IssueNumber': 42000})
+        return _FailedRangeResult(None)
+
+    def select(self, sql, args):
+        return [
+            {
+                'ID': '58263-26611-21-40',
+                'mainlink': 'https://getcomics.test/chew-1-60/',
+                'updated_date': getcomics.datetime.datetime.now().strftime(
+                    '%Y-%m-%d %H:%M'
+                ),
+                'pack': 1,
+                'issues': self.failed_issues,
+                'series': 'Chew %s' % self.failed_issues,
+            }
+        ]
+
+
+def test_failed_pack_subrange_does_not_suppress_distinct_range_on_same_page():
+    assert getcomics._failed_release_keys(
+        'issue-42', 'comic-chew', _FailedRangeDB('#21 - 40')
+    ) == set()
+
+
+def test_failed_pack_subrange_still_suppresses_covered_issue():
+    keys = getcomics._failed_release_keys(
+        'issue-42', 'comic-chew', _FailedRangeDB('#41 - 60')
+    )
+
+    assert 'https://getcomics.test/chew-1-60' in keys
+    assert 'id:58263' in keys
+def test_named_legacy_pack_member_uses_unique_redirect_filename():
+    links = [
+        {
+            'series': "Richard Stark's Parker #1 - 4",
+            'site': 'download now',
+            'links': 'wrapper-%s' % number,
+            'issues': '#1 - 4',
+            'pack': True,
+        }
+        for number in range(1, 5)
+    ]
+    filenames = {
+        'wrapper-1': "Richard Stark's Parker - The Hunter (2009).cbr",
+        'wrapper-2': "Richard Stark's Parker - The Outfit (2010).cbr",
+        'wrapper-3': "Richard Stark's Parker - The Score (2012).cbr",
+        'wrapper-4': "Richard Stark's Parker - Slayground (2013).cbr",
+    }
+
+    selected = getcomics._select_named_legacy_pack_member(
+        links, 'The Outfit', filenames.get
+    )
+
+    assert selected['links'] == 'wrapper-2'
+    assert selected['series'].endswith('The Outfit (2010)')
+    assert selected['issues'] is None
+    assert selected['pack'] is False
+
+
+def test_named_legacy_pack_member_fails_closed_on_ambiguous_title():
+    links = [
+        {
+            'series': 'Example #1 - 2',
+            'site': 'download now',
+            'links': 'wrapper-%s' % number,
+            'issues': '#1 - 2',
+            'pack': True,
+        }
+        for number in range(1, 3)
+    ]
+
+    assert getcomics._select_named_legacy_pack_member(
+        links, 'Finale', lambda unused: 'Example - Finale.cbr'
+    ) is None

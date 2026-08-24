@@ -525,8 +525,38 @@ def get_getcomics_candidates(year=None, database=None, limit=10000):
     )
     args = [GETCOMICS_PROVIDER]
     if re.fullmatch(r'(?:19|20)\d{2}', str(year or '')):
-        query += ' AND (normalized_title LIKE ? OR substr(published_date, 1, 4)=?)'
+        # Older sitemap-only entries can have no release year in either their
+        # title or slug (for example ``amazing-spider-man-1-5``). Keep those
+        # candidates in the bounded local match set; downstream identity
+        # parsing still has to prove series and issue before the URL is used.
+        query += (
+            ' AND (normalized_title LIKE ? OR substr(published_date, 1, 4)=? '
+            "OR (normalized_title NOT GLOB '*19[0-9][0-9]*' "
+            "AND normalized_title NOT GLOB '*20[0-9][0-9]*'))"
+        )
         args.extend(['%%%s%%' % year, str(year)])
     query += ' ORDER BY COALESCE(published_date, refreshed_at) DESC LIMIT ?'
     args.append(int(limit))
     return database.select(query, args)
+
+
+def get_getcomics_series_candidates(series, database=None, limit=1000):
+    """Return cached release pages whose title starts with an exact series.
+
+    Collection pages commonly advertise a publication span instead of the
+    requested issue's individual year.  A year-filtered catalog lookup can
+    therefore hide an otherwise exact issue archive (for example a 2009-2017
+    collection while searching for an issue dated 2015).  This lookup remains
+    local and bounded; callers must still prove release identity and contents.
+    """
+    database = database or db.DBConnection()
+    normalized = _catalog_normalize(series)
+    if not normalized:
+        return []
+    return database.select(
+        'SELECT source_url, title, normalized_title, published_date, category '
+        'FROM provider_catalog WHERE provider=? '
+        'AND (normalized_title=? OR normalized_title LIKE ?) '
+        'ORDER BY COALESCE(published_date, refreshed_at) DESC LIMIT ?',
+        [GETCOMICS_PROVIDER, normalized, normalized + ' %', int(limit)],
+    )

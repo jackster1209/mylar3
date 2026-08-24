@@ -26,14 +26,25 @@ import time
 import datetime
 import unicodedata
 import hashlib
+import shutil
+import tempfile
 from bs4 import BeautifulSoup
 import requests
 import zipfile
 import json
+from concurrent.futures import ThreadPoolExecutor
 import mylar
 from remotezip import RemoteZip
 from operator import itemgetter
-from mylar import db, logger, helpers, search_filer, filechecker, provider_catalog
+from mylar import (
+    db,
+    logger,
+    helpers,
+    search_filer,
+    filechecker,
+    provider_catalog,
+    provider_transport,
+)
 from mylar.downloaders.jdownloader2 import JDownloader2
 from mylar.release_identity import normalize_issue, normalize_series
 
@@ -48,6 +59,42 @@ _GETCOMICS_DASHES = str.maketrans({
 })
 
 _DIRECT_DOWNLOAD_SEGMENT_SIZE = 128 * 1024 * 1024
+_DIRECT_DOWNLOAD_SEGMENT_ATTEMPTS = 4
+_DIRECT_DOWNLOAD_CHUNK_SIZE = 64 * 1024
+_DIRECT_DOWNLOAD_PROGRESS_WINDOW = 30
+_DIRECT_DOWNLOAD_MIN_WINDOW_BYTES = 1024 * 1024
+_DIRECT_DOWNLOAD_PARALLEL_SEGMENT_SIZE = 32 * 1024 * 1024
+_GETCOMICS_RELEASE_HOSTS = frozenset((
+    'getcomics.org', 'www.getcomics.org',
+    'getcomics.info', 'www.getcomics.info',
+))
+
+
+class BoundedRangeRetry(Exception):
+    """A resumable direct download exhausted its immediate reconnects."""
+
+
+def _direct_download_parallel_workers():
+    """Return the bounded GetComics CDN range concurrency for this process."""
+    raw_count = os.environ.get('MYLAR_CDN_SEGMENTS', '2')
+    try:
+        return max(1, min(int(raw_count), 2))
+    except (TypeError, ValueError):
+        return 2
+
+
+def _trusted_getcomics_release_url(value):
+    """Accept only HTTPS release pages on GetComics' official hostnames."""
+    try:
+        parsed = urllib.parse.urlparse(str(value or ''))
+    except (TypeError, ValueError):
+        return False
+    return bool(
+        parsed.scheme == 'https'
+        and parsed.netloc.lower() in _GETCOMICS_RELEASE_HOSTS
+        and not parsed.username
+        and not parsed.password
+    )
 
 GETCOMICS_LINK_TYPES = (
     'GC-Main',
@@ -105,9 +152,57 @@ def link_type_for_site(site):
 def queueable_link_type(site, jd2_available=False):
     """Return whether a recognized host has a downloader in this process."""
     link_type = link_type_for_site(site)
-    if link_type in GETCOMICS_NATIVE_LINK_TYPES:
+    if native_link_type_available(link_type):
         return True
     return bool(jd2_available and link_type in GETCOMICS_JD2_LINK_TYPES)
+
+
+def terabox_native_available():
+    """Return whether the official CLI and persisted login are installed."""
+    data_dir = getattr(mylar, 'DATA_DIR', None)
+    config_home = os.environ.get('MYLAR_TERABOX_CONFIG_HOME')
+    if not config_home and data_dir:
+        config_home = os.path.join(data_dir, 'terabox-cli-home')
+    if not config_home:
+        return False
+    config = os.path.join(config_home, 'terabox', 'config.json')
+    return bool(shutil.which('terabox') and os.path.isfile(config))
+
+
+def native_link_type_available(link_type):
+    return bool(
+        link_type in GETCOMICS_NATIVE_LINK_TYPES
+        or (link_type == 'GC-Terabox' and terabox_native_available())
+    )
+
+
+def jdownloader_required(site):
+    """Return whether a recognized release label has no native DDL route."""
+    return (
+        not queueable_link_type(site, jd2_available=False)
+        and queueable_link_type(site, jd2_available=True)
+    )
+
+
+def jdownloader_fallback(site, link_type_failure=None):
+    """Use JD2 only when the selected host has no native download route.
+
+    ``link_type_failure`` records a previous candidate failure, not a failure
+    of the newly selected candidate. Treating its mere presence as permission
+    to hand native Mega or MediaFire links to JD2 skips untried native routes
+    and can strand an otherwise healthy direct-download release.
+    """
+    return jdownloader_required(site)
+
+
+def _native_terabox_quality_candidate(links, quality_upgrade=False):
+    """Prefer the explicitly authorized TeraBox route for quality upgrades."""
+    if not quality_upgrade or not terabox_native_available():
+        return None
+    for candidate in links or []:
+        if link_type_for_site(candidate.get('site')) == 'GC-Terabox':
+            return candidate
+    return None
 
 
 def _jd2_priority_key(site):
@@ -128,13 +223,7 @@ def _jd2_priority_key(site):
 
 def _rate_limit_retry_after(response, default=120):
     """Return a bounded cooldown for a throttled HTTP response."""
-    try:
-        return max(
-            30,
-            min(int(response.headers.get('Retry-After', default)), 900),
-        )
-    except (AttributeError, TypeError, ValueError):
-        return default
+    return provider_transport.retry_after(response, default=default)
 
 
 def _iter_byte_ranges(start, total, segment_size=_DIRECT_DOWNLOAD_SEGMENT_SIZE):
@@ -144,6 +233,278 @@ def _iter_byte_ranges(start, total, segment_size=_DIRECT_DOWNLOAD_SEGMENT_SIZE):
         end = min(offset + segment_size, total) - 1
         yield offset, end
         offset = end + 1
+
+
+def _write_bounded_range(
+    session, link, headers, destination, range_start, range_end,
+    max_attempts=_DIRECT_DOWNLOAD_SEGMENT_ATTEMPTS,
+):
+    """Write one HTTP byte range, resuming a truncated response in place."""
+    cursor = int(range_start)
+    failures = 0
+    while cursor <= range_end:
+        request_headers = dict(headers)
+        request_headers['Range'] = 'bytes=%s-%s' % (cursor, range_end)
+        written = 0
+        advertised_end = range_end
+        progress_started = time.monotonic()
+        progress_bytes = 0
+        try:
+            provider_transport.wait(link)
+            with session.get(
+                link,
+                verify=True,
+                headers=request_headers,
+                stream=True,
+                timeout=(30, 30),
+            ) as segment:
+                if segment.status_code == 429:
+                    provider_transport.defer(
+                        getattr(segment, 'url', None) or link,
+                        _rate_limit_retry_after(segment),
+                    )
+                    segment.raise_for_status()
+                if 500 <= segment.status_code <= 599:
+                    raise requests.exceptions.ConnectionError(
+                        'Server returned HTTP %s for bounded range %s-%s'
+                        % (segment.status_code, cursor, range_end)
+                    )
+                if segment.status_code != 206:
+                    raise IOError(
+                        'Server ignored bounded range %s-%s (HTTP %s)'
+                        % (cursor, range_end, segment.status_code)
+                    )
+                content_range = segment.headers.get('Content-Range', '')
+                match = re.match(
+                    r'bytes\s+(\d+)-(\d+)/(?:\d+|\*)',
+                    content_range,
+                    re.I,
+                )
+                if match:
+                    response_start = int(match.group(1))
+                    advertised_end = int(match.group(2))
+                    if (
+                        response_start != cursor
+                        or advertised_end < cursor
+                        or advertised_end > range_end
+                    ):
+                        raise IOError(
+                            'Server returned unexpected Content-Range %s for %s-%s'
+                            % (content_range, cursor, range_end)
+                        )
+                for chunk in segment.iter_content(
+                    chunk_size=_DIRECT_DOWNLOAD_CHUNK_SIZE
+                ):
+                    if chunk:
+                        destination.write(chunk)
+                        written += len(chunk)
+                        progress_bytes += len(chunk)
+                        progress_elapsed = time.monotonic() - progress_started
+                        if progress_elapsed >= _DIRECT_DOWNLOAD_PROGRESS_WINDOW:
+                            if progress_bytes < _DIRECT_DOWNLOAD_MIN_WINDOW_BYTES:
+                                raise requests.exceptions.ReadTimeout(
+                                    'bounded range made only %s bytes of progress '
+                                    'in %.1f seconds'
+                                    % (progress_bytes, progress_elapsed)
+                                )
+                            progress_started = time.monotonic()
+                            progress_bytes = 0
+        except requests.exceptions.HTTPError:
+            raise
+        except requests.exceptions.RequestException as error:
+            cursor += written
+            failures += 1
+            if failures >= max(1, int(max_attempts)):
+                raise BoundedRangeRetry(
+                    'Bounded range %s-%s failed after %s attempts: %s'
+                    % (range_start, range_end, failures, error)
+                )
+            logger.warn(
+                '[DDL-RESUME] Range %s-%s was interrupted after %s bytes; '
+                'retrying at byte %s (%s/%s).',
+                range_start, range_end, written, cursor,
+                failures + 1, max_attempts,
+            )
+            continue
+
+        expected = advertised_end - cursor + 1
+        if written == expected:
+            cursor += written
+            continue
+        if written > expected:
+            raise IOError(
+                'Bounded range %s-%s exceeded advertised length: received %s bytes'
+                % (cursor, advertised_end, written)
+            )
+        cursor += written
+        failures += 1
+        if failures >= max(1, int(max_attempts)) or written == 0:
+            raise BoundedRangeRetry(
+                'Incomplete bounded range %s-%s after %s attempts: '
+                'received through byte %s'
+                % (range_start, range_end, failures, cursor - 1)
+            )
+        logger.warn(
+            '[DDL-RESUME] Range %s-%s ended early after %s bytes; '
+            'retrying at byte %s (%s/%s).',
+            range_start, range_end, written, cursor,
+            failures + 1, max_attempts,
+        )
+    return cursor - int(range_start)
+
+
+def _parallel_range_host(url):
+    """Use bounded parallel reads only on the measured GetComics CDN."""
+    host = str(urllib.parse.urlparse(str(url or '')).hostname or '').casefold()
+    return host == 'comicfiles.ru' or host.endswith('.comicfiles.ru')
+
+
+def _write_parallel_range_batches(
+    session, link, headers, destination_path, start, total,
+    workers=None,
+    segment_size=_DIRECT_DOWNLOAD_PARALLEL_SEGMENT_SIZE,
+):
+    """Append range batches concurrently without creating sparse target data.
+
+    Each range is first verified in a private temporary file. Only a complete
+    batch is appended to the real partial, in byte order, so a worker failure
+    or process restart leaves ``os.path.getsize`` as a trustworthy contiguous
+    resume offset.
+    """
+    ranges = list(_iter_byte_ranges(start, total, segment_size))
+    if workers is None:
+        workers = _direct_download_parallel_workers()
+    workers = max(1, int(workers))
+    temp_root = os.path.dirname(destination_path) or None
+
+    def fetch(specification):
+        range_start, range_end, temp_path = specification
+        try:
+            with requests.Session() as worker_session:
+                try:
+                    worker_session.cookies.update(session.cookies)
+                except (AttributeError, TypeError):
+                    pass
+                with open(temp_path, 'wb') as output:
+                    written = _write_bounded_range(
+                        worker_session,
+                        link,
+                        headers,
+                        output,
+                        range_start,
+                        range_end,
+                    )
+            expected = range_end - range_start + 1
+            if written != expected or os.path.getsize(temp_path) != expected:
+                raise BoundedRangeRetry(
+                    'Parallel range %s-%s produced %s of %s bytes'
+                    % (range_start, range_end, written, expected)
+                )
+            return range_start, range_end, temp_path
+        except Exception:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+            raise
+
+    for offset in range(0, len(ranges), workers):
+        batch = ranges[offset:offset + workers]
+        specifications = []
+        for range_start, range_end in batch:
+            handle, temp_path = tempfile.mkstemp(
+                prefix=os.path.basename(destination_path) + '.range-',
+                suffix='.part',
+                dir=temp_root,
+            )
+            os.close(handle)
+            specifications.append((range_start, range_end, temp_path))
+        try:
+            with ThreadPoolExecutor(max_workers=len(batch)) as executor:
+                futures = [
+                    executor.submit(fetch, specification)
+                    for specification in specifications
+                ]
+                with open(destination_path, 'ab') as destination:
+                    for position, future in enumerate(futures):
+                        try:
+                            range_start, range_end, temp_path = future.result()
+                        except Exception:
+                            for pending in futures[position + 1:]:
+                                pending.cancel()
+                            raise
+                        if destination.tell() != range_start:
+                            raise IOError(
+                                'Parallel append expected offset %s but found %s'
+                                % (range_start, destination.tell())
+                            )
+                        try:
+                            with open(temp_path, 'rb') as source:
+                                shutil.copyfileobj(
+                                    source,
+                                    destination,
+                                    length=_DIRECT_DOWNLOAD_CHUNK_SIZE,
+                                )
+                            expected_size = range_end + 1
+                            if destination.tell() != expected_size:
+                                raise IOError(
+                                    'Parallel append ended at %s instead of %s'
+                                    % (destination.tell(), expected_size)
+                                )
+                            # Make each contiguous range durable immediately so
+                            # a stalled sibling cannot discard verified work.
+                            destination.flush()
+                            os.fsync(destination.fileno())
+                        except Exception:
+                            destination.truncate(range_start)
+                            destination.flush()
+                            os.fsync(destination.fileno())
+                            raise
+        finally:
+            for _range_start, _range_end, temp_path in specifications:
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+    return total - int(start)
+
+
+def _write_adaptive_parallel_ranges(
+    session, url, headers, destination_path, start, total
+):
+    """Fall back to one bounded stream when a host rejects parallel ranges."""
+    try:
+        return _write_parallel_range_batches(
+            session, url, headers, destination_path, start, total
+        )
+    except BoundedRangeRetry as error:
+        # The parallel writer appends only fully verified batches. Continue
+        # from the resulting contiguous file size rather than repeating or
+        # discarding that work when the CDN limits simultaneous connections.
+        try:
+            fallback_start = os.path.getsize(destination_path)
+        except FileNotFoundError:
+            # A first-batch failure at byte zero has not created the trusted
+            # destination yet. Sequential fallback may create it normally;
+            # a missing nonzero resume target would instead create a hole and
+            # must remain a hard failure.
+            if int(start) != 0:
+                raise
+            fallback_start = 0
+        logger.warn(
+            '[DDL-RESUME] Parallel ranges were limited after %s bytes (%s); '
+            'continuing sequentially from the verified offset.',
+            fallback_start, error,
+        )
+        with open(destination_path, 'ab') as destination:
+            for range_start, range_end in _iter_byte_ranges(
+                fallback_start, total
+            ):
+                _write_bounded_range(
+                    session, url, headers, destination,
+                    range_start, range_end,
+                )
+        return total - int(start)
 
 
 def _response_content_length(response):
@@ -171,6 +532,28 @@ def _response_total_size(response):
     if getattr(response, 'status_code', 200) != 206:
         return _response_content_length(response)
     return 0
+
+
+def _bounded_response_text(response, timeout=20, max_bytes=8 * 1024 * 1024):
+    """Read a provider page with total-time and size limits."""
+    started = time.monotonic()
+    chunks = []
+    received = 0
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        if not chunk:
+            continue
+        chunks.append(chunk)
+        received += len(chunk)
+        if received > max_bytes:
+            raise requests.exceptions.RequestException(
+                'provider page exceeded %s bytes' % max_bytes
+            )
+        if time.monotonic() - started > max(30, int(timeout) * 2):
+            raise requests.exceptions.ReadTimeout(
+                'provider page exceeded bounded read time'
+            )
+    encoding = getattr(response, 'encoding', None) or 'utf-8'
+    return b''.join(chunks).decode(encoding, errors='replace')
 
 
 def _pixeldrain_api_url(response_url):
@@ -219,6 +602,29 @@ def _resume_is_already_complete(response, resume, path):
         return int(resume) == total == os.path.getsize(path)
     except (OSError, TypeError, ValueError):
         return False
+
+
+def _validated_resume_filename(database, queue_id, directory, resume):
+    """Return the exact persisted partial name only when its size is trusted."""
+    if resume is None or not directory:
+        return None
+    try:
+        row = database.selectone(
+            'SELECT filename FROM ddl_info WHERE ID=?', [queue_id]
+        ).fetchone()
+        filename = str(row['filename'] or '') if row else ''
+        basename = os.path.basename(filename)
+        path = os.path.realpath(os.path.join(directory, basename))
+        if (
+            not basename
+            or basename != filename
+            or os.path.dirname(path) != os.path.realpath(directory)
+            or os.path.getsize(path) != int(resume)
+        ):
+            return None
+        return basename
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
 
 
 def _normalize_getcomics_text(value):
@@ -364,6 +770,12 @@ def _direct_issue_slugs(
             for candidate_year in _direct_issue_years(year, use_fuzzy)
         )
         slugs.append('%s-%s' % (comic_slug, issue_slug))
+        if oneoff:
+            slugs.extend(
+                '%s-%s' % (comic_slug, candidate_year)
+                for candidate_year in _direct_issue_years(year, use_fuzzy)
+            )
+            slugs.append(comic_slug)
     return list(dict.fromkeys(slugs))
 
 
@@ -695,6 +1107,15 @@ def _pack_series_key(label):
     return normalize_series(_normalize_getcomics_text(label)).replace(' ', '')
 
 
+def _pack_series_article_key(label):
+    """Return a series key without low-information English articles."""
+    parsed = _parse_issue_pack_title(label)
+    if parsed is not None:
+        label = parsed['series']
+    normalized = normalize_series(_normalize_getcomics_text(label))
+    return re.sub(r'\b(?:a|an|the)\b', '', normalized).replace(' ', '')
+
+
 def _issue_base_number(value):
     """Return the whole-number issue used by a pack's advertised range."""
     if value is None:
@@ -734,6 +1155,51 @@ def _select_pack_download(downloads, issue_number, series_name=None):
         ]
         if len(exact_series) == 1:
             return exact_series[0]
+        if exact_series:
+            matches = exact_series
+    grouped = {}
+    for download in matches:
+        issue_range = _issue_range_from_release(
+            download.get('issues'), download.get('series')
+        )
+        if not issue_range:
+            continue
+        identity = (
+            _pack_series_key(download.get('series')),
+            tuple(issue_range),
+            download.get('year'),
+        )
+        grouped.setdefault(identity, []).append(download)
+    if grouped and target_series:
+        narrowest = min(len(identity[1]) for identity in grouped)
+        preferred = [
+            (identity, downloads)
+            for identity, downloads in grouped.items()
+            if len(identity[1]) == narrowest
+        ]
+        if len(preferred) == 1:
+            preferred_identity, preferred_downloads = preferred[0]
+            preferred_range = set(preferred_identity[1])
+            broader = [
+                downloads
+                for identity, downloads in grouped.items()
+                if identity != preferred_identity
+            ]
+            if broader and all(
+                preferred_range < set(
+                    _issue_range_from_release(
+                        downloads[0].get('issues'),
+                        downloads[0].get('series'),
+                    ) or []
+                )
+                and re.search(
+                    r'\b(?:vol(?:ume)?\.?\s*\d+|annuals?|extras?)\b',
+                    str(downloads[0].get('series') or ''),
+                    re.IGNORECASE,
+                )
+                for downloads in broader
+            ):
+                return preferred_downloads[0]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -761,8 +1227,112 @@ def _matching_pack_downloads(downloads, issue_number, series_name=None):
             if (
                 _pack_series_key(download.get('series')) in target_series
                 or target_series in _pack_series_key(download.get('series'))
+                or _pack_series_article_key(download.get('series'))
+                == _pack_series_article_key(series_name)
             )
         ]
+    return matches
+
+
+def _inherit_single_page_pack_range(downloads, pack_numbers, series_name=None):
+    """Apply a verified page-level range to otherwise generic pack mirrors.
+
+    Older GetComics pages advertise the issue range in the article title but
+    label every mirror only as ``Download Now`` or ``Mirror Download``.  The
+    search result has already proven the page-level pack range; requiring each
+    mirror label to repeat it makes those safe, single-range pages impossible
+    to download.  Never fill a partially labelled or unrelated set, since that
+    can indicate a multi-range collection page.
+    """
+    advertised = _issue_range_from_release(pack_numbers)
+    if advertised is None or not downloads:
+        return list(downloads)
+
+    parsed_ranges = [
+        _issue_range_from_release(
+            download.get('issues'), download.get('series')
+        )
+        for download in downloads
+    ]
+    if any(issue_range is not None for issue_range in parsed_ranges):
+        return list(downloads)
+
+    target_series = (
+        _pack_series_article_key(series_name) if series_name else None
+    )
+    if target_series:
+        for download in downloads:
+            candidate_series = _pack_series_article_key(
+                download.get('series')
+            )
+            if candidate_series and candidate_series != target_series:
+                return list(downloads)
+
+    inherited = []
+    for download in downloads:
+        candidate = dict(download)
+        candidate['issues'] = pack_numbers
+        inherited.append(candidate)
+    return inherited
+
+
+def _matching_single_issue_downloads(downloads, issue_number, series_name=None):
+    """Keep the requested issue when one provider page contains several issues.
+
+    Unknown/generic labels remain eligible only when the page exposes no exact
+    requested label. Explicit labels for another issue are never allowed to win
+    merely because their host appeared last in the preference map.
+    """
+    try:
+        int(str(issue_number))
+    except (TypeError, ValueError):
+        return list(downloads)
+
+    def explicit_issue(download):
+        issues = str(download.get('issues') or '').strip()
+        match = re.fullmatch(r'#?\s*(\d+)', issues)
+        if match:
+            return int(match.group(1))
+        match = re.search(
+            r'#\s*(\d+)(?![\d.])', str(download.get('series') or '')
+        )
+        return int(match.group(1)) if match else None
+
+    target_issue = int(str(issue_number))
+    explicit = [download for download in downloads if explicit_issue(download) is not None]
+    if not explicit:
+        return list(downloads)
+
+    matches = [
+        download for download in explicit
+        if explicit_issue(download) == target_issue
+    ]
+    if matches:
+        return matches
+    return [download for download in downloads if download not in explicit]
+
+
+def _matching_download_years(downloads, expected_years):
+    """Keep unknown years, but reject explicit non-overlapping sections."""
+    expected = {
+        int(year) for year in expected_years or []
+        if re.fullmatch(r'(?:19|20)\d{2}', str(year))
+    }
+    if not expected:
+        return list(downloads)
+    matches = []
+    for download in downloads:
+        years = [
+            int(year) for year in re.findall(
+                r'(?:19|20)\d{2}', str(download.get('year') or '')
+            )
+        ]
+        if not years:
+            matches.append(download)
+            continue
+        first, last = min(years), max(years)
+        if any(first <= year <= last for year in expected):
+            matches.append(download)
     return matches
 
 
@@ -812,16 +1382,657 @@ def _getcomics_anchor_site(anchor):
     return None
 
 
+def _is_read_online_anchor(anchor):
+    """Match the section terminator independent of provider capitalization."""
+    return str(anchor.get('title', '')).strip().casefold() == 'read online'
+
+
+def _release_variant(label):
+    label = str(label or '')
+    if re.search(r'hd[ -]?upscaled', label, re.I):
+        return 'HD-Upscaled'
+    if re.search(r'sd[ -]?digital', label, re.I):
+        return 'SD-Digital'
+    if re.search(r'hd[ -]?digital', label, re.I):
+        return 'HD-Digital'
+    return 'normal'
+
+
+def _availability_timestamp():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def _response_excerpt(response, limit=512 * 1024):
+    """Read enough of a landing page to classify it without fetching a file."""
+    chunks = []
+    total = 0
+    try:
+        iterator = response.iter_content(chunk_size=64 * 1024)
+    except AttributeError:
+        return str(getattr(response, 'text', '') or '')[:limit]
+    for chunk in iterator:
+        if not chunk:
+            continue
+        remaining = limit - total
+        chunks.append(chunk[:remaining])
+        total += min(len(chunk), remaining)
+        if total >= limit:
+            break
+    encoding = getattr(response, 'encoding', None) or 'utf-8'
+    return b''.join(chunks).decode(encoding, errors='replace')
+
+
+def _probe_terabox_path(session, wrapper_url, headers=None, timeout=20):
+    """Classify a TeraBox landing page without attempting an archive download."""
+    checked_at = _availability_timestamp()
+    try:
+        response = session.get(
+            wrapper_url,
+            headers=headers,
+            timeout=timeout,
+            allow_redirects=True,
+            stream=True,
+        )
+    except requests.RequestException as error:
+        return {
+            'availability_state': 'temporary',
+            'reason': 'TeraBox route check failed: %s' % error,
+            'checked_at': checked_at,
+        }
+
+    try:
+        status = int(response.status_code)
+        target_url = str(getattr(response, 'url', '') or wrapper_url)
+        target_host = (urllib.parse.urlparse(target_url).hostname or '').lower()
+        result = {
+            'target_url': target_url,
+            'target_host': target_host,
+            'checked_at': checked_at,
+        }
+        if status in (404, 410):
+            result.update({
+                'availability_state': 'dead',
+                'reason': 'TeraBox route returned HTTP %s' % status,
+            })
+            return result
+        if status == 429 or status >= 500:
+            result.update({
+                'availability_state': 'temporary',
+                'reason': 'TeraBox route returned HTTP %s' % status,
+            })
+            return result
+        if status < 200 or status >= 400:
+            result.update({
+                'availability_state': 'temporary',
+                'reason': 'TeraBox route returned HTTP %s' % status,
+            })
+            return result
+
+        excerpt = _response_excerpt(response).casefold()
+        dead_markers = (
+            'this link has expired',
+            'link has expired',
+            'file does not exist',
+            'file has been deleted',
+            'share link is invalid',
+            'the shared files have been canceled',
+        )
+        if any(marker in excerpt for marker in dead_markers):
+            result.update({
+                'availability_state': 'dead',
+                'reason': 'TeraBox reports that the shared file is unavailable',
+            })
+        elif any(
+            target_host == domain or target_host.endswith('.' + domain)
+            for domain in (
+                'terabox.com', 'terabox.app', '1024tera.com',
+                '1024terabox.com', 'dubox.com'
+            )
+        ):
+            result.update({
+                'availability_state': 'live',
+                'reason': 'TeraBox landing page is reachable',
+            })
+        else:
+            result.update({
+                'availability_state': 'advertised',
+                'reason': (
+                    'GetComics route is reachable but its TeraBox target was '
+                    'not independently confirmed'
+                ),
+            })
+        return result
+    finally:
+        response.close()
+
+
+def inspect_release_paths(candidate_url, session=None, headers=None, timeout=20):
+    """Return every advertised route and its independently observed state.
+
+    This is deliberately read-only. Native routes are recorded as advertised;
+    TeraBox is additionally checked through its landing page because Mylar has
+    no native TeraBox downloader and previously flattened that distinction into
+    an incorrect ``not_available`` result.
+    """
+    request_session = session or requests.Session()
+    own_session = session is None
+    checked_at = _availability_timestamp()
+    try:
+        try:
+            coordinated = provider_transport.coordinated_get(
+                request_session,
+                candidate_url,
+                session_factory=requests.Session,
+                close_stale=own_session,
+                headers=headers,
+                timeout=(timeout, timeout),
+                stream=True,
+            )
+            request_session = coordinated['session']
+            own_session = own_session or coordinated['fresh']
+            response = coordinated['response']
+        except requests.RequestException as error:
+            return {
+                'success': False,
+                'status': 'temporary',
+                'reason': 'GetComics page check failed: %s' % error,
+                'paths': [],
+            }
+        try:
+            if response.status_code in (404, 410):
+                return {
+                    'success': False,
+                    'status': 'dead',
+                    'reason': 'GetComics page returned HTTP %s'
+                    % response.status_code,
+                    'paths': [],
+                }
+            if response.status_code == 429 or response.status_code >= 500:
+                return {
+                    'success': False,
+                    'status': 'temporary',
+                    'reason': 'GetComics page returned HTTP %s'
+                    % response.status_code,
+                    'paths': [],
+                }
+            if response.status_code < 200 or response.status_code >= 400:
+                return {
+                    'success': False,
+                    'status': 'temporary',
+                    'reason': 'GetComics page returned HTTP %s'
+                    % response.status_code,
+                    'paths': [],
+                }
+            try:
+                page_text = _bounded_response_text(response, timeout=timeout)
+            except requests.RequestException as error:
+                return {
+                    'success': False,
+                    'status': 'temporary',
+                    'reason': 'GetComics page read failed: %s' % error,
+                    'paths': [],
+                }
+            soup = BeautifulSoup(page_text, 'html.parser')
+        finally:
+            response.close()
+
+        paths = []
+        variant = 'normal'
+        advertised_size = ''
+        for paragraph in soup.find_all('p'):
+            text = paragraph.get_text(' ', strip=True)
+            linkage = paragraph.find('div', {'class': 'aio-pulse'})
+            if linkage is None:
+                if all(marker in text for marker in ('Language', 'Year', 'Size')):
+                    variant = _release_variant(text)
+                    size_match = re.search(
+                        r'\bSize\s*:\s*(\d+(?:\.\d+)?\s*(?:KB|MB|GB))',
+                        text,
+                        re.I,
+                    )
+                    advertised_size = size_match.group(1) if size_match else ''
+                continue
+
+            anchor = paragraph.find('a', href=True)
+            if anchor is None or _is_read_online_anchor(anchor):
+                continue
+            # GetComics commonly emits invalid nested <p> markup. A simple
+            # forward-running size variable can therefore leak Part 1's size
+            # into Part 2. Resolve the nearest preceding metadata paragraph
+            # for every individual button and fingerprint that exact release
+            # section.
+            section_text = ''
+            size_label = anchor.find_previous(
+                'strong',
+                string=lambda value: bool(
+                    value
+                    and value.strip().casefold().startswith('size')
+                ),
+            )
+            metadata = size_label.find_parent('p') if size_label else None
+            if metadata is not None:
+                section_text = metadata.get_text(' ', strip=True)
+            path_variant = _release_variant(section_text) if section_text else variant
+            size_match = re.search(
+                r'\bSize\s*:\s*(\d+(?:\.\d+)?\s*(?:KB|MB|GB))',
+                section_text,
+                re.I,
+            )
+            path_size = size_match.group(1) if size_match else advertised_size
+            section_identity = ' '.join(
+                re.findall(r'[a-z0-9]+', section_text.casefold())
+            )
+            release_section = (
+                hashlib.sha256(section_identity.encode('utf-8')).hexdigest()
+                if section_identity else None
+            )
+            wrapper_url = urllib.parse.urljoin(candidate_url, anchor['href'])
+            site = _getcomics_anchor_site(anchor)
+            marker = '%s %s' % (
+                anchor.get('title', ''), anchor.get_text(' ', strip=True)
+            )
+            host = site or ('unrecognized: %s' % marker.strip().casefold())
+            link_type = link_type_for_site(site) if site else None
+            native_supported = native_link_type_available(link_type)
+            path = {
+                'variant': path_variant,
+                'size': path_size,
+                'release_section': release_section,
+                'host': host,
+                'link_type': link_type,
+                'wrapper_url': wrapper_url,
+                'native_supported': native_supported,
+                'availability_state': 'advertised',
+                'reason': (
+                    'advertised by GetComics'
+                    if native_supported
+                    else 'advertised but no native Mylar downloader is configured'
+                ),
+                'checked_at': checked_at,
+            }
+            if link_type == 'GC-Terabox':
+                path.update(
+                    _probe_terabox_path(
+                        request_session,
+                        wrapper_url,
+                        headers=headers,
+                        timeout=timeout,
+                    )
+                )
+            paths.append(path)
+        return {
+            'success': True,
+            'status': 'available' if paths else 'not_available',
+            'reason': None if paths else 'GetComics page has no download paths',
+            'paths': paths,
+        }
+    finally:
+        if own_session:
+            request_session.close()
+
+
 def _without_failed_getcomics_links(downloads, link_type_failure):
-    """Remove mirror types already tried by the current DDL queue item."""
-    if not link_type_failure:
-        return downloads
-    failed = {canonical_link_type(item) for item in link_type_failure}
+    """Remove exact mirrors already tried by the current DDL queue item.
+
+    Older callers pass a bare link type and retain the historical host-wide
+    exclusion. Queue retries now pass a hashed candidate descriptor so one
+    broken format does not suppress a distinct file on the same host.
+    """
     return [
         download
         for download in downloads
-        if link_type_for_site(download.get('site')) not in failed
+        if not _getcomics_candidate_failed(download, link_type_failure)
     ]
+
+
+def _quality_upgrade_downloads(downloads, allow_ai_upscaled=False):
+    """Keep automatic upgrades on a genuine HD source when one is advertised.
+
+    HD-Upscaled is eligible only when the library explicitly opts in. An
+    unlabelled release remains eligible for the final image-dimension gate,
+    but SD-only pages are never downloaded as automatic upgrades.
+    """
+    # Path probing is issue-scoped and verifies the actual release section.
+    # Once it has found native paths, do not mix in links scraped from nearby
+    # or related sections on the same page.  Those can be a different volume
+    # with the same title (for example a current Wonder Man issue next to the
+    # 1991 series pack).
+    probed = [item for item in downloads if item.get('quality_probed')]
+    if probed:
+        downloads = probed
+    hd = [
+        item for item in downloads
+        if str(item.get('site_type', '')).startswith('HD-Digital:')
+    ]
+    if hd:
+        return _largest_quality_release_group(hd), 'HD-Digital'
+    if allow_ai_upscaled:
+        upscaled = [
+            item for item in downloads
+            if str(item.get('site_type', '')).startswith('HD-Upscaled:')
+        ]
+        if upscaled:
+            return _largest_quality_release_group(upscaled), 'HD-Upscaled'
+    normal = [
+        item for item in downloads
+        if str(item.get('site_type', '')).startswith('normal:')
+    ]
+    if normal:
+        return _largest_quality_release_group(normal), 'normal'
+    return [], None
+
+
+def _quality_first_wanted_downloads(downloads, prefer_quality=False):
+    """Rank an initial acquisition by quality before mirror preference.
+
+    Wanted issues do not have a baseline archive yet, but GetComics still
+    advertises enough release identity to avoid downloading an SD or
+    unlabelled copy when an HD release is available.  Identity/range filters
+    run before this helper; it then keeps the best eligible release variant so
+    the existing host-priority loop only breaks ties between its mirrors.
+    """
+    if not prefer_quality:
+        return downloads, None
+
+    for variant in ('HD-Digital', 'HD-Upscaled', 'SD-Digital', 'normal'):
+        matches = [
+            item for item in downloads
+            if str(item.get('site_type', '')).startswith('%s:' % variant)
+        ]
+        if matches:
+            return _largest_quality_release_group(matches), variant
+    return downloads, None
+
+
+def _preferred_download_host(downloads, priority_order):
+    """Choose a mirror only after release identity and quality are fixed."""
+    priorities = {
+        str(host).strip().lower(): position
+        for position, host in enumerate(priority_order or [])
+    }
+    fallback = len(priorities)
+    return min(
+        enumerate(downloads),
+        key=lambda item: (
+            priorities.get(
+                str(_jd2_priority_key(item[1].get('site')) or '').lower(),
+                fallback,
+            ),
+            item[0],
+        ),
+    )[1]
+
+
+def _release_size_bytes(value):
+    match = re.search(
+        r'(\d+(?:\.\d+)?)\s*(KB|MB|GB)', str(value or ''), re.I
+    )
+    if not match:
+        return None
+    scale = {'KB': 1024, 'MB': 1024 ** 2, 'GB': 1024 ** 3}
+    return round(float(match.group(1)) * scale[match.group(2).upper()])
+
+
+def _largest_quality_release_group(downloads):
+    """Keep mirrors from one release when a page repeats the same variant.
+
+    GetComics pages can advertise two unlabelled digital releases under the
+    same variant name.  Their mirrors are not interchangeable: a 51 MB Shan
+    release and a 20 MB Lil release may expose different hosts.  For an
+    upgrade attempt, retain the largest advertised release group instead of
+    mixing the smaller release's mirrors into the candidate.
+    """
+    grouped = {}
+    order = []
+    for item in downloads:
+        release_group = item.get('release_group')
+        if not release_group:
+            return downloads
+        if release_group not in grouped:
+            grouped[release_group] = []
+            order.append(release_group)
+        grouped[release_group].append(item)
+    if len(grouped) <= 1:
+        return downloads
+
+    def advertised_size(group):
+        sizes = [
+            _release_size_bytes(item.get('size'))
+            for item in grouped[group]
+        ]
+        return max((size for size in sizes if size is not None), default=-1)
+
+    selected = max(order, key=advertised_size)
+    return grouped[selected]
+
+
+def _new_release_section(valid_links, variant, series):
+    """Create a unique section key while retaining a canonical variant."""
+    key = variant
+    suffix = 2
+    while key in valid_links:
+        key = '%s#%s' % (variant, suffix)
+        suffix += 1
+    valid_links[key] = {'series': series, 'variant': variant}
+    return key
+
+
+def _prefer_release_url(candidates, preferred_url):
+    if not preferred_url:
+        return candidates
+    preferred = str(preferred_url).rstrip('/')
+    return sorted(
+        candidates,
+        key=lambda item: 0
+        if _release_candidate_key(item) == preferred else 1,
+    )
+
+
+def _active_quality_candidate(issueid):
+    if not issueid:
+        return None
+    try:
+        from mylar import quality
+        return quality.active_upgrade(issueid)
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Unable to read active candidate context: %s',
+            error,
+        )
+        return None
+
+
+def _record_quality_options(
+    issueid, mainlink, valid_links, pack=False, comicinfo=None
+):
+    try:
+        from mylar import quality
+        options = []
+        paths = []
+        for section_key, section in valid_links.items():
+            links = section.get('links') or []
+            if not links:
+                continue
+            variant = section.get('variant') or section_key.split('#', 1)[0]
+            options.append({
+                'variant': variant,
+                'size': section.get('size') or links[0].get('size'),
+                'hosts': [link.get('site') for link in links if link.get('site')],
+            })
+            for link in links:
+                link_type = link_type_for_site(link.get('site'))
+                paths.append({
+                    'variant': variant,
+                    'size': section.get('size') or link.get('size'),
+                    'host': link.get('site'),
+                    'link_type': link_type,
+                    'wrapper_url': link.get('links'),
+                    'native_supported': native_link_type_available(link_type),
+                    'availability_state': 'advertised',
+                    'reason': (
+                        'advertised by GetComics'
+                        if native_link_type_available(link_type)
+                        else 'advertised but no native Mylar downloader is configured'
+                    ),
+                })
+        quality.record_candidate_options(
+            issueid, mainlink, options, paths=paths
+        )
+        if pack and comicinfo:
+            requested = str(comicinfo[0].get('IssueNumber') or '').strip()
+            if re.fullmatch(r'0*\d+', requested):
+                matching_ranges = set()
+                matching_links = []
+                for section in valid_links.values():
+                    for link in section.get('links') or []:
+                        issue_range = _issue_range_from_release(
+                            link.get('issues'), link.get('series')
+                        )
+                        if issue_range and int(requested) in issue_range:
+                            matching_ranges.add(
+                                (issue_range[0], issue_range[-1])
+                            )
+                            matching_links.append(link)
+                if len(matching_ranges) == 1:
+                    first_issue, last_issue = next(iter(matching_ranges))
+                    year = next((
+                        str(link.get('year') or '').strip()
+                        for link in matching_links if link.get('year')
+                    ), '')
+                    title = '%s #%s - %s%s' % (
+                        comicinfo[0].get('ComicName'), first_issue, last_issue,
+                        ' (%s)' % year if year else '',
+                    )
+                    quality.record_pack_candidate_siblings(
+                        issueid, mainlink, title, first_issue, last_issue
+                    )
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Unable to record advertised variants: %s', error
+        )
+
+
+def _record_quality_selection(issueid, mainlink, link, only_if_empty=False):
+    try:
+        from mylar import quality
+        variant = str(link.get('site_type') or 'normal').split(':', 1)[0]
+        quality.record_candidate_selection(
+            issueid,
+            mainlink,
+            variant,
+            link.get('size'),
+            link_type_for_site(link.get('site')),
+            only_if_empty=only_if_empty,
+            path_url=link.get('links'),
+        )
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Unable to record selected variant: %s', error
+        )
+
+
+def _known_quality_candidate_links(issueid, mainlink, series):
+    """Return issue-scoped native paths learned by the quality path probe."""
+    try:
+        from mylar import quality
+        attempt = quality.active_upgrade(issueid)
+        candidate_url = attempt['candidate_url'] if attempt else mainlink
+        rows = quality.candidate_paths(issueid, candidate_url)
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Unable to load probed candidate paths: %s',
+            error,
+        )
+        return []
+    links = []
+    for path in rows:
+        if not path.get('wrapper_url') or not int(
+            path.get('native_supported') or 0
+        ):
+            continue
+        # Only path-probe outcomes are authoritative enough to merge into a
+        # parsed release.  ``advertised`` merely means a link appeared in the
+        # page HTML and may belong to a related/nearby release section.
+        if path.get('availability_state') not in ('available', 'live'):
+            continue
+        if path.get('download_state') not in (None, 'untried'):
+            continue
+        site = str(path.get('host') or '').strip().casefold()
+        if link_type_for_site(site) != path.get('link_type'):
+            continue
+        links.append({
+            'series': series,
+            'site': site,
+            'year': None,
+            'issues': None,
+            'size': path.get('advertised_size'),
+            'links': path['wrapper_url'],
+            'pack': True,
+            'site_type': '%s:%s' % (
+                path.get('variant') or 'normal', site
+            ),
+            'release_group': path.get('variant') or 'normal',
+            'quality_probed': True,
+        })
+    return links
+
+
+def _getcomics_candidate_identity(candidate):
+    """Return a stable identity for redirects whose encrypted URL rotates."""
+    if not candidate:
+        return None
+    fields = []
+    for key in ('series', 'year', 'issues', 'size'):
+        value = candidate.get(key)
+        fields.append(' '.join(str(value or '').lower().split()))
+    if not any(fields):
+        return None
+    return hashlib.sha256('\x1f'.join(fields).encode('utf-8')).hexdigest()
+
+
+def getcomics_candidate_failure(link_type, link, candidate=None):
+    """Return a log-safe identity for one failed GetComics mirror."""
+    candidate_key = None
+    if link:
+        candidate_key = hashlib.sha256(
+            str(link).encode('utf-8')
+        ).hexdigest()
+    return {
+        'link_type': canonical_link_type(link_type),
+        'candidate_key': candidate_key,
+        'candidate_identity': _getcomics_candidate_identity(candidate),
+    }
+
+
+def _getcomics_candidate_failed(download, failures):
+    """Return whether this exact mirror, or its legacy host, already failed."""
+    if not failures:
+        return False
+
+    link_type = link_type_for_site(download.get('site'))
+    candidate = getcomics_candidate_failure(
+        link_type, download.get('links')
+    )
+    for failure in failures:
+        if isinstance(failure, dict):
+            failed_type = canonical_link_type(failure.get('link_type'))
+            if failed_type != link_type:
+                continue
+            failed_identity = failure.get('candidate_identity')
+            if failed_identity is not None:
+                if failed_identity == _getcomics_candidate_identity(download):
+                    return True
+                continue
+            failed_key = failure.get('candidate_key')
+            if failed_key is None and failure.get('link'):
+                failed_key = getcomics_candidate_failure(
+                    failed_type, failure['link']
+                )['candidate_key']
+            if failed_key is None or failed_key == candidate['candidate_key']:
+                return True
+        elif canonical_link_type(failure) == link_type:
+            return True
+    return False
 
 
 def _parse_legacy_issue_pack_links(
@@ -920,6 +2131,67 @@ def _parse_legacy_issue_pack_links(
     return links
 
 
+def _response_download_filename(response):
+    """Return a decoded filename from a streamed direct-download response."""
+    disposition = str(
+        getattr(response, 'headers', {}).get('Content-Disposition') or ''
+    )
+    match = re.search(
+        r"filename\*?=(?:UTF-8'')?[\"']?([^\"';]+)",
+        disposition,
+        re.IGNORECASE,
+    )
+    if match is not None:
+        filename = match.group(1).strip()
+    else:
+        filename = os.path.basename(
+            urllib.parse.urlparse(getattr(response, 'url', '') or '').path
+        )
+    previous = None
+    while filename and filename != previous:
+        previous = filename
+        filename = urllib.parse.unquote(filename)
+    return filename or None
+
+
+def _select_named_legacy_pack_member(links, issue_title, resolve_filename):
+    """Resolve a uniquely named file hidden behind an advertised pack range.
+
+    Some legacy GetComics pages place several individual graphic novels under
+    one ``#1-4`` heading.  Their wrapper links are indistinguishable in HTML,
+    but the main server exposes each actual filename in redirect headers.  A
+    unique title-token match is positive exact-member evidence.
+    """
+    title_tokens = {
+        token for token in re.findall(r'[a-z0-9]+', str(issue_title).casefold())
+        if token not in ('a', 'an', 'the', 'and', 'of')
+    }
+    candidates = [
+        link for link in links
+        if link_type_for_site(link.get('site')) == 'GC-Main'
+    ]
+    if not title_tokens or len(candidates) < 2:
+        return None
+    matches = []
+    for link in candidates:
+        try:
+            filename = resolve_filename(link.get('links'))
+        except Exception:
+            continue
+        filename_tokens = set(
+            re.findall(r'[a-z0-9]+', str(filename or '').casefold())
+        )
+        if title_tokens.issubset(filename_tokens):
+            selected = dict(link)
+            selected.update({
+                'series': os.path.splitext(str(filename))[0],
+                'issues': None,
+                'pack': False,
+            })
+            matches.append(selected)
+    return matches[0] if len(matches) == 1 else None
+
+
 def _parse_legacy_exact_issue_links(soup):
     """Parse exact issue downloads embedded beside a broader legacy pack."""
     links = []
@@ -994,41 +2266,41 @@ def _parse_legacy_section_pack_links(soup):
         if parsed is None:
             continue
 
-        download_link = None
-        for node in strong.find_all_next(['strong', 'a']):
+        download_links = []
+        for node in strong.find_all_next(['strong', 'a', 'hr']):
             if node is strong:
                 continue
+            if node.name == 'hr':
+                break
             if node.name == 'strong' and _parse_issue_pack_title(
                 node.get_text(' ', strip=True)
             ) is not None:
                 break
             if node.name != 'a' or not node.get('href'):
                 continue
-            marker = '%s %s' % (
-                node.get('title', ''),
-                node.get_text(' ', strip=True),
-            )
-            if any(
-                candidate in marker.lower()
-                for candidate in ('download now', 'main server', 'link 1')
+            site = _getcomics_anchor_site(node)
+            if (
+                site is not None
+                and 'sh.st' not in node['href']
+                and queueable_link_type(site)
             ):
-                download_link = node['href']
-                break
-        if download_link is None:
+                download_links.append((node['href'], site))
+        if not download_links:
             continue
 
         details = strong.parent.get_text(' ', strip=True)
         size_match = re.search(r'([\d.]+\s*(?:MB|GB))', details, re.IGNORECASE)
-        links.append(
+        links.extend(
             {
                 'series': label,
-                'site': 'download now',
+                'site': site,
                 'year': parsed['year'],
                 'issues': parsed['issues'],
                 'size': size_match.group(1) if size_match else None,
                 'links': download_link,
                 'pack': True,
             }
+            for download_link, site in download_links
         )
     return links
 
@@ -1308,6 +2580,66 @@ def _indexed_collection_source_urls(comicname, year):
     ]
 
 
+def _catalog_collection_title_matches(title, comicname):
+    """Return whether a catalog title is an exact-series collection page.
+
+    Sitemap titles are only discovery hints.  Keep this deliberately narrow;
+    the canonical page parser must still prove a bounded issue range before a
+    result can be returned.
+    """
+    normalized = _normalize_getcomics_text(title)
+    match = re.match(
+        r'^(.*?)\s+(?:\(\s*)?(?:the\s+)?(?:complete\s+)?'
+        r'(?:collection|collected\s+stories)(?:\s*\))?'
+        r'(?:\s*\((?:19|20)\d{2}(?:\s*-\s*(?:19|20)\d{2})?\))?\s*$',
+        normalized,
+        re.IGNORECASE,
+    )
+    if bool(
+        match
+        and _pack_series_key(match.group(1)) == _pack_series_key(comicname)
+    ):
+        return True
+
+    # Sitemap-derived catalog titles lose range punctuation. Admit an exact
+    # series prefix followed immediately by a bounded numeric run (for
+    # example ``Y The Last Man 1 60 Volume 1 10 Extras``). This is only a
+    # discovery hint: the canonical page parser below must still prove one
+    # exact-series download subrange containing the requested issue.
+    title_slug = _getcomics_slug(normalized)
+    series_slug = _getcomics_slug(comicname)
+    if not title_slug.startswith(series_slug + '-'):
+        return False
+    remainder = title_slug[len(series_slug) + 1:]
+    # Volume-qualified series pages commonly put the publication volume
+    # before the issue run (``Wolverine Vol 3 1 90 Annuals``).  Treat that
+    # marker as part of the discovery hint; the canonical page parser and
+    # downstream year/volume checks still have to prove the actual download.
+    range_match = re.match(
+        r'^(?:vol(?:ume)?-0*\d+-)?0*(\d+)-0*(\d+)(?:-|$)',
+        remainder,
+    )
+    if range_match is None:
+        return False
+    first = int(range_match.group(1))
+    last = int(range_match.group(2))
+    # A normal single-issue title followed by its publication year loses the
+    # punctuation in the sitemap slug (``Wolverine #25 (2026)`` becomes
+    # ``wolverine-25-2026``).  Do not let those false ranges consume the
+    # bounded collection-page inspection budget.
+    return last > first and not 1900 <= last <= 2099
+
+
+def _catalog_collection_series_key(label):
+    """Normalize a collection's ``Series Vol. 1-5`` range label."""
+    parsed = _parse_issue_pack_title(label)
+    series = parsed['series'] if parsed is not None else label
+    series = re.sub(
+        r'\bvol(?:ume)?\.?\s*$', '', str(series), flags=re.IGNORECASE
+    ).strip()
+    return _pack_series_key(series)
+
+
 def _fcbd_collection_result(title, query):
     """Represent a yearly FCBD collection as the exact watched special.
 
@@ -1462,15 +2794,24 @@ def _oneoff_alias_result(title, query, oneoff=False):
         )
     except (TypeError, ValueError):
         issue_matches = False
+    try:
+        numberless_issue_one = (
+            bool(oneoff) and issue_match is None and int(issue) == 1
+        )
+    except (TypeError, ValueError):
+        numberless_issue_one = False
     title_year = re.search(
         r'\(\s*((?:19|20)\d{2})\s*\)\s*$', str(title)
     )
     if (
         not issue
         or not year
-        or not issue_matches
-        or title_year is None
-        or title_year.group(1) != year
+        or not (issue_matches or numberless_issue_one)
+        or (
+            title_year is not None
+            and title_year.group(1) != year
+        )
+        or (title_year is None and not numberless_issue_one)
     ):
         return None
 
@@ -1489,11 +2830,16 @@ def _oneoff_alias_result(title, query, oneoff=False):
         return None
 
     comicname = query['comicname']
+    matched_year = title_year.group(1) if title_year is not None else None
     return {
-        'title': '%s #%s (%s)' % (comicname, issue, year),
+        'title': (
+            '%s #%s (%s)' % (comicname, issue, matched_year)
+            if matched_year is not None
+            else '%s #%s' % (comicname, issue)
+        ),
         'filename': title,
         'series': comicname,
-        'year': year,
+        'year': matched_year,
         'pack': False,
         'volume': None,
         'annuals': False,
@@ -1596,6 +2942,15 @@ def _weekly_pack_exact_label(label, series_name, issue):
     normalized = _normalize_getcomics_text(label).split(':', 1)[0].strip()
     match = re.match(r'^(.*?)\s+#\s*([^\s(]+)', normalized)
     if match is None:
+        # Standalone annuals are commonly listed without an explicit ``#1``
+        # on weekly pages.  Require the exact annual release name and issue 1;
+        # never extend this omission to ordinary series or later issues.
+        if (
+            normalize_issue(issue) == normalize_issue('1')
+            and re.search(r'\bannual\b', series_name, re.IGNORECASE)
+            and _pack_series_key(normalized) == _pack_series_key(series_name)
+        ):
+            return normalized
         return None
     def issue_key(value):
         return normalize_issue(value)
@@ -1605,6 +2960,33 @@ def _weekly_pack_exact_label(label, series_name, issue):
     if _pack_series_key(match.group(1)) != _pack_series_key(series_name):
         return None
     return normalized
+
+
+def _trusted_persisted_remote_zip_url(value):
+    """Accept only provider archive hosts previously persisted by Mylar."""
+    try:
+        parsed = urllib.parse.urlparse(str(value or ''))
+    except (TypeError, ValueError):
+        return None
+    hostname = (parsed.hostname or '').lower().rstrip('.')
+    try:
+        explicit_port = parsed.port
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != 'https'
+        or not parsed.path
+        or parsed.username
+        or parsed.password
+        or explicit_port is not None
+    ):
+        return None
+    if not (
+        hostname.endswith('.comicfiles.ru')
+        or hostname.endswith('.getcomics.info')
+    ):
+        return None
+    return parsed.geturl()
 
 
 def _select_weekly_item_page(
@@ -1705,6 +3087,12 @@ def _select_weekly_pack_archive(soup, series_name, issue, source_date=None):
     for item in pack_list.find_all('li', recursive=False):
         label = item.get_text(' ', strip=True)
         if not label.casefold().startswith(wanted_prefix.casefold()):
+            continue
+        # Weekly pages can advertise the normal publisher archive alongside
+        # a separately recompressed WebP edition with the same prefix.  The
+        # normal archive is the canonical source and avoids turning one
+        # proven pack into a false ambiguity.
+        if re.search(r'\(\s*webp\s*\)', label, re.IGNORECASE):
             continue
         size_match = re.search(
             r'\(([\d.]+\s*(?:MB|GB))\)', label, re.IGNORECASE
@@ -1897,11 +3285,34 @@ def _ddl_queue_id(
     return queue_id
 
 
+def _ddl_exact_member_queue_id(release_id, comicid, issueid):
+    """Scope one release page's individually addressable member by IssueID."""
+    queue_id = _ddl_queue_id(release_id, comicid, False)
+    return _ddl_queue_id(queue_id, issueid, False)
+
+
 def _ddl_retry_queue_id(record_id, position=1):
     """Reuse the persisted row for a retry instead of orphaning it."""
     if position == 1:
         return str(record_id)
     return '%s-retry-%s' % (record_id, position)
+
+
+def _ddl_record_is_active(dbconn, record_id, retry_record_id=None):
+    """Return whether another queue row already owns this release.
+
+    A mirror retry deliberately reuses its original ``ddl_info`` row.  That
+    row is still marked Downloading while the worker selects the replacement,
+    so it must not be treated as a competing owner of itself.
+    """
+    if retry_record_id is not None and str(record_id) == str(retry_record_id):
+        return False
+    row = dbconn.selectone(
+        'SELECT status FROM ddl_info WHERE ID=?', [record_id]
+    ).fetchone()
+    return row is not None and row['status'] in (
+        'Queued', 'Downloading', 'Processing'
+    )
 
 
 def _release_candidate_key(candidate):
@@ -1924,10 +3335,25 @@ def _release_candidate_is_failed(candidate, failed_release_keys):
         post_id = entry.get('id')
     except AttributeError:
         post_id = None
+    if post_id is not None:
+        # Search-page article IDs use ``post-123`` while persisted DDL rows
+        # and page parsing use ``123``.  Normalize the presentation prefix so
+        # a rejected page cannot re-enter as a supposedly fresh candidate and
+        # prevent bounded weekly/collection fallbacks from running.
+        post_id = re.sub(r'^post-', '', str(post_id)).strip()
     return bool(
         (key is not None and key in failed_release_keys)
         or (post_id is not None and 'id:%s' % post_id in failed_release_keys)
     )
+
+
+def _failed_release_record_key(record_id):
+    """Recover the candidate ID without collapsing hashed catalog IDs."""
+    value = str(record_id or '')
+    hashed = re.match(r'^((?:catalog|quality)-[0-9a-f]{16})(?:-|$)', value)
+    if hashed:
+        return hashed.group(1)
+    return value.split('-', 1)[0]
 
 
 def _failed_release_keys(issueid, comicid, dbconn=None):
@@ -1935,9 +3361,25 @@ def _failed_release_keys(issueid, comicid, dbconn=None):
     if issueid is None and comicid is None:
         return set()
     myDB = dbconn or db.DBConnection()
+    requested_issue = None
+    if issueid is not None:
+        for table in ('issues', 'annuals'):
+            try:
+                issue_row = myDB.selectone(
+                    'SELECT Int_IssueNumber FROM %s WHERE IssueID=?' % table,
+                    [issueid],
+                ).fetchone()
+            except Exception:
+                issue_row = None
+            if issue_row is not None:
+                requested_issue = _issue_base_number(
+                    issue_row['Int_IssueNumber']
+                )
+                break
     try:
         rows = myDB.select(
-            "SELECT ID, mainlink, updated_date FROM ddl_info WHERE "
+            "SELECT ID, mainlink, updated_date, pack, issues, series "
+            "FROM ddl_info WHERE "
             "status='Failed' AND (comicid=? OR issueid=?)",
             [comicid, issueid],
         )
@@ -1950,6 +3392,18 @@ def _failed_release_keys(issueid, comicid, dbconn=None):
     failed = set()
     cooldown_start = datetime.datetime.now() - datetime.timedelta(hours=6)
     for row in rows:
+        try:
+            failed_pack = bool(row['pack'])
+        except (KeyError, TypeError, IndexError):
+            failed_pack = False
+        if failed_pack and requested_issue is not None:
+            failed_range = _issue_range_from_release(
+                row['issues'], row['series']
+            )
+            if failed_range and requested_issue not in failed_range:
+                # One GetComics page can expose several independent bounded
+                # downloads. Exhausting #21-40 must not suppress #41-60.
+                continue
         try:
             updated_date = row['updated_date']
         except (KeyError, TypeError, IndexError):
@@ -1969,7 +3423,7 @@ def _failed_release_keys(issueid, comicid, dbconn=None):
         except (KeyError, TypeError):
             record_id = None
         if record_id:
-            failed.add('id:%s' % str(record_id).split('-', 1)[0])
+            failed.add('id:%s' % _failed_release_record_key(record_id))
     return failed
 
 
@@ -2030,6 +3484,7 @@ def _select_remote_zip_label_member(members, label, max_member_size):
             continue
         if (
             not filename
+            or _cover_only_pack_member(filename)
             or os.path.splitext(filename)[1].lower()
             not in ('.cbz', '.cbr', '.cb7', '.pdf')
             or not 0 < size <= max_member_size
@@ -2054,6 +3509,17 @@ def _select_remote_zip_label_member(members, label, max_member_size):
     best_score = ranked[0][:2]
     best = [item[3] for item in ranked if item[:2] == best_score]
     return best[0] if len(best) == 1 else None
+
+
+def _cover_only_pack_member(filename):
+    """Identify provider members advertised as alternate-cover payloads."""
+    basename = os.path.basename(str(filename or ''))
+    return bool(re.search(
+        r'\b(?:variant(?:\s+cover)?|cover\s+variant|virgin\s+cover|'
+        r'sketch\s+cover|covers?\s+only|vc)\b',
+        basename,
+        re.IGNORECASE,
+    ))
 
 
 def _select_remote_zip_issue_member(
@@ -2097,6 +3563,7 @@ def _select_remote_zip_issue_member(
             not in ('.cbz', '.cbr', '.cb7', '.pdf')
             or not 0 < size <= max_member_size
             or not crc
+            or _cover_only_pack_member(basename)
             or re.search(
                 r'\b(?:panini|omnibus|deluxe|hardcover|collection|tpb|hc)\b',
                 basename,
@@ -2145,7 +3612,27 @@ def _select_remote_zip_issue_member(
             if not expected_years.intersection(filename_years):
                 continue
         matches.append(member)
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        # Event packs can contain the numbered issue and a separately named
+        # digital companion such as ``Avengers vs. X-Men 006 Infinite``.
+        # Both parse to the watched series/number, but only the regular issue
+        # is a valid replacement candidate. Keep ambiguity fail-closed unless
+        # removing explicit companion labels leaves exactly one. Explicit
+        # cover-only/variant members were already excluded before parsing.
+        primary = [
+            member for member in matches
+            if not re.search(
+                r'\b0*\d+(?:\.\d+)?\s+(?:infinite|program|preview|'
+                r'covers?\s+only)\b',
+                os.path.basename(getattr(member, 'filename', '')),
+                re.IGNORECASE,
+            )
+        ]
+        if len(primary) == 1:
+            return primary[0]
+    return None
 
 
 def _pixeldrain_pack_issue_member(
@@ -2214,19 +3701,31 @@ def _pixeldrain_pack_issue_member(
     if archive_url is None:
         return None
 
-    with RemoteZip(
-        archive_url,
-        session=session,
-        headers=headers,
-        timeout=(30, 60),
-    ) as archive:
-        member = _select_remote_zip_issue_member(
-            archive.infolist(),
-            comicname,
-            issue,
-            expected_years,
-            max_member_size,
+    cooling = provider_transport.remaining(archive_url)
+    if cooling > 0:
+        raise provider_transport.HostCooldown(
+            archive_url, int(cooling) + 1
         )
+    try:
+        with RemoteZip(
+            archive_url,
+            session=session,
+            headers=headers,
+            timeout=(30, 60),
+        ) as archive:
+            member = _select_remote_zip_issue_member(
+                archive.infolist(),
+                comicname,
+                issue,
+                expected_years,
+                max_member_size,
+            )
+    except requests.exceptions.Timeout:
+        # A remote ZIP index probe can otherwise serialize an entire Wanted
+        # sweep behind the same dead archive host.  Share one short circuit
+        # break across issues, then continue with the page's other mirrors.
+        provider_transport.defer(archive_url, 300)
+        raise
     if member is None:
         return None
     return {
@@ -2409,6 +3908,18 @@ class GC(object):
                 logger.warn('[JD2] Unable to initialize helper: %s', err)
                 self.jd2 = None
 
+    def _get(self, url, **kwargs):
+        """Issue one host-coordinated GET and retain any clean session."""
+        coordinated = provider_transport.coordinated_get(
+            self.session,
+            url,
+            session_factory=requests.Session,
+            block=False,
+            **kwargs
+        )
+        self.session = coordinated['session']
+        return coordinated['response']
+
     def search(self,is_info=None):
 
         self.cookie_receipt()
@@ -2437,6 +3948,13 @@ class GC(object):
 
         try:
             prefer_pack = _prefer_pack_search(is_info)
+            quality_candidate = _active_quality_candidate(
+                self.issueid or (is_info or {}).get('IssueID')
+            )
+            preferred_release_url = (
+                quality_candidate['candidate_url']
+                if quality_candidate else None
+            )
             failed_releases = _failed_release_keys(
                 self.issueid or (is_info or {}).get('IssueID'),
                 self.comicid or (is_info or {}).get('ComicID'),
@@ -2492,6 +4010,63 @@ class GC(object):
                     )
                 )
 
+            # Quality discovery has already selected and validated one
+            # canonical GetComics release page. Reuse that exact page before
+            # any year-scoped catalog lookup or WordPress search. Issue-run
+            # packs are commonly published years after the individual issue,
+            # so looking them up by the issue year can otherwise miss the
+            # known release and needlessly trip provider throttling.
+            quality_matches = search_filer.search_check().check_for_results(
+                self.quality_candidate_results(is_info, quality_candidate),
+                is_info,
+                prefer_pack=prefer_pack,
+                deprioritize_keys=failed_releases,
+            )
+            quality_matches = _prioritize_release_candidates(
+                quality_matches,
+                failed_releases,
+                prefer_pack=prefer_pack,
+            )
+            if quality_matches and not _release_candidate_is_failed(
+                quality_matches[0], failed_releases
+            ):
+                logger.info(
+                    '[QUALITY-UPGRADE] Reusing the verified candidate page '
+                    'for %s #%s.',
+                    self.query.get('comicname'),
+                    self.query.get('issue'),
+                )
+                return quality_matches
+
+            persisted_remote_matches = []
+            if prefer_pack:
+                persisted_remote_matches = (
+                    search_filer.search_check().check_for_results(
+                        self.persisted_remote_zip_results(is_info),
+                        is_info,
+                        prefer_pack=False,
+                        deprioritize_keys=failed_releases,
+                    )
+                )
+                persisted_remote_matches = _prioritize_release_candidates(
+                    persisted_remote_matches,
+                    failed_releases,
+                    prefer_pack=False,
+                )
+            if (
+                persisted_remote_matches
+                and not _release_candidate_is_failed(
+                    persisted_remote_matches[0], failed_releases
+                )
+            ):
+                logger.info(
+                    '[DDL-REMOTE-ZIP] Reused a proven sibling archive for '
+                    '%s #%s.',
+                    self.query.get('comicname'),
+                    self.query.get('issue'),
+                )
+                return persisted_remote_matches
+
             # A series-level backfill explicitly sets allow_packs.  In that
             # mode, try the provider's exact indexed run before probing one
             # predictable issue URL; otherwise a 50-issue verified archive
@@ -2509,6 +4084,9 @@ class GC(object):
                 failed_releases,
                 prefer_pack=prefer_pack,
             )
+            catalog_matches = _prefer_release_url(
+                catalog_matches, preferred_release_url
+            )
             if catalog_matches and not _release_candidate_is_failed(
                 catalog_matches[0], failed_releases
             ):
@@ -2519,6 +4097,35 @@ class GC(object):
                     self.query.get('issue'),
                 )
                 return catalog_matches
+
+            catalog_collection_matches = []
+            if prefer_pack:
+                catalog_collection_matches = (
+                    search_filer.search_check().check_for_results(
+                        self.catalog_collection_results(is_info),
+                        is_info,
+                        prefer_pack=True,
+                        deprioritize_keys=failed_releases,
+                    )
+                )
+                catalog_collection_matches = _prioritize_release_candidates(
+                    catalog_collection_matches,
+                    failed_releases,
+                    prefer_pack=True,
+                )
+                if (
+                    catalog_collection_matches
+                    and not _release_candidate_is_failed(
+                        catalog_collection_matches[0], failed_releases
+                    )
+                ):
+                    logger.info(
+                        '[DDL-PROVIDER-COLLECTION] Found a verified catalog '
+                        'subrange for %s #%s.',
+                        self.query.get('comicname'),
+                        self.query.get('issue'),
+                    )
+                    return catalog_collection_matches
 
             direct_matches = search_filer.search_check().check_for_results(
                 self.direct_issue_results(is_info),
@@ -2601,6 +4208,12 @@ class GC(object):
                     'exhausted; searching for another matching release.'
                 )
                 deferred_matches.extend(catalog_matches)
+            if catalog_collection_matches:
+                logger.info(
+                    '[DDL-CANDIDATES] Catalog collection was previously '
+                    'exhausted; searching for another matching release.'
+                )
+                deferred_matches.extend(catalog_collection_matches)
 
             for sf, pack_fallback in search_steps:
                 verified_matches = []
@@ -2727,7 +4340,13 @@ class GC(object):
             if not has_fresh_match:
                 weekly_matches = (
                     search_filer.search_check().check_for_results(
-                        self.weekly_pack_results(is_info),
+                        # Ordinary candidates are exhausted at this point.
+                        # Skip the individual page advertised by the weekly
+                        # list, because it can be the same broken page, and
+                        # inspect the exact publisher-pack member instead.
+                        self.weekly_pack_results(
+                            is_info, prefer_archive=True
+                        ),
                         is_info,
                         prefer_pack=False,
                         deprioritize_keys=failed_releases,
@@ -2803,6 +4422,12 @@ class GC(object):
                     prefer_pack=prefer_pack,
                 )
 
+        except provider_transport.HostCooldown as error:
+            from mylar.search import TransientSearchError
+            raise TransientSearchError(
+                error.retry_after,
+                'GetComics host cooldown is still active',
+            )
         except requests.exceptions.Timeout as e:
             logger.warn(
                 'Timeout occured fetching data from DDL: %s' % e
@@ -2883,6 +4508,75 @@ class GC(object):
                 )
             return fresh
 
+    def quality_candidate_results(self, is_info, quality_candidate):
+        """Yield the exact release selected by the quality catalog scan."""
+        if not quality_candidate or not quality_candidate['candidate_url']:
+            return
+
+        from mylar import quality
+
+        title = quality_candidate['candidate_title'] or ''
+        url = str(quality_candidate['candidate_url'])
+        if not _trusted_getcomics_release_url(url):
+            logger.warn(
+                '[QUALITY-UPGRADE] Refusing candidate outside trusted '
+                'GetComics HTTPS hosts: %s', url,
+            )
+            return
+
+        pack_info = None
+        labels = quality._pack_title_labels(title, url)
+        for label in labels:
+            parsed = self.check_for_pack(
+                label, issue_in_pack=self.query.get('issue')
+            )
+            if parsed is None:
+                continue
+            if pack_info is None or parsed['pack']:
+                pack_info = parsed
+            if parsed['pack']:
+                break
+        if pack_info is None:
+            return
+        if pack_info['pack']:
+            requested = str(self.query.get('issue') or '').strip()
+            if re.fullmatch(r'0*\d+', requested):
+                requested = int(requested)
+                for issue_range in _issue_ranges_from_release(*labels):
+                    if requested not in issue_range:
+                        continue
+                    pack_info = dict(pack_info)
+                    pack_info['issues'] = '#%s - %s' % (
+                        min(issue_range), max(issue_range)
+                    )
+                    break
+
+        created = str(quality_candidate['created_at'] or '')[:10]
+        try:
+            pubdate = datetime.datetime.strptime(
+                created, '%Y-%m-%d'
+            ).strftime('%a, %d %b %Y %H:%M:%S')
+        except ValueError:
+            pubdate = 'Wed, 01 Jan %s 00:00:00' % self.query.get('year')
+        yield {
+            'title': pack_info['title'],
+            'pubdate': pubdate,
+            'filename': pack_info['filename'],
+            'size': '0M',
+            'pack': pack_info['pack'],
+            'series': pack_info['series'],
+            'volume': pack_info['volume'] if pack_info['pack'] else None,
+            'gc_booktype': pack_info['gc_booktype'],
+            'issues': pack_info['issues'],
+            'link': url,
+            'year': pack_info['year'],
+            'id': 'quality-%s' % hashlib.sha256(
+                url.encode('utf-8')
+            ).hexdigest()[:16],
+            'site': 'DDL(GetComics)',
+            'quality_candidate': True,
+        }
+
     def catalog_results(self, is_info):
         """Yield exact candidates from the persistent provider catalog."""
         try:
@@ -2916,6 +4610,40 @@ class GC(object):
                 )
             if pack_info is None:
                 continue
+
+            requested_issue = str(self.query.get('issue') or '').strip()
+            if re.fullmatch(r'\d+\.\d+', requested_issue):
+                # Sitemap slugs replace decimal punctuation with a hyphen, so
+                # an old exact page can arrive as ``series 1 5``. Once the
+                # complete title is proven to be only the requested series and
+                # those decimal components, restore the punctuation before the
+                # legacy search parser sees it; otherwise it can misread #1.5
+                # as issue #5 or a 1-5 range.
+                issue_tokens = ' '.join(requested_issue.split('.'))
+                series = normalize_series(_normalize_getcomics_text(
+                    self.query.get('comicname')
+                ))
+                decimal_title = normalize_series(title)
+                series_aliases = {series}
+                if series.startswith('the '):
+                    series_aliases.add(series[4:])
+                if decimal_title in {
+                    '%s %s' % (alias, issue_tokens)
+                    for alias in series_aliases if alias
+                }:
+                    canonical = '%s #%s (%s)' % (
+                        self.query.get('comicname'),
+                        requested_issue,
+                        self.query.get('year'),
+                    )
+                    pack_info = dict(pack_info)
+                    pack_info.update({
+                        'title': canonical,
+                        'filename': canonical,
+                        'series': self.query.get('comicname'),
+                        'issues': requested_issue,
+                        'year': self.query.get('year'),
+                    })
 
             published = candidate['published_date']
             try:
@@ -2977,10 +4705,21 @@ class GC(object):
         candidate_years = [str(self.query.get('year'))]
         for field in ('StoreDate', 'IssueDate', 'digitaldate', 'DigitalDate'):
             match = re.match(
-                r'^((?:19|20)\d{2})', str(is_info.get(field) or '')
+                r'^((?:19|20)\d{2})-(\d{2})',
+                str(is_info.get(field) or ''),
             )
             if match and match.group(1) not in candidate_years:
                 candidate_years.append(match.group(1))
+            if match and title_oneoff:
+                issue_year = int(match.group(1))
+                month = int(match.group(2))
+                adjacent_year = None
+                if month in (11, 12):
+                    adjacent_year = str(issue_year + 1)
+                elif month in (1, 2, 3):
+                    adjacent_year = str(issue_year - 1)
+                if adjacent_year and adjacent_year not in candidate_years:
+                    candidate_years.append(adjacent_year)
         direct_slugs = []
         for candidate_year in candidate_years:
             direct_slugs.extend(
@@ -2995,7 +4734,7 @@ class GC(object):
         for slug in dict.fromkeys(direct_slugs):
             for category in categories:
                 url = '%s/%s/%s/' % (self.url.rstrip('/'), category, slug)
-                response = self.session.get(
+                response = self._get(
                     url,
                     verify=True,
                     headers=self.headers,
@@ -3020,13 +4759,20 @@ class GC(object):
                     title_meta.get('content') if title_meta else ''
                 )
                 title = re.sub(r'\s+-\s+GetComics$', '', title, flags=re.I)
-                alias_query = dict(self.query)
-                alias_query['issue'] = requested_issue
-                pack_info = _oneoff_alias_result(
-                    title,
-                    alias_query,
-                    oneoff=title_oneoff,
-                )
+                pack_info = None
+                for candidate_year in candidate_years:
+                    alias_query = dict(self.query)
+                    alias_query.update({
+                        'issue': requested_issue,
+                        'year': candidate_year,
+                    })
+                    pack_info = _oneoff_alias_result(
+                        title,
+                        alias_query,
+                        oneoff=title_oneoff,
+                    )
+                    if pack_info is not None:
+                        break
                 if pack_info is None:
                     pack_info = self.check_for_pack(
                         title, issue_in_pack=requested_issue
@@ -3043,7 +4789,7 @@ class GC(object):
                     )
                     if (
                         page_year is None
-                        or page_year.group(1) != str(self.query.get('year'))
+                        or page_year.group(1) not in candidate_years
                     ):
                         continue
                     pack_info['year'] = page_year.group(1)
@@ -3078,6 +4824,178 @@ class GC(object):
                     'site': 'DDL(GetComics)',
                 }
 
+    def catalog_collection_results(self, is_info):
+        """Inspect exact-series catalog collections for a bounded subrange."""
+        if not (is_info or {}).get('allow_packs'):
+            return
+        comicname = self.query.get('comicname')
+        requested_issue = self.query.get('issue')
+        if requested_issue in (None, 'None'):
+            requested_issue = (is_info or {}).get(
+                'requested_issue_number', (is_info or {}).get('IssueNumber')
+            )
+        if not comicname or requested_issue in (None, 'None'):
+            return
+
+        try:
+            candidates = provider_catalog.get_getcomics_series_candidates(
+                comicname
+            )
+        except Exception as error:
+            logger.warn(
+                '[DDL-PROVIDER-COLLECTION] Cached lookup failed; continuing '
+                'with normal provider discovery: %s',
+                error,
+            )
+            return
+
+        expected_host = urllib.parse.urlparse(self.url).netloc.lower()
+        seen_urls = set()
+        inspected = 0
+        for candidate in candidates:
+            title = _normalize_getcomics_text(candidate['title'])
+            url = str(candidate['source_url'] or '')
+            if (
+                url in seen_urls
+                or urllib.parse.urlparse(url).netloc.lower() != expected_host
+                or not _catalog_collection_title_matches(title, comicname)
+            ):
+                continue
+            seen_urls.add(url)
+            inspected += 1
+            if inspected > 8:
+                break
+
+            response = self._get(
+                url,
+                verify=True,
+                headers=self.headers,
+                timeout=(30, 30),
+            )
+            if response.status_code != 200:
+                continue
+            soup = BeautifulSoup(response.text, 'html.parser')
+            canonical = soup.find('meta', property='og:url')
+            body_classes = soup.body.get('class', []) if soup.body else []
+            post_id = re.search(r'postid-(\d+)', str(body_classes))
+            if (
+                canonical is None
+                or canonical.get('content', '').rstrip('/') != url.rstrip('/')
+                or post_id is None
+            ):
+                continue
+
+            downloads = _parse_legacy_issue_pack_links(
+                soup,
+                include_mirrors=True,
+                include_jd2=getattr(self, 'jd2', None) is not None,
+            )
+            exact_series_key = _pack_series_key(comicname)
+            matches = [
+                download
+                for download in _matching_pack_downloads(
+                    downloads, requested_issue, comicname
+                )
+                if _catalog_collection_series_key(
+                    download.get('series')
+                ) == exact_series_key
+            ]
+            identities = {
+                (
+                    _catalog_collection_series_key(download.get('series')),
+                    download.get('issues'),
+                    download.get('year'),
+                )
+                for download in matches
+            }
+            if len(identities) != 1:
+                # Some aggregate pages advertise both the original numbered
+                # issues and collected ``Volume 1-10`` books. If exactly one
+                # overlapping option is not explicitly a volume run, retain
+                # that issue archive. A page with multiple issue-like ranges
+                # remains ambiguous and fail-closed.
+                issue_matches = [
+                    download for download in matches
+                    if not re.search(
+                        r'\bvol(?:ume)?\.?\s*#?\d+\s*-\s*#?\d+\b',
+                        _normalize_getcomics_text(download.get('series')),
+                        re.IGNORECASE,
+                    )
+                ]
+                issue_identities = {
+                    (
+                        _catalog_collection_series_key(
+                            download.get('series')
+                        ),
+                        download.get('issues'),
+                        download.get('year'),
+                    )
+                    for download in issue_matches
+                }
+                if len(issue_identities) == 1:
+                    matches = issue_matches
+                    identities = issue_identities
+            if len(identities) != 1:
+                # Legacy collection pages can expose a bounded sub-pack and
+                # then repeat the same links beneath a page-level whole-run
+                # label.  Prefer the unique narrowest proven issue range: it
+                # downloads less data and avoids treating that duplicated
+                # whole-run label as an ambiguous second archive.  Equal-size
+                # alternatives remain ambiguous and fail closed.
+                by_identity = {}
+                for download in matches:
+                    issue_range = _issue_range_from_release(
+                        download.get('issues'), download.get('series')
+                    )
+                    if not issue_range:
+                        continue
+                    identity = (
+                        _catalog_collection_series_key(
+                            download.get('series')
+                        ),
+                        download.get('issues'),
+                        download.get('year'),
+                    )
+                    by_identity.setdefault(identity, (len(issue_range), []))[1].append(
+                        download
+                    )
+                if by_identity:
+                    narrowest = min(size for size, _ in by_identity.values())
+                    preferred = [
+                        (identity, grouped)
+                        for identity, (size, grouped) in by_identity.items()
+                        if size == narrowest
+                    ]
+                    if len(preferred) == 1:
+                        identity, matches = preferred[0]
+                        identities = {identity}
+            if len(identities) != 1:
+                continue
+            selected = matches[0]
+            filename = '%s %s (%s)' % (
+                comicname,
+                selected['issues'],
+                selected.get('year') or self.query.get('year'),
+            )
+            yield {
+                'title': filename,
+                'pubdate': _getcomics_article_pubdate(
+                    soup, self.query.get('year')
+                ),
+                'filename': filename,
+                'size': selected.get('size') or '0M',
+                'pack': True,
+                'series': comicname,
+                'volume': None,
+                'gc_booktype': 'issue',
+                'issues': selected['issues'],
+                'link': url,
+                'year': selected.get('year') or self.query.get('year'),
+                'id': post_id.group(1),
+                'site': 'DDL(GetComics)',
+                'catalog_collection': True,
+            }
+
     def direct_collected_results(self, is_info):
         """Probe exact OGN/GN/HC/TPB URLs for one-volume watched works."""
         booktype = str((is_info or {}).get('booktype') or '').upper()
@@ -3088,7 +5006,7 @@ class GC(object):
         for slug in _direct_collected_slugs(comicname, year, booktype):
             for category in ('other-comics', 'marvel', 'dc'):
                 url = '%s/%s/%s/' % (self.url.rstrip('/'), category, slug)
-                response = self.session.get(
+                response = self._get(
                     url,
                     verify=True,
                     headers=self.headers,
@@ -3161,7 +5079,7 @@ class GC(object):
             return
         comicname = self.query.get('comicname')
         series_year = (is_info or {}).get('SeriesYear') or self.query.get('year')
-        response = self.session.get(
+        response = self._get(
             '%s/wp-json/wp/v2/search' % self.url.rstrip('/'),
             params={
                 'search': '%s %s' % (comicname, series_year),
@@ -3237,7 +5155,7 @@ class GC(object):
         for url in _indexed_collection_source_urls(
             comicname, self.query.get('year')
         ):
-            response = self.session.get(
+            response = self._get(
                 url,
                 verify=True,
                 headers=self.headers,
@@ -3330,7 +5248,7 @@ class GC(object):
                 'indexed_collection': True,
             }
 
-    def weekly_pack_results(self, is_info):
+    def weekly_pack_results(self, is_info, prefer_archive=False):
         """Yield one exact issue proven inside its dated publisher pack."""
         comicname = self.query.get('comicname')
         issue = self.query.get('issue')
@@ -3342,7 +5260,7 @@ class GC(object):
             return
 
         for url in _weekly_pack_source_urls(is_info):
-            response = self.session.get(
+            response = self._get(
                 url, verify=True, headers=self.headers, timeout=(30, 30)
             )
             if response.status_code != 200:
@@ -3357,9 +5275,11 @@ class GC(object):
                 or post_id is None
             ):
                 continue
-            item_page = _select_weekly_item_page(
-                soup, comicname, issue, base_url=self.url
-            )
+            item_page = None
+            if not prefer_archive:
+                item_page = _select_weekly_item_page(
+                    soup, comicname, issue, base_url=self.url
+                )
             if item_page is not None:
                 logger.info(
                     '[DDL-WEEKLY-ITEM] Following the exact issue page for '
@@ -3439,7 +5359,7 @@ class GC(object):
                 if download.get('site') not in ('pixeldrain', 'download now'):
                     continue
                 try:
-                    redirect = self.session.get(
+                    redirect = self._get(
                         download['links'],
                         verify=True,
                         headers=self.headers,
@@ -3550,6 +5470,89 @@ class GC(object):
                 'remote_zip_member_size': selected['size'],
             }
 
+    def persisted_remote_zip_results(self, is_info):
+        """Reuse a completed sibling's proven range archive for one issue."""
+        requested_issue = self.query.get('issue')
+        if requested_issue in (None, 'None'):
+            requested_issue = (is_info or {}).get(
+                'requested_issue_number', (is_info or {}).get('IssueNumber')
+            )
+        comicid = self.comicid or (is_info or {}).get('ComicID')
+        comicname = self.query.get('comicname')
+        if not comicid or not comicname or requested_issue in (None, 'None'):
+            return
+
+        expected_years = [self.query.get('year')]
+        for field in ('StoreDate', 'IssueDate', 'digitaldate', 'DigitalDate'):
+            match = re.match(
+                r'^((?:19|20)\d{2})', str((is_info or {}).get(field) or '')
+            )
+            if match and match.group(1) not in expected_years:
+                expected_years.append(match.group(1))
+
+        rows = db.DBConnection().select(
+            'SELECT ID, link, mainlink FROM ddl_info '
+            'WHERE comicid=? AND status=? AND link_type=? '
+            'AND remote_zip_member IS NOT NULL '
+            'ORDER BY updated_date DESC',
+            [str(comicid), 'Completed', 'GC-RemoteZip'],
+        )
+        seen = set()
+        for row in rows or []:
+            archive_url = _trusted_persisted_remote_zip_url(row['link'])
+            if archive_url is None or archive_url in seen:
+                continue
+            seen.add(archive_url)
+            try:
+                selected = _pixeldrain_pack_issue_member(
+                    self.session,
+                    self.headers,
+                    archive_url,
+                    comicname,
+                    requested_issue,
+                    expected_years,
+                )
+            except Exception as error:
+                logger.warn(
+                    '[DDL-REMOTE-ZIP] Unable to inspect proven sibling '
+                    'archive %s: %s',
+                    archive_url,
+                    error,
+                )
+                continue
+            if selected is None:
+                continue
+            release_url = row['mainlink']
+            if not _trusted_getcomics_release_url(release_url):
+                continue
+            yield {
+                'title': '%s #%s (%s)' % (
+                    comicname, requested_issue, self.query.get('year')
+                ),
+                'pubdate': 'Wed, 01 Jan %s 00:00:00'
+                % self.query.get('year'),
+                'filename': selected['filename'],
+                'size': selected['size'],
+                'pack': False,
+                'series': comicname,
+                'volume': None,
+                'gc_booktype': 'issue',
+                'issues': None,
+                'link': release_url,
+                'year': self.query.get('year'),
+                'id': 'persisted-%s' % hashlib.sha256(
+                    ('%s:%s' % (archive_url, requested_issue)).encode('utf-8')
+                ).hexdigest()[:16],
+                'site': 'DDL(GetComics)',
+                'remote_zip_url': selected['remote_zip_url'],
+                'remote_zip_member': selected['remote_zip_member'],
+                'remote_zip_crc': selected['remote_zip_crc'],
+                'remote_zip_member_size': selected[
+                    'remote_zip_member_size'
+                ],
+            }
+            return
+
     def fcbd_collection_results(self, is_info):
         """Yield only a proven item or bounded archive from an FCBD page."""
         comicname = self.query.get('comicname')
@@ -3563,7 +5566,7 @@ class GC(object):
             return
 
         for url in _fcbd_collection_source_urls(comicname, year):
-            response = self.session.get(
+            response = self._get(
                 url,
                 verify=True,
                 headers=self.headers,
@@ -3615,26 +5618,37 @@ class GC(object):
 
         self.cookie_receipt()
         #logger.fdebug('session cookies: %s' % (self.session.cookies,))
-        t = self.session.get(
+        coordinated = provider_transport.coordinated_get(
+            self.session,
             link,
+            session_factory=requests.Session,
             verify=True,
             headers=self.headers,
             stream=True,
-           timeout=(30,30)
+            timeout=(30, 30),
         )
+        self.session = coordinated['session']
+        t = coordinated['response']
 
+        if coordinated['fresh'] and t.status_code == 200:
+            logger.info(
+                '[DDL-RATE-LIMIT] Fresh release-page session succeeded '
+                'after the persistent session was throttled.'
+            )
         if t.status_code == 429:
-            retry_after = _rate_limit_retry_after(t)
+            retry_after = coordinated['retry_after'] or _rate_limit_retry_after(t)
+            t.close()
             logger.warn(
                 '[DDL-RATE-LIMIT] GetComics throttled release-page loading. '
                 'Preserving any prior cache and retrying in %s seconds.',
                 retry_after,
             )
-            t.close()
             return {
                 'success': False,
                 'transient': True,
                 'retry_after': retry_after,
+                'shared_cooldown': False,
+                'throttle_key': coordinated['throttle_key'],
             }
         if t.status_code != 200:
             logger.warn(
@@ -3664,7 +5678,7 @@ class GC(object):
             else:
                 logger.fdebug('[PROVIDER-SEARCH-DELAY][DDL] Last search page fetch took place %s seconds ago. We\'re clear...' % (int(diff)))
 
-            gc_page = self.session.get(
+            gc_page = self._get(
                 next_url + '/',
                 params={'s': queryline},
                 verify=True,
@@ -3932,13 +5946,10 @@ class GC(object):
         first['pack_numbers'] = None
         first['pack_issuelist'] = None
 
-        mod_id = _ddl_queue_id(
-            id,
-            comicid,
-            False,
-            None,
-            entry.get('series') or entry.get('filename'),
-        )
+        # A single remote archive can provide multiple exact members for the
+        # same watched series.  Scope those rows by IssueID as well as ComicID
+        # so a later member cannot overwrite an active/completed sibling row.
+        mod_id = _ddl_exact_member_queue_id(id, comicid, issueid)
         size = entry.get('size') or '0M'
         series = entry.get('series') or first.get('ComicName')
         year = entry.get('year') or first.get('comyear')
@@ -4029,7 +6040,16 @@ class GC(object):
             'exact_member': True,
         }
 
-    def parse_downloadresults(self, id, mainlink, comicinfo=None, packinfo=None, link_type_failure=None):
+    def parse_downloadresults(
+        self,
+        id,
+        mainlink,
+        comicinfo=None,
+        packinfo=None,
+        link_type_failure=None,
+        allow_full_pack=True,
+    ):
+        exact_named_member = False
         try:
             remote_entry = comicinfo[0].get('entry', {})
         except (IndexError, TypeError, AttributeError):
@@ -4121,44 +6141,33 @@ class GC(object):
                             series = option_find
                             #logger.fdebug('series: %s' % series)
                             if 'upscaled' in series.lower():
-                                valid_links['HD-Upscaled'] = {'series': re.sub('(hd-upscaled)', '', series, re.IGNORECASE).strip()}
-                                multiple_links = 'HD-Upscaled'
+                                variant = 'HD-Upscaled'
+                                section_series = re.sub('(hd-upscaled)', '', series, re.IGNORECASE).strip()
                             elif 'sd-digital' in series.lower():
-                                valid_links['SD-Digital'] = {'series': re.sub('(sd-digital)', '', series, re.IGNORECASE).strip()}
-                                multiple_links = 'SD-Digital'
+                                variant = 'SD-Digital'
+                                section_series = re.sub('(sd-digital)', '', series, re.IGNORECASE).strip()
                             elif 'hd-digital' in series.lower():
-                                valid_links['HD-Digital'] = {'series': re.sub('(hd-digital)', '', series, re.IGNORECASE).strip()}
-                                multiple_links = 'HD-Digital'
+                                variant = 'HD-Digital'
+                                section_series = re.sub('(hd-digital)', '', series, re.IGNORECASE).strip()
                             else:
                                 # if no distinction btwn HD/SD and it's just one section...
-                                valid_links['normal'] = {'series': series}
-                                multiple_links = 'normal'
+                                variant = 'normal'
+                                section_series = series
+                            multiple_links = _new_release_section(
+                                valid_links, variant, section_series
+                            )
                             #logger.fdebug('valid_links : %s' % (valid_links))
                         elif 'Year' in option_find:
                             year = option_find.findNext(text=True)
                             year = re.sub(r'\|', '', year).strip()
-                            if any(
-                                    [
-                                        multiple_links == 'HD-Upscaled',
-                                        multiple_links == 'SD-Digital',
-                                        multiple_links == 'HD-Digital'
-                                    ]
-                            ):
-                                valid_links[multiple_links].update({'year': year})
-                                #logger.fdebug('valid_links [%s] : %s' % (multiple_links, valid_links))
+                            valid_links[multiple_links].update({'year': year})
+                            #logger.fdebug('valid_links [%s] : %s' % (multiple_links, valid_links))
                         else:
                             if 'Size' in prev_option:
                                 size = option_find  # .findNext(text=True)
                                 possible_more = f.next_sibling
-                                if any(
-                                        [
-                                            multiple_links == 'HD-Upscaled',
-                                            multiple_links == 'SD-Digital',
-                                            multiple_links == 'HD-Digital'
-                                        ]
-                                ):
-                                    valid_links[multiple_links].update({'size': size})
-                                    #logger.fdebug('valid_links [%s] : %s' % (multiple_links, valid_links))
+                                valid_links[multiple_links].update({'size': size})
+                                #logger.fdebug('valid_links [%s] : %s' % (multiple_links, valid_links))
 
                                 looped_thru_once = False
                                 break
@@ -4168,7 +6177,7 @@ class GC(object):
                 lk = f.find('a')
                 #logger.fdebug('lk: %s' % lk)
                 #logger.fdebug('looped_thru_once: %s / lk[title]: %s' % (looped_thru_once, lk['title']))
-                if looped_thru_once is False and lk['title'] == 'Read Online':
+                if looped_thru_once is False and _is_read_online_anchor(lk):
                     #logger.fdebug('read online section discovered...bypassing and ignoring...')
                     valid_links[multiple_links].update({'links': gather_links})
                     looped_thru_once = True
@@ -4177,18 +6186,17 @@ class GC(object):
                     series = None
                 else:
                     t_site = re.sub('link', '', lk['title'].lower()).strip()
-                    ltf = False
-                    if link_type_failure is not None:
-                        if [
-                            True
-                            for tst in link_type_failure
-                            if t_site[:4].lower() in tst.lower()
-                            or all(["main" in tst.lower(), "download" in t_site.lower()])
-                            or all(["mirror" in tst.lower(), "mirror" in t_site.lower()])
-                        ]:
-                            logger.fdebug('[REDO-FAILURE-DETECTION] detected previous invalid link for %s - ignoring this result'
-                                        ' and seeing if anything else can be downloaded.' % t_site)
-                            ltf = True
+                    ltf = _getcomics_candidate_failed(
+                        {'site': t_site, 'links': lk['href']},
+                        link_type_failure,
+                    )
+                    if ltf:
+                        logger.fdebug(
+                            '[REDO-FAILURE-DETECTION] detected previous '
+                            'invalid candidate for %s - ignoring this result '
+                            'and seeing if anything else can be downloaded.'
+                            % t_site
+                        )
 
                     if not ltf:
                         if 'sh.st' not in lk['href']:
@@ -4276,13 +6284,97 @@ class GC(object):
                 requested_series = comicinfo[0].get('ComicName')
             except (IndexError, TypeError, AttributeError):
                 requested_series = None
-            selected_legacy_link = _select_split_legacy_pack_download(
+            legacy_links = _parse_legacy_issue_pack_links(
                 soup,
-                requested_issue,
-                requested_series,
+                include_mirrors=True,
                 include_jd2=getattr(self, 'jd2', None) is not None,
             )
-            if selected_legacy_link is not None:
+            matching_issue_links = _matching_pack_downloads(
+                legacy_links, requested_issue, requested_series
+            )
+            issue = myDB.selectone(
+                'SELECT IssueName,IssueDate,ReleaseDate FROM issues '
+                'WHERE IssueID=? UNION ALL SELECT IssueName,IssueDate,'
+                'ReleaseDate FROM annuals WHERE IssueID=? AND NOT Deleted LIMIT 1',
+                [str(self.issueid), str(self.issueid)],
+            ).fetchone()
+
+            def resolve_filename(wrapper_url):
+                # Release discovery deliberately fails fast while a provider
+                # host is cooling down. Once an exact candidate page has
+                # already been selected, however, these bounded header probes
+                # must join the shared pacing wait; otherwise the first
+                # HostCooldown is swallowed by the fail-closed title matcher
+                # and the valid individual files look like one ambiguous pack.
+                coordinated = provider_transport.coordinated_get(
+                    self.session,
+                    wrapper_url,
+                    session_factory=requests.Session,
+                    verify=True,
+                    headers=self.headers,
+                    allow_redirects=True,
+                    stream=True,
+                    timeout=(30, 30),
+                )
+                self.session = coordinated['session']
+                response = coordinated['response']
+                try:
+                    if response.status_code not in (200, 206):
+                        logger.fdebug(
+                            '[DDL-PACK-SAFETY] Named-member header probe '
+                            'returned HTTP %s.',
+                            response.status_code,
+                        )
+                        return None
+                    return _response_download_filename(response)
+                finally:
+                    response.close()
+
+            named_member = _select_named_legacy_pack_member(
+                matching_issue_links,
+                issue['IssueName'] if issue is not None else None,
+                resolve_filename,
+            )
+            if named_member is not None:
+                if issue is not None:
+                    for date_value in (issue['IssueDate'], issue['ReleaseDate']):
+                        if re.match(r'^(?:19|20)\d{2}', str(date_value or '')):
+                            named_member['year'] = str(date_value)[:4]
+                            break
+                named_member = _without_failed_getcomics_links(
+                    [named_member], link_type_failure
+                )
+                if not named_member:
+                    return {
+                        'success': False,
+                        'links_exhausted': link_type_failure,
+                    }
+                logger.info(
+                    '[DDL-PACK-SAFETY] Resolved individually named legacy '
+                    'member for IssueID %s: %s',
+                    self.issueid,
+                    named_member[0]['series'],
+                )
+                valid_links = {
+                    'normal': {
+                        'series': named_member[0]['series'],
+                        'links': named_member,
+                    }
+                }
+                pack = False
+                packinfo = None
+                exact_named_member = True
+                comicinfo[0]['pack'] = False
+                comicinfo[0]['pack_numbers'] = None
+                comicinfo[0]['pack_issuelist'] = None
+            else:
+                selected_legacy_link = _select_split_legacy_pack_download(
+                    soup,
+                    requested_issue,
+                    requested_series,
+                    include_jd2=getattr(self, 'jd2', None) is not None,
+                )
+            if not exact_named_member and selected_legacy_link is not None:
                 selected_range = _issue_range_from_release(
                     selected_legacy_link.get('issues'),
                     selected_legacy_link.get('series'),
@@ -4334,15 +6426,49 @@ class GC(object):
                         'links': matching_legacy_links,
                     }
                 }
-            elif not any(
+            elif not exact_named_member and not any(
                 section.get('links') for section in valid_links.values()
             ):
-                legacy_links = _parse_legacy_issue_pack_links(
-                    soup, include_jd2=getattr(self, 'jd2', None) is not None
+                legacy_links = _matching_pack_downloads(
+                    legacy_links, requested_issue, requested_series
                 )
                 if legacy_links:
                     valid_links.setdefault('normal', {'series': series})
                     valid_links['normal']['links'] = legacy_links
+
+        quality_upgrade = _active_quality_candidate(self.issueid)
+        if quality_upgrade:
+            known_links = _known_quality_candidate_links(
+                self.issueid, mainlink, series
+            )
+            existing_urls = {
+                str(link.get('links'))
+                for section in valid_links.values()
+                for link in section.get('links', [])
+            }
+            for known_link in known_links:
+                if str(known_link['links']) in existing_urls:
+                    continue
+                variant = known_link.get('release_group') or 'normal'
+                section = valid_links.setdefault(
+                    variant,
+                    {'series': known_link['series'], 'links': []},
+                )
+                if not known_link.get('year'):
+                    section_years = {
+                        str(link.get('year')).strip()
+                        for link in section.get('links', [])
+                        if str(link.get('year') or '').strip()
+                    }
+                    if len(section_years) == 1:
+                        known_link = dict(known_link)
+                        known_link['year'] = section_years.pop()
+                section.setdefault('links', []).append(known_link)
+                existing_urls.add(str(known_link['links']))
+            _record_quality_options(
+                self.issueid, mainlink, valid_links,
+                pack=pack is True, comicinfo=comicinfo,
+            )
 
         tmp_links = []
         tmp_sites = []
@@ -4351,6 +6477,7 @@ class GC(object):
         link = None
 
         for k,y in valid_links.items():
+           section_variant = y.get('variant') or k.split('#', 1)[0]
            for a in y['links']:
                raw_site = a['site'].lower()
                link_type = link_type_for_site(raw_site)
@@ -4371,17 +6498,136 @@ class GC(object):
                    normalized_site = 'download now'
                else:
                    normalized_site = _jd2_priority_key(raw_site)
-               d_site = '%s:%s' % (k, normalized_site)
+               d_site = '%s:%s' % (section_variant, normalized_site)
                tmp_a = dict(a)
                tmp_a['site_type'] = d_site
+               tmp_a['release_group'] = k
                tmp_links.append(tmp_a)
                tmp_sites.append(d_site)
                site_position[d_site] = cntr
                logger.fdebug('%s -- %s' % (d_site, a['series']))
                cntr +=1
 
+        wanted_preferred_variant = None
+        if quality_upgrade and pack is not True:
+            original_links = tmp_links
+            from mylar import quality
+            tmp_links, required_variant = _quality_upgrade_downloads(
+                tmp_links,
+                allow_ai_upscaled=quality.ai_upscaled_allowed(self.issueid),
+            )
+            if not tmp_links:
+                if original_links:
+                    _record_quality_selection(
+                        self.issueid, mainlink, original_links[0],
+                        only_if_empty=True,
+                    )
+                logger.info(
+                    '[QUALITY-UPGRADE] No allowed HD-Digital, HD-Upscaled, or '
+                    'unlabelled candidate is available on %s; refusing '
+                    'lower-source fallback.',
+                    mainlink,
+                )
+                return {
+                    'success': False,
+                    'links_exhausted': link_type_failure,
+                }
+            tmp_sites = [item['site_type'] for item in tmp_links]
+            site_position = {
+                item['site_type']: position
+                for position, item in enumerate(tmp_links)
+            }
+
+            logger.info(
+                '[QUALITY-UPGRADE] Restricting %s to %s across %s mirror(s).',
+                mainlink, required_variant, len(tmp_links),
+            )
+
+        if pack is not True:
+            try:
+                requested_issue = comicinfo[0].get('IssueNumber')
+                requested_series = comicinfo[0].get('ComicName')
+            except (IndexError, TypeError, AttributeError):
+                requested_issue = requested_series = None
+            issue_links = _matching_single_issue_downloads(
+                tmp_links, requested_issue, requested_series
+            )
+            if not issue_links and tmp_links:
+                logger.warn(
+                    '[DDL-ISSUE-SAFETY] Every explicitly labelled download on '
+                    'the release page is for a different issue than %s. '
+                    'Refusing to queue it.',
+                    requested_issue,
+                )
+                return {
+                    'success': False,
+                    'links_exhausted': link_type_failure,
+                }
+            if len(issue_links) != len(tmp_links):
+                logger.info(
+                    '[DDL-ISSUE-SAFETY] Filtered %s unrelated issue option(s) '
+                    'from a shared release page for issue %s.',
+                    len(tmp_links) - len(issue_links),
+                    requested_issue,
+                )
+            tmp_links = issue_links
+            tmp_sites = [item['site_type'] for item in tmp_links]
+            site_position = {
+                item['site_type']: position
+                for position, item in enumerate(tmp_links)
+            }
+
+            if not quality_upgrade:
+                tmp_links, wanted_preferred_variant = _quality_first_wanted_downloads(
+                    tmp_links,
+                    prefer_quality=mylar.CONFIG.DDL_PREFER_UPSCALED,
+                )
+                if wanted_preferred_variant:
+                    tmp_sites = [item['site_type'] for item in tmp_links]
+                    site_position = {
+                        item['site_type']: position
+                        for position, item in enumerate(tmp_links)
+                    }
+                    logger.info(
+                        '[WANTED-QUALITY] Restricting initial acquisition to '
+                        '%s across %s mirror(s) before host preference.',
+                        wanted_preferred_variant, len(tmp_links),
+                    )
+
         if pack is True:
             first = comicinfo[0]
+            expected_years = {
+                str(value)[:4]
+                for value in (
+                    first.get('IssueDate'),
+                    first.get('StoreDate'),
+                    first.get('digitaldate'),
+                    first.get('comyear'),
+                    first.get('ComicYear'),
+                    first.get('SeriesYear'),
+                )
+                if re.match(r'^(?:19|20)\d{2}', str(value or ''))
+            }
+            year_matching_links = _matching_download_years(
+                tmp_links, expected_years
+            )
+            if not year_matching_links:
+                logger.warn(
+                    '[DDL-PACK-SAFETY] Download section years do not overlap '
+                    'the watched issue years %s. Refusing to queue the pack.',
+                    sorted(expected_years),
+                )
+                return {
+                    'success': False,
+                    'links_exhausted': link_type_failure,
+                }
+            if len(year_matching_links) != len(tmp_links):
+                logger.info(
+                    '[DDL-PACK-SAFETY] Removed %s download option(s) whose '
+                    'section year does not match the watched issue.',
+                    len(tmp_links) - len(year_matching_links),
+                )
+            tmp_links = year_matching_links
             try:
                 int(str(first.get('IssueNumber')))
                 fractional_issue = False
@@ -4389,17 +6635,6 @@ class GC(object):
                 fractional_issue = True
 
             if fractional_issue:
-                expected_years = {
-                    str(value)[:4]
-                    for value in (
-                        first.get('IssueDate'),
-                        first.get('StoreDate'),
-                        first.get('digitaldate'),
-                        first.get('comyear'),
-                        first.get('ComicYear'),
-                    )
-                    if re.match(r'^(?:19|20)\d{2}', str(value or ''))
-                }
                 remote_matches = []
                 for candidate in tmp_links:
                     if candidate.get('site', '').lower() not in (
@@ -4457,14 +6692,26 @@ class GC(object):
                     'links_exhausted': link_type_failure,
                 }
 
+            tmp_links = _inherit_single_page_pack_range(
+                tmp_links, pack_numbers, requested_series
+            )
             matching_links = _matching_pack_downloads(
                 tmp_links, requested_issue, requested_series
             )
             if not matching_links:
                 logger.warn(
                     '[DDL-PACK-SAFETY] None of the available download subranges '
-                    'contains requested issue %s. Refusing to queue the pack.'
-                    % requested_issue
+                    'contains requested issue %s for series %r (page range %r; '
+                    'candidates: %r). Refusing to queue the pack.'
+                    % (
+                        requested_issue,
+                        requested_series,
+                        pack_numbers,
+                        [
+                            (candidate.get('series'), candidate.get('issues'))
+                            for candidate in tmp_links
+                        ],
+                    )
                 )
                 return {
                     'success': False,
@@ -4483,22 +6730,28 @@ class GC(object):
                 for position, item in enumerate(tmp_links)
             }
 
+            if not quality_upgrade:
+                tmp_links, wanted_preferred_variant = _quality_first_wanted_downloads(
+                    tmp_links,
+                    prefer_quality=mylar.CONFIG.DDL_PREFER_UPSCALED,
+                )
+                if wanted_preferred_variant:
+                    tmp_sites = [item['site_type'] for item in tmp_links]
+                    site_position = {
+                        item['site_type']: position
+                        for position, item in enumerate(tmp_links)
+                    }
+                    logger.info(
+                        '[WANTED-QUALITY] Restricting initial pack acquisition '
+                        'to %s across %s mirror(s) before host preference.',
+                        wanted_preferred_variant, len(tmp_links),
+                    )
+
             # Prove an exact range-addressable member before normal mirror
             # preference collapses this list to one full-pack download, and
             # before the full-pack span guard rejects an otherwise usable
             # archive. A failed inspection changes nothing: the normal pack
             # safety and mirror-selection paths still run below.
-            expected_years = {
-                str(value)[:4]
-                for value in (
-                    first.get('IssueDate'),
-                    first.get('StoreDate'),
-                    first.get('digitaldate'),
-                    first.get('comyear'),
-                    first.get('ComicYear'),
-                )
-                if re.match(r'^(?:19|20)\d{2}', str(value or ''))
-            }
             for candidate in tmp_links:
                 if candidate.get('site', '').lower() not in (
                     'pixeldrain',
@@ -4546,11 +6799,33 @@ class GC(object):
         logger.fdebug('site_position: %s' % (site_position))
         link_types = ('HD-Upscaled', 'SD-Digital', 'HD-Digital')
         link_matched = False
-        if len(tmp_links) == 1:
+        native_terabox = _native_terabox_quality_candidate(
+            tmp_links, quality_upgrade
+        )
+        if native_terabox is not None:
+            link = native_terabox
+            series = link['series']
+            link_matched = True
+            logger.info(
+                '[TERABOX] Authorized native quality-upgrade route detected; '
+                'attempting %s before external mirror fallbacks.', series,
+            )
+        elif len(tmp_links) == 1:
             link = tmp_links[0]
             series = link['series']
             logger.info('only one available item that can be downloaded via %s - %s. Let\'s do this..' % (link['site'], series))
             link_matched = True
+        elif len(tmp_links) > 1 and wanted_preferred_variant:
+            link = _preferred_download_host(
+                tmp_links, mylar.CONFIG.DDL_PRIORITY_ORDER
+            )
+            series = link['series']
+            link_matched = True
+            logger.info(
+                '[WANTED-QUALITY] Selected %s mirror for %s after global '
+                'quality ranking.',
+                link.get('site'), wanted_preferred_variant,
+            )
         elif len(tmp_links) > 1:
             logger.info('Multiple available download options (%s) - checking configuration to see which to grab...' % (" ,".join(tmp_sites)))
             site_check = [y for x in link_types for y in tmp_sites if x in y]
@@ -4723,6 +6998,9 @@ class GC(object):
         else:
             logger.info('No valid items available that I am able to download from. Not downloading...')
             return {'success': False, 'links_exhausted': link_type_failure}
+
+        if quality_upgrade:
+            _record_quality_selection(self.issueid, mainlink, link)
 
         dl_selection = link['site']
 
@@ -4937,9 +7215,17 @@ class GC(object):
                             id, mainlink, comicinfo, None, entry
                         )
 
+        if pack and not allow_full_pack:
+            logger.info(
+                '[DDL-PACK-SAFETY] Refusing a normal full-pack fallback for '
+                'an annual/special search without a verified exact member.'
+            )
+            return {'success': False, 'links_exhausted': True}
+
         cnt = 1
         for x in links:
             queue_comicid = self.comicid or comicinfo[0].get('ComicID')
+            queue_issueid = self.issueid or comicinfo[0].get('IssueID')
             if link_type_failure is not None:
                 # ``id`` is already a ddl_info record ID when this parser is
                 # called after a failed link. Re-scoping it creates a second
@@ -4953,6 +7239,8 @@ class GC(object):
                     cnt if len(links) > 1 else None,
                     x.get('issues') or x.get('series'),
                 )
+                if exact_named_member:
+                    mod_id = _ddl_queue_id(mod_id, queue_issueid, False)
 
             lt_site = x['site'].lower()
             link_type = link_type_for_site(lt_site)
@@ -4960,8 +7248,25 @@ class GC(object):
                 logger.warn('[GC-Site-Unknown] Unknown site detected...%s' % lt_site)
                 link_type = 'Unknown'
 
+            if _ddl_record_is_active(
+                myDB,
+                mod_id,
+                retry_record_id=id if link_type_failure is not None else None,
+            ):
+                logger.info(
+                    '[DDL-QUEUE] Release %s is already active; reusing its '
+                    'persisted queue ownership.',
+                    mod_id,
+                )
+                return {
+                    'success': True,
+                    'site': link_type,
+                    'exact_member': exact_named_member,
+                    'already_active': True,
+                }
+
             if self.issueid is None:
-                self.issueid = comicinfo[0]['IssueID']
+                self.issueid = queue_issueid
             if self.comicid is None:
                 self.comicid = comicinfo[0]['ComicID']
             if self.oneoff is None:
@@ -4981,9 +7286,9 @@ class GC(object):
                 'pack': x['pack'],
                 'contained_item': x.get('contained_item'),
                 'link_type': link_type,
-                # A lower-priority mirror selected after another host failed
-                # has already consumed this release's grace retry. Persist it
-                # so a restart cannot loop on the same limited host forever.
+                # A lower-priority mirror selected after another candidate
+                # failed has already consumed this release's grace retry.
+                # Persist it so a restart cannot loop on the same limited host.
                 'host_retry_count': 1 if link_type_failure else 0,
                 'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
                 'status': 'Queued',
@@ -5019,7 +7324,9 @@ class GC(object):
                 'resume': None,
             }
 
-            if self.jd2 is not None:
+            if self.jd2 is not None and jdownloader_fallback(
+                x['site'], link_type_failure
+            ):
                 
                 jd2_priority_links = {}
                 jd2_priority_list = ["HIGHEST", "HIGH", "DEFAULT", "LOWEST"]
@@ -5053,7 +7360,11 @@ class GC(object):
                 mylar.DDL_QUEUE.put(queue_payload)
             cnt += 1
 
-        return {'success': True, 'site': link_type}
+        return {
+            'success': True,
+            'site': link_type,
+            'exact_member': exact_named_member,
+        }
 
     def downloadit(self, id, link, mainlink, resume=None, issueid=None, remote_filesize=0, link_type=None):
         #logger.fdebug('[%s] %s -- mainlink: %s' % (id, link, mainlink))
@@ -5077,6 +7388,16 @@ class GC(object):
         if id not in mylar.DDL_QUEUED:
             mylar.DDL_QUEUED.append(id)
         filename = None
+        resume_filename = _validated_resume_filename(
+            myDB, id, mylar.CONFIG.DDL_LOCATION, resume
+        )
+        if resume is not None and resume_filename is None:
+            logger.warn(
+                '[DDL-RESUME] Persisted partial is missing or does not match '
+                'the recorded %s-byte offset; restarting this file safely.',
+                resume,
+            )
+            resume = None
         self.cookie_receipt()
         try:
             with requests.Session() as s:
@@ -5086,13 +7407,47 @@ class GC(object):
                     )
                     self.headers['Range'] = 'bytes=%d-' % resume
 
-                t = self.session.get(
+                coordinated = provider_transport.coordinated_get(
+                    self.session,
                     link,
+                    session_factory=requests.Session,
                     verify=True,
                     headers=self.headers,
                     stream=True,
-                    timeout=(30,30)
+                    timeout=(30, 30),
                 )
+                self.session = coordinated['session']
+                t = coordinated['response']
+                fresh_direct_response = bool(coordinated['fresh'])
+
+                if fresh_direct_response and t.status_code in (200, 206):
+                    logger.info(
+                        '[DDL-RATE-LIMIT] Fresh direct-download session '
+                        'succeeded after the persistent session was throttled.'
+                    )
+                if t.status_code == 429:
+                    retry_after = (
+                        coordinated['retry_after']
+                        or _rate_limit_retry_after(t)
+                    )
+                    t.close()
+                    logger.warn(
+                        '[DDL-RATE-LIMIT] GetComics returned HTTP 429. '
+                        'Deferring this host for %s seconds without failing '
+                        'or rotating the queued item.',
+                        retry_after,
+                    )
+                    mylar.DDL_LOCK = False
+                    return {
+                        'success': False,
+                        'filename': filename,
+                        'path': None,
+                        'link_type': link_type,
+                        'transient': True,
+                        'retry_after': retry_after,
+                        'shared_cooldown': False,
+                        'throttle_key': coordinated['throttle_key'],
+                    }
 
                 # Some GetComics "Download Now" links redirect to a
                 # PixelDrain HTML landing page even though the archive itself
@@ -5108,7 +7463,7 @@ class GC(object):
                     )
                     t.close()
                     link = pixeldrain_api
-                    t = self.session.get(
+                    t = self._get(
                         link,
                         verify=True,
                         headers=self.headers,
@@ -5130,6 +7485,12 @@ class GC(object):
                 response_filename = '%s[__%s__]%s' % (
                     response_file, issueid, response_ext
                 )
+                if resume_filename is not None:
+                    # A shared pack queue row can be rebound to another issue
+                    # before restart. Continue the exact persisted partial;
+                    # injecting the new IssueID would create an empty filename
+                    # and append response ranges at the old nonzero offset.
+                    response_filename = resume_filename
                 resumed_path = os.path.join(
                     mylar.CONFIG.DDL_LOCATION, response_filename
                 )
@@ -5180,7 +7541,7 @@ class GC(object):
                         if retry_link != link:
                             t.close()
                             link = retry_link
-                            t = self.session.get(
+                            t = self._get(
                                 link,
                                 verify=True,
                                 headers=self.headers,
@@ -5254,56 +7615,98 @@ class GC(object):
                     or t.headers.get('Accept-Ranges', '').lower() == 'bytes'
                 )
                 mode = 'ab' if resume is not None else 'wb'
-                if supports_ranges and total:
+                if supports_ranges and total and not fresh_direct_response:
+                    response_url = t.url
                     t.close()
-                    with open(dst_path, mode) as f:
-                        for range_start, range_end in _iter_byte_ranges(start, total):
-                            range_headers = dict(self.headers)
-                            range_headers['Range'] = 'bytes=%s-%s' % (
-                                range_start,
-                                range_end,
-                            )
-                            with self.session.get(
-                                link,
-                                verify=True,
-                                headers=range_headers,
-                                stream=True,
-                                timeout=(30, 30),
-                            ) as segment:
-                                if segment.status_code == 429:
-                                    segment.raise_for_status()
-                                if segment.status_code != 206:
-                                    raise IOError(
-                                        'Server ignored bounded range %s-%s (HTTP %s)'
-                                        % (range_start, range_end, segment.status_code)
-                                    )
-                                written = 0
-                                for chunk in segment.iter_content(
-                                    chunk_size=1024 * 1024
-                                ):
-                                    if chunk:
-                                        f.write(chunk)
-                                        written += len(chunk)
-                                expected = range_end - range_start + 1
-                                if written != expected:
-                                    raise IOError(
-                                        'Incomplete bounded range %s-%s: received %s bytes'
-                                        % (range_start, range_end, written)
-                                    )
+                    remaining = total - start
+                    if (
+                        remaining >= _DIRECT_DOWNLOAD_PARALLEL_SEGMENT_SIZE * 2
+                        and _parallel_range_host(response_url)
+                    ):
+                        logger.info(
+                            '[DDL-RESUME] Downloading %s remaining bytes from '
+                            'the GetComics CDN in %s verified parallel ranges.',
+                            remaining, _direct_download_parallel_workers(),
+                        )
+                        # An earlier interrupted process may have left only
+                        # uncommitted per-range files. They are never part of
+                        # the trusted contiguous resume offset.
+                        prefix = os.path.basename(dst_path) + '.range-'
+                        for cached_name in os.listdir(
+                            os.path.dirname(dst_path) or '.'
+                        ):
+                            if (
+                                cached_name.startswith(prefix)
+                                and cached_name.endswith('.part')
+                            ):
+                                try:
+                                    os.remove(os.path.join(
+                                        os.path.dirname(dst_path), cached_name
+                                    ))
+                                except OSError:
+                                    pass
+                        _write_adaptive_parallel_ranges(
+                            self.session,
+                            link,
+                            self.headers,
+                            dst_path,
+                            start,
+                            total,
+                        )
+                    else:
+                        with open(dst_path, mode) as f:
+                            for range_start, range_end in _iter_byte_ranges(
+                                start, total
+                            ):
+                                _write_bounded_range(
+                                    self.session,
+                                    link,
+                                    self.headers,
+                                    f,
+                                    range_start,
+                                    range_end,
+                                )
                 else:
                     with open(dst_path, mode) as f:
                         for chunk in t.iter_content(chunk_size=1024 * 1024):
                             if chunk:
                                 f.write(chunk)
 
+        except BoundedRangeRetry as e:
+            resume_at = 0
+            try:
+                resume_at = os.path.getsize(dst_path)
+            except (OSError, TypeError):
+                pass
+            logger.warn(
+                '[DDL-RESUME] %s; preserving %s bytes for a delayed retry.',
+                e, resume_at,
+            )
+            mylar.DDL_LOCK = False
+            return {
+                'success': False,
+                'filename': filename,
+                'path': None,
+                'link_type': link_type,
+                'transient': True,
+                'retry_after': 30,
+                'shared_cooldown': False,
+                'host_retry_limit': 12,
+                'resume': resume_at,
+            }
+
         except requests.exceptions.HTTPError as e:
             status_code = getattr(e.response, 'status_code', None)
             if status_code == 429:
                 retry_after = _rate_limit_retry_after(e.response)
+                throttle_key = provider_transport.host_key(
+                    getattr(e.response, 'url', None) or link
+                )
+                provider_transport.defer(throttle_key, retry_after)
                 logger.warn(
-                    '[DDL-RATE-LIMIT] GetComics returned HTTP 429. Pausing '
-                    'direct-download workers for %s seconds without failing '
-                    'or rotating the queued item.',
+                    '[DDL-RATE-LIMIT] GetComics returned HTTP 429. Deferring '
+                    'this host for %s seconds without failing or rotating the '
+                    'queued item.',
                     retry_after,
                 )
                 mylar.DDL_LOCK = False
@@ -5314,6 +7717,8 @@ class GC(object):
                     'link_type': link_type,
                     'transient': True,
                     'retry_after': retry_after,
+                    'shared_cooldown': False,
+                    'throttle_key': throttle_key,
                 }
             logger.error('[ERROR] %s' % e)
             mylar.DDL_LOCK = False

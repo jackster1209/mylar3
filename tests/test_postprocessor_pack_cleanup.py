@@ -2,7 +2,28 @@ import queue
 import sqlite3
 import zipfile
 
+import mylar
 from mylar import PostProcessor
+
+
+def test_pack_cover_detection_recognizes_provider_variant_files():
+    assert PostProcessor._cover_only_release({
+        'series_name': 'Infinity Gauntlet',
+        'comicfilename': (
+            'Infinity Gauntlet 001 (2015) (Skottie Young variant).cbz'
+        ),
+        'sub': None,
+    })
+    assert PostProcessor._cover_only_release({
+        'series_name': 'Teen Titans',
+        'comicfilename': 'Teen Titans 030 (VC - Alex Garner).cbz',
+        'sub': None,
+    })
+    assert not PostProcessor._cover_only_release({
+        'series_name': 'Infinity Gauntlet',
+        'comicfilename': 'Infinity Gauntlet 001 (2015) (digital).cbz',
+        'sub': None,
+    })
 
 
 def test_completed_ddl_pack_cleanup_removes_scoped_extraction(tmp_path):
@@ -39,6 +60,34 @@ def test_completed_ddl_pack_cleanup_refuses_unscoped_or_external_path(tmp_path):
     assert external.exists()
 
 
+def test_ddl_pack_cleanup_requires_every_archive_member_to_be_accounted_for():
+    assert PostProcessor._ddl_pack_is_fully_accounted(750, 750)
+    assert not PostProcessor._ddl_pack_is_fully_accounted(653, 750)
+    assert not PostProcessor._ddl_pack_is_fully_accounted(0, 0)
+    assert not PostProcessor._ddl_pack_is_fully_accounted(None, 750)
+
+
+def test_quality_upgrade_preserves_multi_file_pack_for_later_issues():
+    assert PostProcessor._preserve_quality_pack_cache(True, 42)
+    assert not PostProcessor._preserve_quality_pack_cache(True, 1)
+    assert not PostProcessor._preserve_quality_pack_cache(False, 42)
+
+
+def test_ddl_pack_scope_ingests_all_confidently_matched_members():
+    assert PostProcessor._ddl_pack_issue_in_scope(
+        True, True, 10, 'Snatched'
+    )
+    assert PostProcessor._ddl_pack_issue_in_scope(
+        True, True, 10, 'Skipped'
+    )
+    assert PostProcessor._ddl_pack_issue_in_scope(
+        True, True, 10, 'Downloaded', active_quality_upgrade=True
+    )
+    assert PostProcessor._ddl_pack_issue_in_scope(
+        False, False, 10, 'Skipped'
+    )
+
+
 def test_shared_cache_root_is_never_treated_as_disposable(tmp_path):
     cache = tmp_path / 'cache'
     cache.mkdir()
@@ -70,6 +119,12 @@ def test_metadata_failure_does_not_mark_post_processing_failed():
 
     assert processor.metadata_failed_files == 1
     assert processor.failed_files == 0
+
+
+def test_manual_metadata_failure_uses_manual_source_without_auto_pp_directory():
+    manual = {'ComicLocation': '/cache/Y - The Last Man #019.cbr'}
+
+    assert PostProcessor._metadata_failure_path(manual) == manual['ComicLocation']
 
 
 def test_metadata_gate_failure_stops_before_library_publication(tmp_path):
@@ -173,3 +228,14 @@ def test_ddl_pack_notifications_are_collapsed_to_one_summary():
     assert len(sent) == 1
     assert sent[0][1]['summary'] == 'Fables #41-60 (3 issues)'
     assert processor.deferred_notifications == []
+
+
+def test_empty_api_postprocess_releases_global_lock(monkeypatch):
+    monkeypatch.setattr(mylar, 'APILOCK', False)
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    processor.apicall = True
+    mylar.APILOCK = True
+
+    processor._release_api_lock()
+
+    assert mylar.APILOCK is False

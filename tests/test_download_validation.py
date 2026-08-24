@@ -3,7 +3,7 @@ import zipfile
 
 import pytest
 
-from mylar import download_validation
+from mylar import download_validation, workflow_jobs
 
 
 @pytest.fixture(autouse=True)
@@ -35,6 +35,9 @@ class Database:
         )
         self.connection.commit()
 
+    def select(self, query, args=None):
+        return self.connection.execute(query, args or []).fetchall()
+
 
 def _archive(path, issueid='1183005', pages=True):
     comicinfo = (
@@ -45,7 +48,8 @@ def _archive(path, issueid='1183005', pages=True):
     with zipfile.ZipFile(path, 'w') as archive:
         archive.writestr('ComicInfo.xml', comicinfo)
         if pages:
-            archive.writestr('001.jpg', b'page')
+            for page in range(1, 5):
+                archive.writestr('%03d.jpg' % page, ('page-%d' % page).encode())
 
 
 def test_verified_archive_records_page_and_identity(tmp_path):
@@ -64,7 +68,7 @@ def test_verified_archive_records_page_and_identity(tmp_path):
     assert result['status']
     row = database.connection.execute('SELECT * FROM acquisition_validation').fetchone()
     assert row['status'] == 'verified'
-    assert row['page_count'] == 1
+    assert row['page_count'] == 4
     assert row['metadata_ok'] == 1
 
 
@@ -87,7 +91,82 @@ def test_archive_without_pages_is_rejected(tmp_path):
     _archive(path, pages=False)
     result = download_validation.validate(str(path), '1183005')
     assert not result['status']
-    assert result['reason'] == 'archive contains no comic pages'
+    assert result['reason'] == 'archive contains only 0 comic page(s); minimum is 4'
+
+
+def test_cover_only_archive_is_rejected(tmp_path):
+    path = tmp_path / 'cover-only.cbz'
+    with zipfile.ZipFile(path, 'w') as archive:
+        archive.writestr('001 Variant Cover.jpg', b'cover')
+
+    result = download_validation.validate(str(path), '1183005')
+
+    assert not result['status']
+    assert result['page_count'] == 1
+    assert 'minimum is 4' in result['reason']
+
+
+def test_different_issue_with_identical_pages_is_rejected(tmp_path):
+    existing = tmp_path / 'existing.cbz'
+    candidate = tmp_path / 'candidate.cbz'
+    _archive(existing, issueid='111')
+    _archive(candidate, issueid='222')
+    database = Database()
+    database.connection.execute(
+        'CREATE TABLE library_quality('
+        'IssueID TEXT, path TEXT, content_fingerprint TEXT, present INTEGER)'
+    )
+    with zipfile.ZipFile(existing) as archive:
+        fingerprint = download_validation.quality.archive_content_fingerprint(
+            archive.infolist()
+        )
+    database.connection.execute(
+        'INSERT INTO library_quality VALUES(?,?,?,1)',
+        ('111', str(existing), fingerprint),
+    )
+    database.connection.commit()
+
+    result = download_validation.validate(
+        str(candidate),
+        '222',
+        database=database,
+    )
+
+    assert not result['status']
+    assert 'different IssueID(s): 111' in result['reason']
+
+
+def test_short_collected_edition_is_rejected(tmp_path):
+    path = tmp_path / 'trade.cbz'
+    _archive(path)
+
+    result = download_validation.validate(
+        str(path),
+        '1183005',
+        expected_title='Vol. 3: The Complete Story',
+    )
+
+    assert not result['status']
+    assert result['reason'] == 'collected edition has only 4 comic pages'
+
+
+def test_full_collected_edition_is_rejected_for_standard_issue(tmp_path):
+    path = tmp_path / 'trade.cbz'
+    with zipfile.ZipFile(path, 'w') as archive:
+        for page in range(60):
+            archive.writestr('%03d.jpg' % page, ('page-%d' % page).encode())
+
+    result = download_validation.validate(
+        str(path),
+        '986586',
+        expected_title='Wonder Woman Vol. 3 - The Villainy of Our Fears (TPB)',
+        expected_booktype='Print',
+    )
+
+    assert not result['status']
+    assert result['reason'] == (
+        'provider release is a collected edition, not a standard issue'
+    )
 
 
 def test_series_punctuation_is_canonicalized(tmp_path):
@@ -136,6 +215,41 @@ def test_validation_failure_closes_snatched_state():
     download_validation.mark_failed_state(StateDatabase(), '1183005')
     assert connection.execute('SELECT Status FROM issues').fetchone()[0] == 'Failed'
     assert connection.execute('SELECT Status FROM snatched').fetchone()[0] == 'Failed'
+
+
+def test_rejected_ddl_is_persisted_and_requeued_for_another_candidate(
+    monkeypatch,
+):
+    actions = []
+    reversed_pack = []
+    queued = []
+
+    class RetryDatabase:
+        def action(self, query, args=None):
+            actions.append((query, args))
+
+    monkeypatch.setattr(
+        download_validation.helpers,
+        'reverse_the_pack_snatch',
+        lambda *args, **kwargs: reversed_pack.append((args, kwargs)),
+    )
+    monkeypatch.setattr(
+        workflow_jobs,
+        'enqueue_issue_search_batch',
+        lambda issueids, source: queued.append((issueids, source)) or True,
+    )
+
+    result = download_validation.retry_rejected_ddl(
+        RetryDatabase(), '1183005', '175267', 'release-1'
+    )
+
+    assert result is True
+    assert "ddl_info SET status='Failed'" in actions[0][0]
+    assert "issues SET Status='Wanted'" in actions[1][0]
+    assert reversed_pack == [(
+        ('release-1', '175267'), {'trigger_issueid': '1183005'}
+    )]
+    assert queued == [(['1183005'], 'content-validation-failure')]
 
 
 def test_prepublication_failure_is_recorded_even_for_readable_archive(tmp_path):

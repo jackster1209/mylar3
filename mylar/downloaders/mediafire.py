@@ -47,6 +47,12 @@ def _mediafire_segment_count():
         return 4
 
 
+def _folder_item_is_supplemental(file_item):
+    """Return whether a folder entry is an explicitly non-comic extra."""
+    filename = str(file_item.get('filename') or '')
+    return re.search(r'\bcover\s+only\b', filename, re.IGNORECASE) is not None
+
+
 class MediaFire(object):
 
     def __init__(self):
@@ -202,7 +208,10 @@ class MediaFire(object):
         shutil.rmtree(folder_path, ignore_errors=True)
         os.makedirs(folder_path)
 
-        files = list(self._folder_files(folder_key))
+        files = [
+            entry for entry in self._folder_files(folder_key)
+            if not _folder_item_is_supplemental(entry[1])
+        ]
         if not files:
             shutil.rmtree(folder_path, ignore_errors=True)
             return {

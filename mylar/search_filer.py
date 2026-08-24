@@ -21,7 +21,7 @@ import time
 from wsgiref.handlers import format_date_time
 
 import mylar
-from mylar import logger, filechecker, helpers, search
+from mylar import db, logger, filechecker, helpers, search
 
 
 class search_check(object):
@@ -81,7 +81,9 @@ class search_check(object):
         return pack_series
 
     @staticmethod
-    def _ddl_pack_years_overlap(pack_year, issue_info):
+    def _ddl_pack_years_overlap(
+        pack_year, issue_info, series_year=None, requested_issue=None
+    ):
         """Check that a pack's advertised years overlap its watched issues."""
         advertised = [
             int(year)
@@ -95,14 +97,52 @@ class search_check(object):
         else:
             advertised_years = set(advertised)
 
+        watched_issues = issue_info.get('issues', [])
+        matched_requested = False
+        if requested_issue is not None:
+            requested_int = helpers.issue_number_parser(
+                str(requested_issue)
+            ).asInt
+            requested_rows = [
+                issue for issue in watched_issues
+                if issue.get('int_iss') == requested_int
+            ]
+            if requested_rows:
+                watched_issues = requested_rows
+                matched_requested = True
+
         watched_years = set()
-        for issue in issue_info.get('issues', []):
+        for issue in watched_issues:
             for field in ('issue_date', 'release_date'):
                 value = issue.get(field)
                 if value and re.match(r'^(?:19|20)\d{2}', str(value)):
                     watched_years.add(int(str(value)[:4]))
 
-        return not watched_years or bool(advertised_years & watched_years)
+        if not watched_years or advertised_years & watched_years:
+            return True
+
+        # Provider pack labels sometimes use the first on-sale year while
+        # ComicVine records the adjacent cover-date year (or vice versa).
+        # Permit that one-year boundary drift, but not a later volume whose
+        # requested issue falls multiple years outside the archive run.
+        if any(
+            min(abs(year - min(advertised_years)),
+                abs(year - max(advertised_years))) <= 1
+            for year in watched_years
+        ):
+            return True
+
+        if matched_requested:
+            return False
+
+        # Full-series packs are often labeled only with the first publication
+        # year. The caller reaches this gate only after the pack's exact series
+        # and requested issue range have already matched, so the tracked series
+        # start year is safe evidence for later issues in the same run.
+        try:
+            return int(str(series_year)[:4]) in advertised_years
+        except (TypeError, ValueError):
+            return False
 
     @staticmethod
     def _safe_int(value):
@@ -137,6 +177,60 @@ class search_check(object):
         return matched
 
     @staticmethod
+    def _ddl_dual_number_pattern():
+        issue_token = r'\d+(?:\.\d+)?(?:[A-Za-z]+)?'
+        return re.compile(
+            r'(?<![A-Za-z0-9])#\s*(%s)\s*\(\s*#\s*(%s)\s*\)'
+            % (issue_token, issue_token),
+            flags=re.IGNORECASE,
+        )
+
+    @classmethod
+    def _ddl_explicit_issue_numbers(cls, entry):
+        """Return both numbers from an explicit GetComics dual-number label.
+
+        Publishers sometimes continue a current series number while also
+        advertising its legacy number, for example ``#14 (#800)``.  Requiring
+        both hash marks and the enclosing parentheses keeps this from treating
+        a release year, volume, or other parenthetical metadata as an issue.
+        """
+        if (
+            entry.get('site') != 'DDL(GetComics)'
+            or entry.get('pack') is True
+        ):
+            return set()
+
+        pattern = cls._ddl_dual_number_pattern()
+        numbers = set()
+        for label in (entry.get('title'), entry.get('filename')):
+            for match in pattern.finditer(str(label or '')):
+                for value in match.groups():
+                    try:
+                        numbers.add(helpers.issue_number_parser(value).asInt)
+                    except (AttributeError, TypeError, ValueError):
+                        continue
+        numbers.discard(None)
+        return numbers
+
+    @classmethod
+    def _ddl_explicit_issue_matches(cls, entry, issue_number):
+        if issue_number is None:
+            return False
+        try:
+            wanted = helpers.issue_number_parser(issue_number).asInt
+        except (AttributeError, TypeError, ValueError):
+            return False
+        return wanted in cls._ddl_explicit_issue_numbers(entry)
+
+    @classmethod
+    def _ddl_parser_title(cls, entry, issue_number):
+        """Hide only the secondary number from the legacy filename parser."""
+        title = str(entry.get('title') or '')
+        if not cls._ddl_explicit_issue_matches(entry, issue_number):
+            return title
+        return cls._ddl_dual_number_pattern().sub(r'#\1', title, count=1)
+
+    @staticmethod
     def _ddl_exact_issue_can_ignore_postdate(entry, issue_number, *issue_dates):
         """Allow a precise GetComics match to survive stale issue-date metadata.
 
@@ -154,7 +248,9 @@ class search_check(object):
             return False
 
         try:
-            parsed = filechecker.FileChecker(file=entry.get('title')).listFiles()
+            parsed = filechecker.FileChecker(
+                file=search_check._ddl_parser_title(entry, issue_number)
+            ).listFiles()
             if parsed.get('parse_status') != 'success':
                 return False
             found_issue = helpers.issue_number_parser(
@@ -164,7 +260,12 @@ class search_check(object):
         except (AttributeError, TypeError, ValueError):
             return False
 
-        if found_issue != wanted_issue:
+        if (
+            found_issue != wanted_issue
+            and not search_check._ddl_explicit_issue_matches(
+                entry, issue_number
+            )
+        ):
             return False
 
         watched_years = {
@@ -176,6 +277,57 @@ class search_check(object):
             parsed.get('issue_year')
             and str(parsed['issue_year']) in watched_years
         )
+
+    @staticmethod
+    def _ddl_postdate_matches_other_watched_volume(
+        issueid, comicname, issue_number, postdate, *target_dates
+    ):
+        """Detect an exact-looking release that belongs to a sibling volume.
+
+        Providers cannot encode two identically named/year-numbered series in
+        a title reliably.  When an early post date is close to another watched
+        volume's same-number issue, it is evidence for that sibling rather
+        than permission to bypass the target's store-date gate.
+        """
+        try:
+            posted = datetime.datetime.strptime(
+                str(postdate)[:10], '%Y-%m-%d'
+            ).date()
+        except (TypeError, ValueError):
+            return False
+        parsed_targets = []
+        for value in target_dates:
+            try:
+                if value not in (None, '', '0000-00-00'):
+                    parsed_targets.append(datetime.datetime.strptime(
+                        str(value)[:10], '%Y-%m-%d'
+                    ).date())
+            except (TypeError, ValueError):
+                continue
+        if not parsed_targets or min(parsed_targets) - posted < datetime.timedelta(days=21):
+            return False
+
+        try:
+            rows = db.DBConnection().select(
+                'SELECT I.IssueID,I.ReleaseDate,I.IssueDate,I.DigitalDate '
+                'FROM issues AS I JOIN comics AS C ON C.ComicID=I.ComicID '
+                'WHERE C.ComicName=? AND I.Issue_Number=? AND I.IssueID<>? '
+                'AND NOT I.Deleted',
+                [str(comicname), str(issue_number), str(issueid)],
+            ) or []
+        except Exception:
+            return False
+        for row in rows:
+            for field in ('ReleaseDate', 'IssueDate', 'DigitalDate'):
+                try:
+                    sibling = datetime.datetime.strptime(
+                        str(row[field])[:10], '%Y-%m-%d'
+                    ).date()
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if abs((sibling - posted).days) <= 7:
+                    return True
+        return False
 
     def _process_entry(self, entry, is_info):
         if is_info:
@@ -318,7 +470,7 @@ class search_check(object):
                             if comsize_b is not None:
                                 cb2 = re.sub(r'[^0-9]', '', comsize_b).strip()
                                 if cb2 == '' or int(cb2) == 0:
-                                    logger.warn(
+                                    logger.fdebug(
                                         'Unknown filesize encountered. Ignoring '
                                         'optional size limits.'
                                     )
@@ -410,6 +562,33 @@ class search_check(object):
             if any(['coversonly' in cvrchk, 'coveronly' in cvrchk]):
                 logger.fdebug('Cover(s) only detected. Ignoring result.')
                 return None
+
+        # A provider collection title can look like an ordinary issue when its
+        # volume number equals the requested issue number (for example,
+        # ``Wonder Woman Vol. 3 ... (TPB)`` while searching for issue #3).
+        # Fuzzy book-type matching must never turn an explicitly collected
+        # release into a standard issue candidate.
+        collected_marker = re.search(
+            r'(?i)(?:\((?:tpb|hc|gn)\)|\btrade paperback\b|\bhardcover\b|'
+            r'\bgraphic novel\b|\bomnibus\b|\bcomplete collection\b)',
+            '%s %s' % (entry.get('title', ''), entry.get('filename', '')),
+        )
+        if (
+            'DDL' in nzbprov
+            and booktype not in ('TPB', 'HC', 'GN')
+            and collected_marker
+            and not (
+                pack is True
+                and is_info.get('allow_packs', False)
+            )
+        ):
+            logger.info(
+                '[DDL-IDENTITY] Refusing explicitly collected release for '
+                'standard issue %s: %s',
+                IssueNumber,
+                entry.get('title'),
+            )
+            return None
 
         # ---- date constaints.
         # if the posting date is prior to the publication date,
@@ -572,8 +751,19 @@ class search_check(object):
                         '%s is after DIGITAL store date of %s'
                         % (pubdate, digitaldate)
                     )
-                elif dateconv2.date() < issconv2.date() and not self._ddl_exact_issue_can_ignore_postdate(
-                    entry, IssueNumber, IssueDate, StoreDate, digitaldate
+                elif dateconv2.date() < issconv2.date() and (
+                    not self._ddl_exact_issue_can_ignore_postdate(
+                        entry, IssueNumber, IssueDate, StoreDate, digitaldate
+                    )
+                    or self._ddl_postdate_matches_other_watched_volume(
+                        IssueID,
+                        ComicName,
+                        IssueNumber,
+                        pubdate,
+                        IssueDate,
+                        StoreDate,
+                        digitaldate,
+                    )
                 ):
                     logger.fdebug(
                         '[CONV] pubdate: %s  < storedate: %s'
@@ -603,8 +793,19 @@ class search_check(object):
                         '%s is after DIGITAL store date of %s'
                         % (pubdate, digitaldate)
                     )
-                elif postdate_int < issuedate_int and not self._ddl_exact_issue_can_ignore_postdate(
-                    entry, IssueNumber, IssueDate, StoreDate, digitaldate
+                elif postdate_int < issuedate_int and (
+                    not self._ddl_exact_issue_can_ignore_postdate(
+                        entry, IssueNumber, IssueDate, StoreDate, digitaldate
+                    )
+                    or self._ddl_postdate_matches_other_watched_volume(
+                        IssueID,
+                        ComicName,
+                        IssueNumber,
+                        pubdate,
+                        IssueDate,
+                        StoreDate,
+                        digitaldate,
+                    )
                 ):
                     logger.fdebug(
                         '[INT]pubdate: %s  < storedate: %s'
@@ -705,7 +906,10 @@ class search_check(object):
 
         # send it to the parser here.
         else:
-            p_comic = filechecker.FileChecker(file=ComicTitle, watchcomic=ComicName)
+            parser_title = self._ddl_parser_title(entry, IssueNumber)
+            p_comic = filechecker.FileChecker(
+                file=parser_title, watchcomic=ComicName
+            )
             parsed_comic = p_comic.listFiles()
 
         logger.fdebug('parsed_info: %s' % parsed_comic)
@@ -727,6 +931,16 @@ class search_check(object):
                 if exact_collected and filecomic['process_status'] == 'match':
                     filecomic['justthedigits'] = str(IssueNumber)
                     filecomic['booktype'] = entry['gc_booktype']
+                elif (
+                    filecomic['process_status'] == 'match'
+                    and self._ddl_explicit_issue_matches(entry, IssueNumber)
+                ):
+                    logger.info(
+                        '[DDL-DUAL-NUMBER] Accepting explicit dual-number '
+                        'release %s for watched issue %s.'
+                        % (entry.get('title'), IssueNumber)
+                    )
+                    filecomic['justthedigits'] = str(IssueNumber)
                 if filecomic['process_status'] == 'fail':
                     logger.fdebug(
                         '%s was not a match to %s (%s)'
@@ -1091,16 +1305,27 @@ class search_check(object):
             try:
                 if not entry['title'].startswith('0-Day Comics Pack'):
                     pack_issuelist = entry['issues']
-                    issueid_info = helpers.issue_find_ids(
-                        ComicName, ComicID, pack_issuelist, IssueNumber, entry['id']
-                    )
+                    if (is_info or {}).get('upgrade'):
+                        issueid_info = helpers.issue_find_ids(
+                            ComicName, ComicID, pack_issuelist, IssueNumber,
+                            entry['id'],
+                            include_downloaded_issueid=IssueID,
+                        )
+                    else:
+                        issueid_info = helpers.issue_find_ids(
+                            ComicName, ComicID, pack_issuelist, IssueNumber,
+                            entry['id'],
+                        )
                     if issueid_info['valid'] is True:
                         logger.info(
                             'Issue Number %s exists within pack. Continuing.'
                             % IssueNumber
                         )
                         if not self._ddl_pack_years_overlap(
-                            entry.get('year'), issueid_info
+                            entry.get('year'),
+                            issueid_info,
+                            SeriesYear,
+                            requested_issue=IssueNumber,
                         ):
                             logger.warn(
                                 '[DDL-PACKS] Pack years %s do not overlap the '
@@ -1206,6 +1431,7 @@ class search_check(object):
                     "IssueNumber": IssueNumber,
                     "IssueDate": IssueDate,
                     "comyear": comyear,
+                    "SeriesYear": SeriesYear,
                     "pack": True,
                     "pack_numbers": pack_issuelist,
                     "pack_issuelist": issueid_info,

@@ -74,6 +74,7 @@ from mylar import (
     provider_outcomes,
     operations,
     performance,
+    quality,
     queue_recovery,
     readinglist,
     req_test,
@@ -3656,6 +3657,74 @@ class WebInterface(object):
         return serve_template(templatename='acquisition.html', title='Mylar Health')
     health.exposed = True
 
+    def quality(self):
+        return serve_template(templatename='quality.html', title='Library Quality')
+    quality.exposed = True
+
+    def qualityData(self, limit=1000):
+        return json.dumps(quality.snapshot(limit=min(2000, max(1, int(limit)))))
+    qualityData.exposed = True
+
+    def qualityScan(self):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Quality scans require POST')
+        queued = quality.enqueue_monitor(force_scan=True, discover=True, auto=False)
+        return json.dumps({'status': 'queued' if queued else 'running'})
+    qualityScan.exposed = True
+
+    def qualityDiscover(self):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Quality discovery requires POST')
+        queued = quality.enqueue_monitor(force_scan=False, discover=True, auto=False)
+        return json.dumps({'status': 'queued' if queued else 'running'})
+    qualityDiscover.exposed = True
+
+    def qualityProbePaths(self, IssueID=None):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Path checks require POST')
+        if not IssueID:
+            raise cherrypy.HTTPError(400, 'IssueID is required')
+        return json.dumps(quality.refresh_candidate_paths(
+            issueid=IssueID, limit=1, force=True
+        ))
+    qualityProbePaths.exposed = True
+
+    def qualitySettings(self, **kwargs):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Quality settings require POST')
+        return json.dumps({'status': 'saved', 'settings': quality.update_settings(kwargs)})
+    qualitySettings.exposed = True
+
+    def qualityQueue(self, IssueID=None):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Quality upgrades require POST')
+        if not IssueID:
+            raise cherrypy.HTTPError(400, 'IssueID is required')
+        try:
+            return json.dumps(quality.queue_upgrade(IssueID))
+        except ValueError as error:
+            raise cherrypy.HTTPError(400, str(error))
+    qualityQueue.exposed = True
+
+    def qualityCleanupCopies(self, confirm='0'):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Quality cleanup requires POST')
+        return json.dumps(quality.cleanup_local_copies(
+            confirm=str(confirm).lower() in ('1', 'true', 'yes')
+        ))
+    qualityCleanupCopies.exposed = True
+
+    def qualityPromoteLocal(self, path=None):
+        if cherrypy.request.method != 'POST':
+            raise cherrypy.HTTPError(405, 'Local promotion requires POST')
+        if not path:
+            raise cherrypy.HTTPError(400, 'path is required')
+        try:
+            return json.dumps(quality.promote_local_upgrade(path))
+        except ValueError as error:
+            raise cherrypy.HTTPError(400, str(error))
+    qualityPromoteLocal.exposed = True
+
     def acquisitionData(self):
         return json.dumps(operations.snapshot())
     acquisitionData.exposed = True
@@ -4249,6 +4318,9 @@ class WebInterface(object):
                              'oneoff': OneOff,
                              'filename': x['filename'],
                              'remote_filesize': x['remote_filesize'],
+                             'remote_zip_member': x['remote_zip_member'],
+                             'remote_zip_crc': x['remote_zip_crc'],
+                             'remote_zip_member_size': x['remote_zip_member_size'],
                              'issues': x['issues'],
                              'comicid': x['comicid'],
                              'issueid': x['issueid'],
@@ -4310,6 +4382,9 @@ class WebInterface(object):
                                      } if item['pack'] else None,
                                      'site': item['site'],
                                      'remote_filesize': item['remote_filesize'],
+                                     'remote_zip_member': item['remote_zip_member'],
+                                     'remote_zip_crc': item['remote_zip_crc'],
+                                     'remote_zip_member_size': item['remote_zip_member_size'],
                                      'resume': resume})
 
                 linemessage = '%s successful for %s' % (mode, item['series'])
@@ -4875,7 +4950,25 @@ class WebInterface(object):
                 issueIds = [issueIds]
 
             for issueId in issueIds:
+                # Force Search is an automatic acquisition requested now, not
+                # the interactive candidate-list mode represented by
+                # ``manual=True``. Preserve outcome history while reopening
+                # any provider retry boundaries for this issue.
+                provider_outcomes.make_issue_eligible(issueId, database=myDB)
                 issue_data = myDB.selectone("SELECT C.Type, C.ComicYear, I.ComicName, I.Issue_Number, I.ComicID, I.IssueID FROM comics as C INNER JOIN issues as I on C.ComicID = I.ComicID WHERE I.IssueID=?", [issueId]).fetchone()
+                if issue_data is None:
+                    issue_data = myDB.selectone(
+                        "SELECT C.Type, C.ComicYear, A.ReleaseComicName AS ComicName, "
+                        "A.Issue_Number, A.ComicID, A.IssueID FROM comics AS C "
+                        "INNER JOIN annuals AS A ON C.ComicID=A.ComicID "
+                        "WHERE A.IssueID=? AND NOT A.Deleted",
+                        [issueId],
+                    ).fetchone()
+                if issue_data is None:
+                    logger.warn(
+                        'Unable to Force Search unknown IssueID %s.', issueId
+                    )
+                    continue
                 passInfo = {'issueid': issueId,
                             'comicname': issue_data['ComicName'],
                             'seriesyear': issue_data['ComicYear'],

@@ -22,6 +22,7 @@ class _PackDB:
         self.issues = [
             {
                 'IssueID': 'issue-%s' % number,
+                'IssueName': 'Story %s' % number,
                 'Issue_Number': str(number),
                 'Int_IssueNumber': number * 1000,
                 'Status': 'Snatched',
@@ -30,10 +31,24 @@ class _PackDB:
         ]
         self.comic_updates = []
         self.actions = []
+        self.active_issueids = {}
 
     def selectone(self, sql, args):
+        if 'FROM ddl_info' in sql and 'ID<>?' in sql:
+            active_id = self.active_issueids.get(str(args[0]))
+            return _Result({'ID': active_id} if active_id else None)
         if 'FROM ddl_info' in sql:
             return _Result(self.pack if args == ['pack-42'] else None)
+        if 'FROM issues' in sql and 'Int_IssueNumber=?' in sql:
+            issue = next(
+                (
+                    item
+                    for item in self.issues
+                    if item['Int_IssueNumber'] == args[1]
+                ),
+                None,
+            )
+            return _Result(issue)
         if 'COUNT(*) AS count' in sql:
             count = sum(issue['Status'] == 'Downloaded' for issue in self.issues)
             return _Result({'count': count})
@@ -67,6 +82,52 @@ def test_ddl_pack_issue_bounds_handles_common_range_formats():
     assert PostProcessor._ddl_pack_issue_bounds('3–1') == (1000, 3000)
     assert PostProcessor._ddl_pack_issue_bounds('#1.5 to #2') == (1500, 2000)
     assert PostProcessor._ddl_pack_issue_bounds('Volume 1') is None
+
+
+def test_completed_pack_recovers_issue_number_from_matching_volume_member():
+    database = _PackDB()
+
+    assert PostProcessor._ddl_pack_member_volume_issue(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'Blacksad vol 2 - Arctic Nation.cbz',
+        '2',
+    ) == '2'
+
+
+def test_pack_volume_member_recovery_is_strictly_bounded():
+    database = _PackDB()
+    database.issues[1]['Status'] = 'Downloaded'
+
+    assert PostProcessor._ddl_pack_member_volume_issue(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'Blacksad vol 2 - Arctic Nation.cbz',
+        '2',
+    ) is None
+    assert PostProcessor._ddl_pack_member_volume_issue(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'Blacksad vol 4 - Amarillo.cbz',
+        '4',
+    ) is None
+    assert PostProcessor._ddl_pack_member_volume_issue(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'other-comic',
+        'Blacksad vol 1 - Shadows.cbz',
+        '1',
+    ) is None
+    assert PostProcessor._ddl_pack_member_volume_issue(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'Blacksad 1 - Shadows.cbz',
+        '1',
+    ) is None
 
 
 def test_recovered_pack_uses_inner_comic_filename():
@@ -125,6 +186,84 @@ def test_single_issue_file_does_not_credit_the_whole_pack(tmp_path):
         'Wanted',
         'Wanted',
     ]
+
+
+def test_single_issue_file_keeps_sibling_with_active_download_snatched(tmp_path):
+    library_file = tmp_path / 'Example 1.cbz'
+    library_file.write_bytes(b'comic-data')
+    database = _PackDB()
+    database.issues[0]['Status'] = 'Downloaded'
+    database.active_issueids['issue-2'] = 'direct-issue-2'
+
+    issueids = PostProcessor._mark_single_file_ddl_pack(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'issue-1',
+        str(library_file),
+        source_name='Example 001 (2024)[__issue-1__].cbz',
+    )
+
+    assert issueids == ['issue-1']
+    assert [issue['Status'] for issue in database.issues] == [
+        'Downloaded',
+        'Snatched',
+        'Wanted',
+    ]
+    assert database.pack['status'] == 'Failed'
+
+
+def test_volume_labeled_member_does_not_credit_the_whole_pack(tmp_path):
+    library_file = tmp_path / 'Example 1.cbz'
+    library_file.write_bytes(b'comic-data')
+    database = _PackDB()
+    database.issues[0]['Status'] = 'Downloaded'
+
+    issueids = PostProcessor._mark_single_file_ddl_pack(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'issue-1',
+        str(library_file),
+        source_name='Example vol 1 - First Story.cbz',
+    )
+
+    assert issueids == ['issue-1']
+    assert [issue['Status'] for issue in database.issues] == [
+        'Downloaded',
+        'Wanted',
+        'Wanted',
+    ]
+    assert database.pack['status'] == 'Failed'
+
+
+def test_named_pack_member_without_number_does_not_credit_the_whole_pack(tmp_path):
+    library_file = tmp_path / 'Richard Starks Parker 1.cbz'
+    library_file.write_bytes(b'comic-data')
+    database = _PackDB()
+    database.issues[0]['Status'] = 'Downloaded'
+    database.issues[0]['IssueName'] = 'The Hunter'
+
+    issueids = PostProcessor._mark_single_file_ddl_pack(
+        database,
+        {'provider': 'DDL', 'id': 'pack-42'},
+        'comic-1',
+        'issue-1',
+        str(library_file),
+        source_name=(
+            "Richard Stark's Parker - The Hunter (2009) "
+            '(digital)[__issue-1__].cbr'
+        ),
+    )
+
+    assert issueids == ['issue-1']
+    assert [issue['Status'] for issue in database.issues] == [
+        'Downloaded',
+        'Wanted',
+        'Wanted',
+    ]
+    assert database.pack['status'] == 'Failed'
+    assert len(database.actions) == 2
 
 
 def test_single_file_ddl_pack_requires_matching_completed_trigger(tmp_path):

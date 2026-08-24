@@ -123,6 +123,11 @@ def _record_provider_search(
     )
 
 
+def _allow_full_pack_fallback(search_mode, is_pack):
+    """Annual searches require an exact member, not a regular-series pack."""
+    return not (is_pack and search_mode == 'want_ann')
+
+
 def _issue_search_number(issue, default_key='Issue_Number'):
     """Prefer an explicit alternate number while preserving canonical metadata."""
     try:
@@ -208,6 +213,7 @@ def search_init(
     digitaldate=None,
     booktype=None,
     ignore_booktype=False,
+    upgrade=False,
 ):
 
     mylar.COMICINFO = []
@@ -512,7 +518,11 @@ def search_init(
                     release_key,
                     outcome_provider,
                     searchmode,
-                    manual=manual,
+                    # A quality run is already bounded by its own per-release
+                    # cooldown and must be able to inspect newly advertised
+                    # variants even when the ordinary issue search recently
+                    # recorded a provider outcome.
+                    manual=manual or upgrade,
                 ):
                     logger.info(
                         '[PROVIDER-OUTCOME] Skipping %s for IssueID %s until its '
@@ -561,6 +571,7 @@ def search_init(
                            'ignore_booktype': ignore_booktype,
                            'allow_packs': allow_packs,
                            'smode': smode,
+                           'upgrade': upgrade,
                            'findit': findit
                          }
 
@@ -894,6 +905,7 @@ def NZB_SEARCH(
     ignore_booktype=False,
     smode=None,
     requested_issue_number=None,
+    upgrade=False,
 ):
     pack_search_requested = any(
         [allow_packs is True, allow_packs == 1, allow_packs == '1']
@@ -1071,10 +1083,15 @@ def NZB_SEARCH(
                'smode': smode,
                'provider_stat': provider_stat,
                'allow_packs': (
-                   mylar.CONFIG.ALLOW_PACKS
-                   or pack_search_requested
-                   or manual is True
-               ) if nzbprov == 'DDL(GetComics)' else allow_packs,
+                   pack_search_requested or ((not upgrade) and (
+                       mylar.CONFIG.ALLOW_PACKS
+                       or pack_search_requested
+                       or manual is True
+                   ))
+               ) if nzbprov == 'DDL(GetComics)' else (
+                   False if upgrade else allow_packs
+               ),
+               'upgrade': upgrade,
                'foundc': foundc}
 
     # origcmloopit = cmloopit
@@ -1542,7 +1559,8 @@ def verification(verified_matches, is_info):
                     newznab=verified['newznab'],
                     torznab=verified['torznab'],
                     rss=is_info['RSS'],
-                    provider_stat=verified['provider_stat']
+                    provider_stat=verified['provider_stat'],
+                    search_mode=is_info['smode'],
                 )
 
                 if any(
@@ -1800,7 +1818,13 @@ def _ordered_search_results(
     return ordered
 
 
-def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
+def searchforissue(
+    issueid=None, new=False, rsschecker=None, manual=False, upgrade=False,
+    allow_packs=None,
+):
+    requested_allow_packs = any(
+        [allow_packs is True, allow_packs == 1, allow_packs == '1']
+    )
     if rsschecker == 'yes':
         while mylar.SEARCHLOCK is True:
            # logger.info(
@@ -2622,7 +2646,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                                 return
 
                 #if it's not manually initiated, make sure it's not already downloaded/snatched.
-                if not manual:
+                if not manual and not upgrade:
                     if smode == 'story_arc':
                         issnumb = result['IssueNumber']
                     elif smode == 'want':
@@ -2647,7 +2671,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                         )
                         return
 
-                allow_packs = False
+                allow_packs = requested_allow_packs
                 ComicID = result['ComicID']
                 if smode == 'story_arc':
                     ComicName = result['ComicName']
@@ -2768,6 +2792,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                     digitaldate=DigitalDate,
                     booktype=booktype,
                     ignore_booktype=ignore_booktype,
+                    upgrade=upgrade,
                 )
                 if manual is True:
                     mylar.SEARCHLOCK = False
@@ -3121,7 +3146,8 @@ def searcher(
     newznab=None,
     torznab=None,
     rss=None,
-    provider_stat=None
+    provider_stat=None,
+    search_mode=None,
 ):
     alt_nzbname = None
     exact_member = False
@@ -3484,7 +3510,15 @@ def searcher(
         if nzbprov == 'DDL(GetComics)':
             #GC requires an extra step - do it now.
             ggc = getcomics.GC(issueid=tmp_issueid, comicid=ComicID)
-            ddl_it = ggc.parse_downloadresults(nzbid, link, comicinfo, pack_info)
+            ddl_it = ggc.parse_downloadresults(
+                nzbid,
+                link,
+                comicinfo,
+                pack_info,
+                allow_full_pack=_allow_full_pack_fallback(
+                    search_mode, bool(comicinfo[0]['pack'])
+                ),
+            )
             exact_member = ddl_it.get('exact_member', False)
             tnzbprov = nzbprov
             if ddl_it.get('transient'):
@@ -4546,6 +4580,7 @@ def search_the_matrix(scarios):
                 allow_packs=scarios['allow_packs'],
                 smode=scarios['smode'],
                 requested_issue_number=scarios.get('requested_issue_number'),
+                upgrade=scarios.get('upgrade', False),
     )
 
 def gen_altnames(ComicName, AlternateSearch, filesafe, smode):

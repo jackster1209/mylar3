@@ -1,0 +1,2910 @@
+"""Persisted collection quality monitoring and guarded comic upgrades."""
+
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import statistics
+import threading
+import urllib.parse
+import warnings
+import zipfile
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from PIL import Image, ImageFile
+
+import mylar
+from mylar import db, job_manager, logger
+
+
+IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.tif', '.tiff'}
+TIERS = {'very_low': 0, 'low': 1, 'standard': 2, 'high': 3, 'very_high': 4, 'unknown': -1}
+_DRAIN_LOCK = threading.Lock()
+ACTIONS = {
+    'very_low': 'upgrade_first', 'low': 'upgrade_likely',
+    'standard': 'compare_release', 'high': 'probably_keep',
+    'very_high': 'probably_keep', 'unknown': 'unknown',
+}
+MEASURED_REJECTION_MARKERS = (
+    'not measurably higher resolution',
+    'ComicInfo IssueID does not match',
+    'ComicInfo is missing a ComicVine IssueID',
+    'materially fewer pages',
+    'implausibly more pages',
+)
+DEFAULT_SETTINGS = {
+    'monitor_enabled': 1,
+    'auto_upgrade': 0,
+    'include_compare': 1,
+    'allow_ai_upscaled': 0,
+    'scan_interval_hours': 168,
+    'candidate_retry_hours': 24,
+    'max_auto_upgrades': 3,
+    'backup_retention_days': 30,
+}
+ImageFile.LOAD_TRUNCATED_IMAGES = False
+
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def ensure_schema(database=None):
+    database = database or db.DBConnection()
+    database.action(
+        'CREATE TABLE IF NOT EXISTS library_quality('
+        'path TEXT PRIMARY KEY, IssueID TEXT, ComicID TEXT, series TEXT, '
+        'issue_number TEXT, year TEXT, publisher TEXT, archive_bytes INTEGER, '
+        'page_count INTEGER, sample_count INTEGER, median_short_edge INTEGER, '
+        'median_long_edge INTEGER, minimum_short_edge INTEGER, minimum_long_edge INTEGER, '
+        'median_megapixels REAL, density REAL, dominant_format TEXT, '
+        'comicinfo_status TEXT, content_fingerprint TEXT, scan_status TEXT, '
+        'error TEXT, quality_tier TEXT, '
+        'upgrade_action TEXT, present INTEGER DEFAULT 1, scanned_at TEXT, '
+        'last_checked_at TEXT, available_count INTEGER DEFAULT 0, '
+        'candidate_title TEXT, candidate_url TEXT, candidate_provider TEXT, '
+        'candidate_variant TEXT, candidate_bytes INTEGER, '
+        'candidate_options_json TEXT, '
+        'automation_status TEXT, last_attempt_at TEXT, last_upgraded_at TEXT, '
+        'ownership_status TEXT, canonical_path TEXT, local_comparison TEXT)'
+    )
+    database.action(
+        'CREATE TABLE IF NOT EXISTS quality_scan_runs('
+        'id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, '
+        'finished_at TEXT, status TEXT NOT NULL, archive_count INTEGER DEFAULT 0, '
+        'candidate_count INTEGER DEFAULT 0, error TEXT)'
+    )
+    database.action(
+        'CREATE TABLE IF NOT EXISTS quality_upgrade_attempts('
+        'id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, state TEXT NOT NULL, '
+        'candidate_provider TEXT, candidate_url TEXT, candidate_title TEXT, '
+        'candidate_resolved_url TEXT, '
+        'candidate_variant TEXT, candidate_bytes INTEGER, '
+        'candidate_release_key TEXT, candidate_options_json TEXT, '
+        'baseline_path TEXT NOT NULL, backup_path TEXT, baseline_json TEXT, '
+        'candidate_json TEXT, reason TEXT, allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, '
+        'created_at TEXT NOT NULL, finished_at TEXT)'
+    )
+    database.action(
+        'CREATE TABLE IF NOT EXISTS quality_candidate_paths('
+        'id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, '
+        'attempt_id INTEGER, candidate_url TEXT NOT NULL, wrapper_key TEXT NOT NULL, '
+        'variant TEXT, advertised_size TEXT, candidate_bytes INTEGER, '
+        'release_section TEXT, host TEXT, '
+        'link_type TEXT, wrapper_url TEXT, target_url TEXT, target_host TEXT, '
+        'native_supported INTEGER NOT NULL DEFAULT 0, '
+        "availability_state TEXT NOT NULL DEFAULT 'advertised', "
+        "download_state TEXT NOT NULL DEFAULT 'untried', reason TEXT, "
+        'discovered_at TEXT NOT NULL, checked_at TEXT, attempted_at TEXT)'
+    )
+    database.action(
+        'CREATE TABLE IF NOT EXISTS quality_settings('
+        'id INTEGER PRIMARY KEY CHECK(id=1), monitor_enabled INTEGER NOT NULL DEFAULT 1, '
+        'auto_upgrade INTEGER NOT NULL DEFAULT 0, include_compare INTEGER NOT NULL DEFAULT 1, '
+        'allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, '
+        'scan_interval_hours INTEGER NOT NULL DEFAULT 168, '
+        'candidate_retry_hours INTEGER NOT NULL DEFAULT 24, '
+        'max_auto_upgrades INTEGER NOT NULL DEFAULT 3, '
+        'backup_retention_days INTEGER NOT NULL DEFAULT 30)'
+    )
+    for table, columns in (
+        ('library_quality', (
+            ('candidate_variant', 'TEXT'),
+            ('candidate_bytes', 'INTEGER'),
+            ('candidate_options_json', 'TEXT'),
+            ('content_fingerprint', 'TEXT'),
+            ('ownership_status', 'TEXT'),
+            ('canonical_path', 'TEXT'),
+            ('local_comparison', 'TEXT'),
+        )),
+        ('quality_upgrade_attempts', (
+            ('candidate_resolved_url', 'TEXT'),
+            ('candidate_variant', 'TEXT'),
+            ('candidate_bytes', 'INTEGER'),
+            ('candidate_release_key', 'TEXT'),
+            ('candidate_options_json', 'TEXT'),
+            ('allow_ai_upscaled', 'INTEGER NOT NULL DEFAULT 0'),
+        )),
+        ('quality_candidate_paths', (
+            ('release_section', 'TEXT'),
+        )),
+        ('quality_settings', (
+            ('candidate_retry_hours', 'INTEGER NOT NULL DEFAULT 24'),
+            ('allow_ai_upscaled', 'INTEGER NOT NULL DEFAULT 0'),
+        )),
+    ):
+        existing = {
+            row['name'] if hasattr(row, 'keys') else row[1]
+            for row in database.select('PRAGMA table_info(%s)' % table)
+        }
+        for column, column_type in columns:
+            if column not in existing:
+                database.action(
+                    'ALTER TABLE %s ADD COLUMN %s %s'
+                    % (table, column, column_type)
+                )
+    database.action(
+        'INSERT OR IGNORE INTO quality_settings('
+        'id,monitor_enabled,auto_upgrade,include_compare,allow_ai_upscaled,'
+        'scan_interval_hours,'
+        'candidate_retry_hours,max_auto_upgrades,backup_retention_days) '
+        'VALUES(1,1,0,1,0,168,24,3,30)'
+    )
+    database.action('CREATE INDEX IF NOT EXISTS library_quality_action ON library_quality(present,upgrade_action,available_count)')
+    database.action('CREATE INDEX IF NOT EXISTS library_quality_issue ON library_quality(IssueID)')
+    database.action('CREATE INDEX IF NOT EXISTS library_quality_fingerprint ON library_quality(content_fingerprint,present)')
+    database.action('CREATE INDEX IF NOT EXISTS quality_attempt_issue_state ON quality_upgrade_attempts(IssueID,state)')
+    database.action(
+        'CREATE UNIQUE INDEX IF NOT EXISTS quality_candidate_path_identity '
+        'ON quality_candidate_paths(IssueID,candidate_url,wrapper_key)'
+    )
+    database.action(
+        'CREATE INDEX IF NOT EXISTS quality_candidate_path_state '
+        'ON quality_candidate_paths(IssueID,availability_state,download_state)'
+    )
+    return database
+
+
+def settings(database=None):
+    database = ensure_schema(database)
+    row = database.selectone('SELECT * FROM quality_settings WHERE id=1').fetchone()
+    return dict(row) if row else dict(DEFAULT_SETTINGS)
+
+
+def update_settings(values, database=None):
+    database = ensure_schema(database)
+    clean = {}
+    for key in (
+        'monitor_enabled', 'auto_upgrade', 'include_compare',
+        'allow_ai_upscaled',
+    ):
+        if key in values:
+            clean[key] = int(str(values[key]).lower() in ('1', 'true', 'yes', 'on'))
+    for key, minimum, maximum in (
+        ('scan_interval_hours', 24, 720),
+        ('candidate_retry_hours', 24, 168),
+        ('max_auto_upgrades', 1, 20),
+        ('backup_retention_days', 1, 365),
+    ):
+        if key in values:
+            clean[key] = max(minimum, min(maximum, int(values[key])))
+    if clean:
+        database.upsert('quality_settings', clean, {'id': 1})
+    return settings(database)
+
+
+def _tier(short_edge, long_edge):
+    if short_edge is None or long_edge is None:
+        return 'unknown'
+    if short_edge >= 2000 and long_edge >= 3000:
+        return 'very_high'
+    if short_edge >= 1600 and long_edge >= 2400:
+        return 'high'
+    if short_edge >= 1200 and long_edge >= 1800:
+        return 'standard'
+    if short_edge >= 900 and long_edge >= 1350:
+        return 'low'
+    return 'very_low'
+
+
+def _sample_indexes(count):
+    if count <= 3:
+        return list(range(count))
+    return sorted({1, count // 2, count - 2})
+
+
+def _issueid_from_web(web):
+    match = re.search(r'(?:4000-|issue:)(\d+)', web or '', re.I)
+    return match.group(1) if match else None
+
+
+def _archive_page_image(info):
+    """Exclude platform metadata that merely carries an image extension."""
+    path = Path(str(info.filename).replace('\\', '/'))
+    if any(part.casefold() == '__macosx' for part in path.parts):
+        return False
+    if path.name.startswith('._'):
+        return False
+    return path.suffix.lower() in IMAGE_EXTENSIONS
+
+
+def _obvious_extra_page(info):
+    """Recognize explicitly named cover variants and scanner credit pages."""
+    if not _archive_page_image(info):
+        return False
+    name = Path(str(info.filename).replace('\\', '/')).name.casefold()
+    normalized = ' '.join(re.findall(r'[a-z0-9]+', name))
+    return bool(
+        re.search(r'\b(?:variant|cover only|covers only)\b', normalized)
+        or re.match(r'^zz', name)
+    )
+
+
+def _archive_obvious_extra_pages(path):
+    """Count only filename-explicit extras; unknown pages stay protected."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return sum(
+                1 for info in archive.infolist()
+                if not info.is_dir() and _obvious_extra_page(info)
+            )
+    except (OSError, zipfile.BadZipFile):
+        return 0
+
+
+def archive_content_fingerprint(infos):
+    """Hash comic page payloads while ignoring names and mutable metadata.
+
+    ZIP CRC and uncompressed size identify the page bytes without inflating the
+    archive.  ComicTagger may rewrite ComicInfo.xml and member names, so neither
+    is part of this identity.  Page order is retained to avoid conflating books
+    assembled from the same images in a different sequence.
+    """
+    pages = [info for info in infos if not info.is_dir() and _archive_page_image(info)]
+    if not pages:
+        return None
+    digest = hashlib.sha256()
+    for info in pages:
+        digest.update(('%08x:%d\n' % (info.CRC, info.file_size)).encode('ascii'))
+    return digest.hexdigest()
+
+
+def audit_archive(path, root=None):
+    path = Path(path)
+    result = {
+        'path': str(path), 'IssueID': None, 'series': '', 'issue_number': '',
+        'year': '', 'publisher': '', 'archive_bytes': None, 'exists': True,
+        'page_count': 0, 'sample_count': 0, 'median_short_edge': None,
+        'median_long_edge': None, 'minimum_short_edge': None,
+        'minimum_long_edge': None, 'median_megapixels': None, 'density': None,
+        'dominant_format': '', 'comicinfo_status': 'missing', 'scan_status': 'ok',
+        'content_fingerprint': None, 'error': '',
+    }
+    try:
+        result['archive_bytes'] = path.stat().st_size
+        with zipfile.ZipFile(path) as archive:
+            infos = [i for i in archive.infolist() if not i.is_dir()]
+            metadata_files = [i for i in infos if Path(i.filename).name.lower() == 'comicinfo.xml']
+            if len(metadata_files) == 1:
+                xml = ET.fromstring(archive.read(metadata_files[0]))
+                result['comicinfo_status'] = 'ok'
+                for tag, key in (('Series', 'series'), ('Number', 'issue_number'), ('Year', 'year'), ('Publisher', 'publisher')):
+                    result[key] = (xml.findtext(tag) or '').strip()
+                result['IssueID'] = _issueid_from_web(xml.findtext('Web') or '')
+            elif len(metadata_files) > 1:
+                result['comicinfo_status'] = 'multiple'
+            images = [i for i in infos if _archive_page_image(i)]
+            result['page_count'] = len(images)
+            result['content_fingerprint'] = archive_content_fingerprint(images)
+            if not images:
+                raise ValueError('archive contains no image pages')
+            samples = []
+            for index in _sample_indexes(len(images)):
+                info = images[index]
+                with archive.open(info) as source, warnings.catch_warnings():
+                    warnings.simplefilter('ignore')
+                    with Image.open(source) as image:
+                        width, height = image.size
+                        short, long = sorted((width, height))
+                        mp = width * height / 1000000.0
+                        samples.append((short, long, mp, info.file_size / 1024.0 / mp if mp else 0, (image.format or 'unknown').upper()))
+            result.update({
+                'sample_count': len(samples),
+                'median_short_edge': round(statistics.median(x[0] for x in samples)),
+                'median_long_edge': round(statistics.median(x[1] for x in samples)),
+                'minimum_short_edge': min(x[0] for x in samples),
+                'minimum_long_edge': min(x[1] for x in samples),
+                'median_megapixels': round(statistics.median(x[2] for x in samples), 2),
+                'density': round(statistics.median(x[3] for x in samples), 1),
+                'dominant_format': Counter(x[4] for x in samples).most_common(1)[0][0],
+            })
+    except Exception as error:
+        if isinstance(error, FileNotFoundError):
+            result['exists'] = False
+        result['scan_status'] = 'error'
+        result['error'] = '%s: %s' % (type(error).__name__, error)
+    if result['scan_status'] == 'ok' and result['page_count'] <= 3:
+        result['scan_status'] = 'incomplete'
+        result['error'] = 'archive contains only %d comic page(s)' % result['page_count']
+    result['quality_tier'] = _tier(result['median_short_edge'], result['median_long_edge'])
+    result['upgrade_action'] = 'repair_first' if result['scan_status'] != 'ok' else ACTIONS[result['quality_tier']]
+    return result
+
+
+def _library_path(row):
+    location = row['Location']
+    if not location:
+        return None
+    if os.path.isabs(location):
+        return os.path.normpath(location)
+    return os.path.normpath(os.path.join(row['ComicLocation'] or mylar.CONFIG.DESTINATION_DIR, location))
+
+
+def _issue_inventory(database):
+    """Return canonical file locations and every known issue identity."""
+    rows = database.select(
+        "SELECT i.IssueID,i.ComicID,i.Location,i.Status,c.ComicLocation "
+        "FROM issues i JOIN comics c ON c.ComicID=i.ComicID "
+        "UNION ALL "
+        "SELECT a.IssueID,a.ComicID,a.Location,a.Status,c.ComicLocation "
+        "FROM annuals a JOIN comics c ON c.ComicID=a.ComicID "
+        "WHERE NOT a.Deleted"
+    )
+    paths = {}
+    identities = {}
+    for row in rows:
+        issueid = str(row['IssueID'])
+        item = {
+            'IssueID': issueid,
+            'ComicID': str(row['ComicID']),
+            'Status': str(row['Status'] or ''),
+            'path': _library_path(row),
+        }
+        identities.setdefault(issueid, []).append(item)
+        if (
+            item['path']
+            and item['Status'] in ('Downloaded', 'Archived')
+        ):
+            paths[item['path']] = item
+    return paths, identities
+
+
+def _issue_path_map(database):
+    """Compatibility view of canonical Downloaded and Archived locations."""
+    paths, _identities = _issue_inventory(database)
+    return {
+        path: (item['IssueID'], item['ComicID'])
+        for path, item in paths.items()
+    }
+
+
+def _quality_dimensions(row):
+    return (
+        TIERS.get(str(row['quality_tier'] or 'unknown'), -1),
+        int(row['median_short_edge'] or 0),
+        int(row['median_long_edge'] or 0),
+    )
+
+
+def _archive_page_signature(path):
+    """Return an order-independent identity for the page payloads in a CBZ."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            pages = [
+                (item.CRC, item.file_size)
+                for item in archive.infolist()
+                if not item.is_dir() and _archive_page_image(item)
+            ]
+        return tuple(sorted(pages))
+    except (OSError, zipfile.BadZipFile):
+        return ()
+
+
+def _classify_local_copies(database):
+    """Separate healthy extra copies from broken archives and provider work."""
+    rows = database.select(
+        'SELECT * FROM library_quality WHERE present=1 ORDER BY path'
+    )
+    by_issue = {}
+    for row in rows:
+        if row['IssueID']:
+            by_issue.setdefault(str(row['IssueID']), []).append(row)
+
+    for row in rows:
+        ownership = row['ownership_status']
+        if ownership in (
+            'story_arc_untracked', 'untracked_collection',
+            'untracked_identity', 'unidentified',
+        ):
+            database.action(
+                "UPDATE library_quality SET upgrade_action=CASE WHEN "
+                "scan_status='ok' THEN 'review_identity' ELSE 'repair_first' END,"
+                'automation_status=? WHERE path=?',
+                [ownership, row['path']],
+            )
+            continue
+        if ownership not in ('alternate_copy', 'story_arc_copy'):
+            continue
+        peers = [
+            peer for peer in by_issue.get(str(row['IssueID']), [])
+            if peer['path'] != row['path']
+            and peer['ownership_status'] in (
+                'tracked_primary', 'tracked_archived'
+            )
+        ]
+        if not peers:
+            comparison = 'known_identity_without_primary'
+            canonical_path = row['canonical_path']
+        else:
+            canonical = max(
+                peers,
+                key=lambda peer: (
+                    _quality_dimensions(peer),
+                    int(peer['page_count'] or 0),
+                    int(peer['archive_bytes'] or 0),
+                ),
+            )
+            canonical_path = canonical['path']
+            if (
+                row['content_fingerprint']
+                and row['content_fingerprint'] == canonical['content_fingerprint']
+                or _archive_page_signature(row['path'])
+                == _archive_page_signature(canonical['path'])
+                != ()
+            ):
+                comparison = 'exact_duplicate'
+            elif _quality_dimensions(row) > _quality_dimensions(canonical):
+                row_pages = max(
+                    1,
+                    int(row['page_count'] or 0)
+                    - _archive_obvious_extra_pages(row['path']),
+                )
+                canonical_pages = max(
+                    1,
+                    int(canonical['page_count'] or 0)
+                    - _archive_obvious_extra_pages(canonical['path']),
+                )
+                comparison = (
+                    'local_upgrade_available'
+                    if row_pages >= max(1, int(canonical_pages * 0.8))
+                    else 'local_upgrade_risky'
+                )
+            elif _quality_dimensions(row) < _quality_dimensions(canonical):
+                comparison = 'local_inferior'
+            elif int(row['page_count'] or 0) == int(canonical['page_count'] or 0):
+                comparison = 'local_equivalent'
+            else:
+                comparison = 'local_alternate'
+        if ownership == 'story_arc_copy':
+            status = (
+                'story_arc_duplicate'
+                if comparison == 'exact_duplicate'
+                else 'story_arc_copy'
+            )
+        else:
+            status = comparison
+        database.action(
+            'UPDATE library_quality SET canonical_path=?,local_comparison=?,'
+            "upgrade_action=CASE WHEN scan_status='ok' THEN 'review_copy' "
+            "ELSE 'repair_first' END,automation_status=? WHERE path=?",
+            [canonical_path, comparison, status, row['path']],
+        )
+
+
+def scan_library(root=None, workers=6, context=None, database=None):
+    database = ensure_schema(database)
+    root = Path(root or mylar.CONFIG.DESTINATION_DIR).resolve()
+    started = _now()
+    cursor = database.action("INSERT INTO quality_scan_runs(started_at,status) VALUES(?,'running')", [started])
+    run_id = cursor.lastrowid
+    paths = sorted((p for p in root.rglob('*') if p.suffix.lower() == '.cbz'), key=lambda p: str(p).lower())
+    path_map, identity_map = _issue_inventory(database)
+    database.action('UPDATE library_quality SET present=0')
+    candidates = 0
+    inferred_issueids = set()
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, int(workers))) as executor:
+            for index, row in enumerate(executor.map(audit_archive, paths), 1):
+                # Cleanup can remove a file after the initial path snapshot.
+                # It is absent, not a present broken archive, and must not
+                # abort or poison the otherwise valid inventory run.
+                if row.get('exists') is False:
+                    continue
+                normalized_path = os.path.normpath(row['path'])
+                mapped = path_map.get(normalized_path)
+                if mapped:
+                    row['IssueID'] = mapped['IssueID']
+                    row['ComicID'] = mapped['ComicID']
+                    row['ownership_status'] = (
+                        'tracked_archived'
+                        if mapped['Status'] == 'Archived'
+                        else 'tracked_primary'
+                    )
+                    row['canonical_path'] = normalized_path
+                    row['local_comparison'] = 'canonical'
+                else:
+                    known = identity_map.get(str(row['IssueID']))
+                    if known:
+                        row['ComicID'] = known[0]['ComicID']
+                        known_canonical = next(
+                            (
+                                item['path'] for item in known
+                                if item['path']
+                                and item['Status'] in (
+                                    'Downloaded', 'Archived'
+                                )
+                            ),
+                            None,
+                        )
+                        inferred_primary = next(
+                            (
+                                item for item in known
+                                if not known_canonical
+                                and str(row['IssueID']) not in inferred_issueids
+                                and item['Status'] in ('Downloaded', 'Archived')
+                                and '/StoryArcs/' not in normalized_path
+                            ),
+                            None,
+                        )
+                        if inferred_primary:
+                            inferred_issueids.add(str(row['IssueID']))
+                            row['ownership_status'] = (
+                                'tracked_archived'
+                                if inferred_primary['Status'] == 'Archived'
+                                else 'tracked_primary'
+                            )
+                            row['canonical_path'] = normalized_path
+                            row['local_comparison'] = 'canonical'
+                        else:
+                            row['ownership_status'] = (
+                                'story_arc_copy'
+                                if '/StoryArcs/' in normalized_path
+                                else 'alternate_copy'
+                            )
+                            row['canonical_path'] = known_canonical
+                        if row['scan_status'] == 'ok':
+                            if not inferred_primary:
+                                row['upgrade_action'] = 'review_copy'
+                            row['error'] = ''
+                    else:
+                        row['ComicID'] = None
+                        if '/StoryArcs/' in normalized_path:
+                            row['ownership_status'] = 'story_arc_untracked'
+                        elif int(row.get('page_count') or 0) >= 60:
+                            row['ownership_status'] = 'untracked_collection'
+                        else:
+                            row['ownership_status'] = (
+                                'untracked_identity'
+                                if row['IssueID'] else 'unidentified'
+                            )
+                        row['canonical_path'] = None
+                        row['local_comparison'] = 'unmapped'
+                        row['upgrade_action'] = 'repair_first'
+                        row['error'] = (
+                            'archive ComicVine identity is not tracked by Mylar'
+                            if row['IssueID']
+                            else 'archive has no ComicVine issue identity'
+                        )
+                row['present'] = 1
+                row['scanned_at'] = _now()
+                candidates += int(
+                    row.get('ownership_status') == 'tracked_primary'
+                    and row['upgrade_action'] in (
+                        'upgrade_first', 'upgrade_likely', 'compare_release'
+                    )
+                )
+                values = {key: row.get(key) for key in (
+                    'IssueID','ComicID','series','issue_number','year','publisher','archive_bytes',
+                    'page_count','sample_count','median_short_edge','median_long_edge','minimum_short_edge',
+                    'minimum_long_edge','median_megapixels','density','dominant_format','comicinfo_status',
+                    'content_fingerprint','scan_status','error','quality_tier',
+                    'upgrade_action','present','scanned_at','ownership_status',
+                    'canonical_path','local_comparison')}
+                database.upsert('library_quality', values, {'path': row['path']})
+                if context and (index % 100 == 0 or index == len(paths)):
+                    context.heartbeat(progress=min(90, int(index * 90 / max(1, len(paths)))), result={'scanned': index, 'total': len(paths)})
+        _classify_local_copies(database)
+        database.action("UPDATE quality_scan_runs SET finished_at=?,status='completed',archive_count=?,candidate_count=? WHERE id=?", [_now(), len(paths), candidates, run_id])
+        return {'run_id': run_id, 'archives': len(paths), 'candidates': candidates}
+    except Exception as error:
+        database.action("UPDATE quality_scan_runs SET finished_at=?,status='failed',error=? WHERE id=?", [_now(), str(error), run_id])
+        raise
+
+
+def _normalize(value):
+    return ' '.join(re.findall(r'[a-z0-9]+', str(value or '').lower()))
+
+
+def _parse_timestamp(value):
+    if not value:
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed
+
+
+def _recent_candidate_attempts(database, issueid, cooldown_hours):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ordinary_cutoff = now - datetime.timedelta(
+        hours=max(24, int(cooldown_hours))
+    )
+    # A candidate whose archive was successfully downloaded and measured is
+    # not useful to fetch again every day. Recheck it monthly so a replaced
+    # release can still be discovered without consuming the daily upgrade cap.
+    measured_rejection_cutoff = now - datetime.timedelta(days=30)
+    rows = database.select(
+        "SELECT candidate_url,candidate_variant,candidate_options_json,"
+        "state,reason,finished_at "
+        "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
+        "('rejected','download_failed','not_available','completed','rolled_back',"
+        "'available','live_unhandled','temporary','paths_available',"
+        "'paths_advertised') "
+        "ORDER BY id DESC",
+        [str(issueid)],
+    )
+    observed_release_urls = {
+        str(row['candidate_url']).rstrip('/')
+        for row in database.select(
+            'SELECT DISTINCT candidate_url FROM quality_upgrade_attempts '
+            'WHERE candidate_url IS NOT NULL AND '
+            '(candidate_variant IS NOT NULL '
+            'OR candidate_options_json IS NOT NULL)'
+        )
+    }
+    suppressed = set()
+    pre_variant_counts = {}
+    for attempt in rows:
+        # Pre-variant history gets one migration retry so an old SD fallback
+        # cannot permanently hide a currently advertised HD release.
+        if not attempt['candidate_url']:
+            continue
+        candidate_url = str(attempt['candidate_url']).rstrip('/')
+        if (
+            not attempt['candidate_variant']
+            and not attempt['candidate_options_json']
+            and candidate_url not in observed_release_urls
+        ):
+            pre_variant_counts[candidate_url] = (
+                pre_variant_counts.get(candidate_url, 0) + 1
+            )
+            if pre_variant_counts[candidate_url] < 2:
+                continue
+        cutoff = ordinary_cutoff
+        if (
+            attempt['state'] == 'rejected'
+            and any(
+                marker in str(attempt['reason'] or '')
+                for marker in MEASURED_REJECTION_MARKERS
+            )
+        ):
+            cutoff = measured_rejection_cutoff
+        finished = _parse_timestamp(attempt['finished_at'])
+        if finished is None or finished >= cutoff:
+            suppressed.add(candidate_url)
+    return suppressed
+
+
+def _recent_measured_rejection(database, issueid, candidate_url):
+    """Return whether this exact release has a definitive recent rejection."""
+    cutoff = datetime.datetime.now(
+        datetime.timezone.utc
+    ) - datetime.timedelta(days=30)
+    rows = database.select(
+        "SELECT reason,finished_at FROM quality_upgrade_attempts WHERE "
+        "IssueID=? AND state='rejected' AND RTRIM(candidate_url,'/')=? "
+        'ORDER BY id DESC',
+        [str(issueid), str(candidate_url or '').rstrip('/')],
+    )
+    for attempt in rows:
+        if not any(
+            marker in str(attempt['reason'] or '')
+            for marker in MEASURED_REJECTION_MARKERS
+        ):
+            continue
+        finished = _parse_timestamp(attempt['finished_at'])
+        if finished is None or finished >= cutoff:
+            return True
+    return False
+
+
+def _recent_cached_content_failure(database, issueid, candidate_url):
+    """Return whether this release's cached content lacked the target issue."""
+    cutoff = datetime.datetime.now(
+        datetime.timezone.utc
+    ) - datetime.timedelta(days=30)
+    rows = database.select(
+        "SELECT reason,finished_at FROM quality_upgrade_attempts WHERE "
+        "IssueID=? AND state IN ('download_failed','paths_advertised',"
+        "'paths_available','live_unhandled','temporary') AND "
+        "RTRIM(candidate_url,'/')=? ORDER BY id DESC",
+        [str(issueid), str(candidate_url or '').rstrip('/')],
+    )
+    for attempt in rows:
+        if 'post-processing found no matching issue' not in str(
+            attempt['reason'] or ''
+        ):
+            continue
+        finished = _parse_timestamp(attempt['finished_at'])
+        if finished is None or finished >= cutoff:
+            return True
+    return False
+
+
+def _recent_unscoped_attempt(database, issueid, cooldown_hours):
+    """Return whether a candidate-less provider search is still cooling down."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ordinary_cutoff = now - datetime.timedelta(
+        hours=max(24, int(cooldown_hours))
+    )
+    measured_rejection_cutoff = now - datetime.timedelta(days=30)
+    rows = database.select(
+        "SELECT state,reason,finished_at "
+        "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
+        "('rejected','download_failed','not_available','completed','rolled_back',"
+        "'available','live_unhandled','temporary','paths_available',"
+        "'paths_advertised') ORDER BY id DESC",
+        [str(issueid)],
+    )
+    for attempt in rows:
+        # A candidate-less retry can rediscover a release that was adopted by
+        # the preceding scoped attempt after catalog discovery rotates or
+        # temporarily loses that page.  Cool down every recent attempt for the
+        # issue, not only attempts that also lacked a candidate URL.
+        cutoff = ordinary_cutoff
+        if (
+            attempt['state'] == 'rejected'
+            and any(
+                marker in str(attempt['reason'] or '')
+                for marker in MEASURED_REJECTION_MARKERS
+            )
+        ):
+            cutoff = measured_rejection_cutoff
+        finished = _parse_timestamp(attempt['finished_at'])
+        if finished is None or finished >= cutoff:
+            return True
+    return False
+
+
+def _release_matches(row, title, match_years=None):
+    if re.search(r'\b\d+\s*[-–—]\s*\d+\b', str(title or '')):
+        return False
+    if re.search(r'\b(?:collection|omnibus|compendium|tpb|annuals)\b', str(title or ''), re.I):
+        return False
+    normalized = _normalize(title)
+    series = _normalize(row['series'])
+    if series.startswith('the '):
+        series = series[4:]
+    if normalized.startswith('the '):
+        normalized = normalized[4:]
+    if not series or not normalized.startswith(series + ' '):
+        return False
+    issue = str(row['issue_number'] or '').strip().lower()
+    advertised_issues = re.findall(
+        r'#\s*(\d+(?:\.\d+)?[a-z]*)', str(title or ''), re.I
+    )
+    if len(advertised_issues) != 1:
+        return False
+    advertised = advertised_issues[0].lower()
+    if re.fullmatch(r'0*\d+', issue) and re.fullmatch(r'0*\d+', advertised):
+        if int(issue) != int(advertised):
+            return False
+    elif _normalize(issue) != _normalize(advertised):
+        return False
+    remainder = normalized[len(series):].strip()
+    first = remainder.split()[0] if remainder else ''
+    if re.fullmatch(r'0*\d+', issue) and re.fullmatch(r'0*\d+', first):
+        issue_matches = int(issue) == int(first)
+    else:
+        normalized_issue = _normalize(issue)
+        issue_matches = (
+            remainder == normalized_issue
+            or remainder.startswith(normalized_issue + ' ')
+        )
+    if not issue_matches:
+        return False
+    years = {
+        str(year)[:4] for year in (
+            match_years if match_years is not None else [row['year']]
+        ) if re.fullmatch(r'(?:19|20)\d{2}', str(year)[:4])
+    }
+    return not years or any(year in normalized for year in years)
+
+
+def _pack_title_labels(title, source_url):
+    """Retain issue-range punctuation lost by sitemap fallback titles."""
+    labels = [str(title or '')]
+    try:
+        slug = urllib.parse.unquote(
+            urllib.parse.urlparse(str(source_url or '')).path.rstrip('/').split('/')[-1]
+        )
+    except (TypeError, ValueError):
+        slug = ''
+    if slug:
+        # A raw slug such as ``vol-3-1-70`` contains both a volume boundary
+        # and an issue range. Protect the volume pair before restoring range
+        # punctuation, otherwise it becomes the nonsensical ``vol #3-1`` and
+        # an otherwise exact older run is invisible to discovery.
+        slug = re.sub(
+            r'\bvol(?:ume)?-(\d{1,3})(?=-)',
+            r'volQQ\1QQ',
+            slug,
+            flags=re.IGNORECASE,
+        )
+        slug = re.sub(
+            r'(?<!\d)((?:19|20)\d{2})-((?:19|20)\d{2})(?!\d)',
+            r'\1–\2',
+            slug,
+        )
+        slug = re.sub(
+            r'(?<!\d)(\d{1,3})-(\d{1,3})(?!\d)',
+            r'#\1–\2',
+            slug,
+        ).replace('-', ' ')
+        slug = re.sub(r'\bvolQQ(\d{1,3})QQ\b', r'vol \1', slug)
+        labels.append(slug)
+    return labels
+
+
+def _pack_release_matches(
+    row, title, source_url, comic_version=None, match_years=None,
+    series_year=None,
+):
+    """Match only a bounded issue archive containing the requested issue."""
+    issue = str(row['issue_number'] or '').strip()
+    if not re.fullmatch(r'0*\d+', issue):
+        return False
+    requested = int(issue)
+    from mylar import getcomics
+    expected_series = getcomics._pack_series_key(row['series'])
+    expected_volume = re.sub(r'[^0-9]', '', str(comic_version or ''))
+    for label in _pack_title_labels(title, source_url):
+        if re.search(
+            r'\b(?:epic\s+collection|collection|omnibus|compendium|deluxe|'
+            r'tpbs?|hcs?|gns?|books?\s*#?\s*\d+)\b',
+            label,
+            re.IGNORECASE,
+        ):
+            continue
+        pack = getcomics._parse_issue_pack_title(label)
+        if pack is None or pack['gc_booktype'] != 'issue':
+            continue
+        if getcomics._pack_series_key(pack['series']) != expected_series:
+            continue
+        if (
+            pack['volume'] and expected_volume
+            and str(pack['volume']) != expected_volume
+        ):
+            continue
+        requested_years = {
+            str(year)[:4] for year in (
+                match_years if match_years is not None else [row['year']]
+            ) if re.fullmatch(r'(?:19|20)\d{2}', str(year)[:4])
+        }
+        pack_years = re.findall(r'(?:19|20)\d{2}', str(pack['year'] or ''))
+        if requested_years and pack_years:
+            first_year = int(pack_years[0])
+            last_year = int(pack_years[-1])
+            issue_year_matches = any(
+                first_year <= int(year) <= last_year
+                for year in requested_years
+            )
+            series_start_matches = (
+                re.fullmatch(r'(?:19|20)\d{2}', str(series_year or '')[:4])
+                and first_year <= int(str(series_year)[:4]) <= last_year
+            )
+            # GetComics commonly labels a bounded full-series pack only with
+            # the series' first publication year. Later issues still belong to
+            # that pack when the exact series, volume and issue range agree.
+            if not issue_year_matches and not series_start_matches:
+                continue
+        ranges = getcomics._issue_ranges_from_release(pack['normalized'])
+        if any(requested in issue_range for issue_range in ranges):
+            return True
+    return False
+
+
+def _comic_version(database, comicid):
+    try:
+        row = database.selectone(
+            'SELECT ComicVersion FROM comics WHERE ComicID=?', [str(comicid)]
+        ).fetchone()
+    except Exception:
+        return None
+    return row['ComicVersion'] if row else None
+
+
+def _comic_year(database, comicid):
+    try:
+        row = database.selectone(
+            'SELECT ComicYear FROM comics WHERE ComicID=?', [str(comicid)]
+        ).fetchone()
+    except Exception:
+        return None
+    return row['ComicYear'] if row else None
+
+
+def _issue_match_years(database, issueid, fallback=None):
+    """Return authoritative cover and release years for one tracked issue."""
+    years = {str(fallback or '')[:4]}
+    for table in ('issues', 'annuals'):
+        try:
+            row = database.selectone(
+                'SELECT IssueDate,ReleaseDate FROM %s WHERE IssueID=? LIMIT 1'
+                % table,
+                [str(issueid)],
+            ).fetchone()
+        except Exception:
+            row = None
+        if row:
+            years.update((
+                str(row['IssueDate'] or '')[:4],
+                str(row['ReleaseDate'] or '')[:4],
+            ))
+    return {
+        year for year in years
+        if re.fullmatch(r'(?:19|20)\d{2}', year)
+    }
+
+
+def _cached_pack_extraction(database, candidate_url, issue_number=None):
+    """Return a safe completed extraction previously fetched for this page."""
+    if not candidate_url or not getattr(mylar.CONFIG, 'DDL_LOCATION', None):
+        return None
+    try:
+        attempts = database.select(
+            'SELECT candidate_resolved_url FROM quality_upgrade_attempts '
+            'WHERE RTRIM(candidate_url,\'/\')=? '
+            'AND candidate_resolved_url IS NOT NULL '
+            'ORDER BY id DESC',
+            [str(candidate_url).rstrip('/')],
+        )
+    except Exception:
+        return None
+    cache_root = os.path.realpath(mylar.CONFIG.DDL_LOCATION)
+    seen = set()
+    for attempt in attempts:
+        resolved = str(attempt['candidate_resolved_url'] or '').rstrip('/')
+        if not resolved or resolved in seen:
+            continue
+        seen.add(resolved)
+        try:
+            rows = database.select(
+                'SELECT ID,filename,issues FROM ddl_info WHERE '
+                "RTRIM(mainlink,'/')=? AND pack=1 AND status='Completed' "
+                'ORDER BY updated_date DESC',
+                [resolved],
+            )
+        except Exception:
+            return None
+        for row in rows:
+            if issue_number is not None:
+                requested = str(issue_number).strip()
+                if not re.fullmatch(r'0*\d+', requested):
+                    continue
+                from mylar import getcomics
+                ranges = getcomics._issue_ranges_from_release(row['issues'])
+                if not any(int(requested) in issue_range for issue_range in ranges):
+                    continue
+            filename = os.path.basename(str(row['filename'] or ''))
+            extraction = os.path.realpath(os.path.join(
+                cache_root, os.path.splitext(filename)[0]
+            ))
+            try:
+                direct_child = os.path.dirname(extraction) == cache_root
+            except ValueError:
+                direct_child = False
+            if (
+                direct_child
+                and '[__' in os.path.basename(extraction)
+                and os.path.isdir(extraction)
+                and any(
+                    path.suffix.lower() in ('.cbr', '.cbz', '.cb7', '.pdf')
+                    for path in Path(extraction).rglob('*')
+                    if path.is_file()
+                )
+            ):
+                return {
+                    'path': extraction,
+                    'name': os.path.basename(extraction),
+                    'ddl_id': row['ID'],
+                    'resolved_url': resolved,
+                }
+    return None
+
+
+def prune_cached_pack_extractions(database=None, keep_urls=None):
+    """Remove quality pack extractions once no eligible issue needs them."""
+    database = ensure_schema(database)
+    keep = {str(url).rstrip('/') for url in (keep_urls or []) if url}
+    keep.update(
+        str(row['candidate_url']).rstrip('/')
+        for row in database.select(
+            'SELECT candidate_url FROM quality_upgrade_attempts WHERE state IN '
+            "('prepared','searching','snatched','validating') "
+            'AND candidate_url IS NOT NULL'
+        )
+    )
+    removed = set()
+    for row in database.select(
+        'SELECT DISTINCT candidate_url FROM quality_upgrade_attempts '
+        'WHERE candidate_url IS NOT NULL AND candidate_resolved_url IS NOT NULL'
+    ):
+        candidate_url = str(row['candidate_url']).rstrip('/')
+        if candidate_url in keep:
+            continue
+        cached = _cached_pack_extraction(database, candidate_url)
+        if cached and cached['path'] not in removed:
+            shutil.rmtree(cached['path'])
+            removed.add(cached['path'])
+            logger.info(
+                '[QUALITY-UPGRADE] Removed drained pack extraction: %s',
+                cached['path'],
+            )
+    return len(removed)
+
+
+def discover_candidates(database=None):
+    database = ensure_schema(database)
+    config = settings(database)
+    actions = ['upgrade_first', 'upgrade_likely']
+    if config['include_compare']:
+        actions.append('compare_release')
+    database.action(
+        "UPDATE library_quality SET available_count=0,candidate_title=NULL,"
+        "candidate_url=NULL,candidate_provider=NULL,candidate_variant=NULL,"
+        "candidate_bytes=NULL,candidate_options_json=NULL,"
+        "automation_status=CASE WHEN local_comparison='exact_duplicate' "
+        "THEN 'story_arc_duplicate' ELSE 'story_arc_copy' END WHERE present=1 "
+        "AND path LIKE '%/StoryArcs/%'"
+    )
+    inactive_marks = ','.join('?' for _ in actions)
+    database.action(
+        "UPDATE library_quality SET available_count=0,candidate_title=NULL,"
+        "candidate_url=NULL,candidate_provider=NULL,candidate_variant=NULL,"
+        "candidate_bytes=NULL,candidate_options_json=NULL,"
+        "automation_status=CASE "
+        "WHEN ownership_status IN ('alternate_copy','story_arc_copy') "
+        "THEN COALESCE(local_comparison,ownership_status) "
+        "ELSE upgrade_action END WHERE present=1 "
+        "AND path NOT LIKE '%%/StoryArcs/%%' AND upgrade_action NOT IN (%s)"
+        % inactive_marks,
+        actions,
+    )
+    database.action(
+        "UPDATE library_quality SET available_count=0,candidate_title=NULL,"
+        "candidate_url=NULL,candidate_provider=NULL,candidate_variant=NULL,"
+        "candidate_bytes=NULL,candidate_options_json=NULL,"
+        "automation_status=COALESCE(local_comparison,'alternate_copy') "
+        "WHERE present=1 AND ownership_status='alternate_copy'"
+    )
+    marks = ','.join('?' for _ in actions)
+    candidate_issueids = (
+        "SELECT IssueID FROM library_quality WHERE present=1 "
+        "AND IssueID IS NOT NULL AND scan_status='ok' "
+        "AND COALESCE(ownership_status,'tracked_primary')='tracked_primary' "
+        "AND path NOT LIKE '%%/StoryArcs/%%' AND upgrade_action IN (%s)"
+        % marks
+    )
+    rows = database.select(
+        "SELECT * FROM library_quality WHERE present=1 AND IssueID IS NOT NULL "
+        "AND scan_status='ok' AND path NOT LIKE '%%/StoryArcs/%%' "
+        "AND COALESCE(ownership_status,'tracked_primary')='tracked_primary' "
+        "AND IssueID IN (%s) ORDER BY IssueID, "
+        "CASE WHEN year IS NULL OR TRIM(year)='' THEN 1 ELSE 0 END, "
+        "median_short_edge DESC,scanned_at DESC" % candidate_issueids,
+        actions,
+    )
+    available = 0
+    checked = _now()
+    seen_issueids = set()
+    checked_count = 0
+    for row in rows:
+        issueid = str(row['IssueID'])
+        if issueid in seen_issueids:
+            continue
+        seen_issueids.add(issueid)
+        checked_count += 1
+        database.action(
+            "UPDATE library_quality SET last_checked_at=?,available_count=0,"
+            "candidate_title=NULL,candidate_url=NULL,candidate_provider=NULL,"
+            "candidate_variant=NULL,candidate_bytes=NULL,"
+            "candidate_options_json=NULL,automation_status=CASE "
+            "WHEN local_comparison='exact_duplicate' THEN "
+            "'story_arc_duplicate' ELSE 'story_arc_copy' END "
+            "WHERE IssueID=? AND present=1 AND path LIKE '%/StoryArcs/%'",
+            [checked, issueid],
+        )
+        if row['upgrade_action'] not in actions:
+            database.action(
+                "UPDATE library_quality SET last_checked_at=?,available_count=0,"
+                "candidate_title=NULL,candidate_url=NULL,candidate_provider=NULL,"
+                "candidate_variant=NULL,candidate_bytes=NULL,"
+                "candidate_options_json=NULL,automation_status="
+                "COALESCE(local_comparison,'alternate_copy') "
+                "WHERE IssueID=? AND present=1 "
+                "AND ownership_status='alternate_copy'",
+                [checked, issueid],
+            )
+            continue
+        series = _normalize(row['series'])
+        tokens = [
+            token for token in series.split()
+            if len(token) > 2 and token not in ('the', 'and', 'for')
+        ][:3]
+        candidates = []
+        if tokens:
+            query = 'SELECT provider,source_url,title,published_date FROM provider_catalog WHERE ' + ' AND '.join('normalized_title LIKE ?' for _ in tokens) + ' ORDER BY published_date DESC LIMIT 1250'
+            candidates = database.select(query, ['%%%s%%' % token for token in tokens])
+        match_years = _issue_match_years(database, issueid, row['year'])
+        exact_matches = [
+            item for item in candidates
+            if _release_matches(row, item['title'], match_years)
+        ]
+        version = _comic_version(database, row['ComicID'])
+        series_year = _comic_year(database, row['ComicID'])
+        pack_matches = [
+            item for item in candidates
+            if _pack_release_matches(
+                row, item['title'], item['source_url'], version, match_years,
+                series_year,
+            )
+        ]
+        suppressed = _recent_candidate_attempts(
+            database, row['IssueID'], config['candidate_retry_hours']
+        )
+        eligible_exact = [
+            item for item in exact_matches
+            if str(item['source_url']).rstrip('/') not in suppressed
+        ]
+        eligible_packs = [
+            item for item in pack_matches
+            if str(item['source_url']).rstrip('/') not in suppressed
+        ]
+        # Prefer exact issue pages while any remain usable, but do not let an
+        # exhausted exact page permanently mask a bounded run pack containing
+        # the same issue. Both sets remain in the availability count so the UI
+        # reflects the full search scope.
+        matches = exact_matches + [
+            item for item in pack_matches if item not in exact_matches
+        ]
+        eligible = eligible_exact or eligible_packs
+        best = (eligible or matches or [None])[0]
+        prior = None
+        if best:
+            prior = database.selectone(
+                "SELECT candidate_variant,candidate_bytes,candidate_options_json "
+                "FROM quality_upgrade_attempts WHERE IssueID=? AND candidate_url=? "
+                "ORDER BY id DESC LIMIT 1",
+                [str(row['IssueID']), best['source_url']],
+            ).fetchone()
+        status = 'available' if eligible else ('cooldown' if matches else 'not_available')
+        database.action(
+            "UPDATE library_quality SET last_checked_at=?,available_count=?,"
+            "candidate_title=?,candidate_url=?,candidate_provider=?,"
+            "candidate_variant=?,candidate_bytes=?,candidate_options_json=?,"
+            "automation_status=? WHERE IssueID=? AND present=1 "
+            "AND COALESCE(ownership_status,'tracked_primary')="
+            "'tracked_primary' AND path NOT LIKE '%/StoryArcs/%'",
+            [checked, len(matches), best['title'] if best else None, best['source_url'] if best else None,
+             best['provider'] if best else None,
+             prior['candidate_variant'] if prior else None,
+             prior['candidate_bytes'] if prior else None,
+             prior['candidate_options_json'] if prior else None,
+             status, issueid],
+        )
+        available += int(bool(eligible))
+    return {
+        'checked': checked_count,
+        'available': available,
+        'include_compare': bool(config['include_compare']),
+    }
+
+
+def refresh_candidate_paths(
+    database=None, issueid=None, limit=100, force=False, context=None
+):
+    """Inspect advertised GetComics routes without queueing a download."""
+    from mylar import getcomics
+
+    database = ensure_schema(database)
+    where = [
+        "q.present=1",
+        "COALESCE(q.ownership_status,'tracked_primary')='tracked_primary'",
+        "q.candidate_url IS NOT NULL",
+        "q.candidate_provider IN ('DDL(GetComics)','GetComics')",
+        "q.upgrade_action IN ('upgrade_first','upgrade_likely','compare_release')",
+    ]
+    args = []
+    if issueid is not None:
+        where.append('q.IssueID=?')
+        args.append(str(issueid))
+    rows = database.select(
+        'SELECT q.IssueID,q.candidate_url,q.upgrade_action '
+        'FROM library_quality q WHERE %s GROUP BY q.IssueID,q.candidate_url '
+        "ORDER BY CASE q.upgrade_action WHEN 'upgrade_first' THEN 0 "
+        "WHEN 'upgrade_likely' THEN 1 ELSE 2 END"
+        % ' AND '.join(where),
+        args,
+    )
+    checked = recorded = live_unhandled = 0
+    config = settings(database)
+    retry_hours = config['candidate_retry_hours']
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+        hours=retry_hours
+    )
+    for row in rows:
+        if not force:
+            latest = database.selectone(
+                'SELECT MAX(checked_at) checked_at FROM quality_candidate_paths '
+                'WHERE IssueID=? AND candidate_url=?',
+                [str(row['IssueID']), str(row['candidate_url']).rstrip('/')],
+            ).fetchone()
+            last_checked = _parse_timestamp(
+                latest['checked_at'] if latest else None
+            )
+            gained_native_terabox = False
+            if getcomics.terabox_native_available():
+                gained_native_terabox = bool(database.selectone(
+                    'SELECT 1 FROM quality_candidate_paths WHERE IssueID=? '
+                    'AND candidate_url=? AND link_type=? '
+                    'AND native_supported=0 AND availability_state IN (?,?) '
+                    'LIMIT 1',
+                    [
+                        str(row['IssueID']),
+                        str(row['candidate_url']).rstrip('/'),
+                        'GC-Terabox', 'live', 'advertised',
+                    ],
+                ).fetchone())
+            if (
+                last_checked and last_checked >= cutoff
+                and not gained_native_terabox
+            ):
+                continue
+        if checked >= max(1, int(limit)):
+            break
+        result = getcomics.inspect_release_paths(row['candidate_url'])
+        checked += 1
+        if result.get('paths'):
+            current_keys = {
+                _candidate_path_key(path.get('wrapper_url'))
+                for path in result['paths']
+                if path.get('wrapper_url')
+            }
+            for prior_path in candidate_paths(
+                row['IssueID'], row['candidate_url'], database
+            ):
+                if prior_path['wrapper_key'] not in current_keys:
+                    database.action(
+                        "UPDATE quality_candidate_paths SET "
+                        "availability_state='dead',reason=?,checked_at=? "
+                        'WHERE id=?',
+                        [
+                            'route is no longer advertised by GetComics',
+                            _now(), prior_path['id'],
+                        ],
+                    )
+            recorded += record_candidate_paths(
+                row['IssueID'], row['candidate_url'], result['paths'], database
+            )
+        elif result.get('status') in ('dead', 'not_available'):
+            database.action(
+                "UPDATE quality_candidate_paths SET availability_state='dead',"
+                'reason=?,checked_at=? WHERE IssueID=? AND candidate_url=?',
+                [
+                    result.get('reason'), _now(), str(row['IssueID']),
+                    str(row['candidate_url']).rstrip('/'),
+                ],
+            )
+        summary = candidate_path_summary(
+            row['IssueID'], row['candidate_url'], database
+        )
+        observed_status = summary['status']
+        if not result.get('paths') and result.get('status') == 'temporary':
+            observed_status = 'temporary'
+        elif not result.get('paths') and result.get('status') in (
+            'dead', 'not_available'
+        ):
+            observed_status = 'not_available'
+        if observed_status in (
+            'available', 'live_unhandled', 'temporary', 'not_available'
+        ):
+            database.action(
+                'UPDATE library_quality SET automation_status=? '
+                "WHERE IssueID=? AND present=1 AND path NOT LIKE '%/StoryArcs/%' "
+                "AND COALESCE(ownership_status,'tracked_primary')="
+                "'tracked_primary' "
+                "AND COALESCE(automation_status,'') NOT IN ("
+                "'cooldown','searching','snatched','validating',"
+                "'local_duplicate','duplicate_copy')",
+                [observed_status, str(row['IssueID'])],
+            )
+        live_unhandled += int(observed_status == 'live_unhandled')
+        if context is not None:
+            context.heartbeat()
+    return {
+        'checked': checked,
+        'paths_recorded': recorded,
+        'live_unhandled': live_unhandled,
+    }
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _backup(path, issueid):
+    source = Path(path)
+    directory = Path(mylar.DATA_DIR) / 'backups' / 'quality-upgrades' / str(issueid)
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    destination = directory / ('%s-%s' % (stamp, source.name))
+    shutil.copy2(source, destination)
+    if source.stat().st_size != destination.stat().st_size or _sha256(source) != _sha256(destination):
+        destination.unlink(missing_ok=True)
+        raise IOError('quality-upgrade backup verification failed')
+    # copy2 intentionally preserves the source archive's mtime, but retention
+    # is based on when this rollback copy was created. Give the verified backup
+    # its own creation timestamp so an older comic is not pruned immediately.
+    destination.touch()
+    return str(destination)
+
+
+def _discard_backup(path):
+    if not path:
+        return False
+    backup = Path(path)
+    root = (Path(mylar.DATA_DIR) / 'backups' / 'quality-upgrades').resolve()
+    try:
+        backup.resolve().relative_to(root)
+    except (OSError, ValueError):
+        logger.warn('[QUALITY-UPGRADE] Refusing to remove backup outside %s', root)
+        return False
+    try:
+        backup.unlink(missing_ok=True)
+        return True
+    except OSError as error:
+        logger.warn('[QUALITY-UPGRADE] Could not remove unused backup %s: %s', backup, error)
+        return False
+
+
+def _rearm_exhausted_getcomics(issueid, candidate_url, database):
+    """Retry an exhausted release when one of its native paths is live again."""
+    if candidate_path_summary(issueid, candidate_url, database)['status'] != 'available':
+        return 0
+    try:
+        result = database.action(
+            "UPDATE ddl_info SET status='Rearmed',updated_date=? "
+            "WHERE issueid=? AND status='Failed' AND site='DDL(GetComics)'",
+            [datetime.datetime.now().strftime('%Y-%m-%d %H:%M'), str(issueid)],
+        )
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Could not rearm exhausted GetComics history '
+            'for IssueID %s: %s', issueid, error,
+        )
+        return 0
+    count = max(0, int(getattr(result, 'rowcount', 0)))
+    if count:
+        logger.info(
+            '[QUALITY-UPGRADE] Rearmed %s exhausted GetComics record(s) for '
+            'IssueID %s because a native candidate path is live.',
+            count, issueid,
+        )
+    return count
+
+
+def queue_upgrade(issueid, database=None):
+    from mylar.queues.search import enqueue_search
+    database = ensure_schema(database)
+    row = database.selectone(
+        "SELECT q.*,c.ComicName,c.ComicYear,c.Type FROM library_quality q "
+        "JOIN comics c ON c.ComicID=q.ComicID WHERE q.IssueID=? AND q.present=1 "
+        "AND COALESCE(q.ownership_status,'tracked_primary')='tracked_primary' "
+        "ORDER BY CASE WHEN q.path LIKE '%/StoryArcs/%' THEN 1 ELSE 0 END, "
+        "CASE WHEN q.year IS NULL OR TRIM(q.year)='' THEN 1 ELSE 0 END, "
+        "q.scanned_at DESC LIMIT 1",
+        [str(issueid)],
+    ).fetchone()
+    if not row:
+        raise ValueError('IssueID is not a scanned, tracked library issue')
+    active = database.selectone("SELECT id FROM quality_upgrade_attempts WHERE IssueID=? AND state IN ('prepared','searching','snatched','validating')", [str(issueid)]).fetchone()
+    if active:
+        return {'queued': False, 'reason': 'upgrade already active', 'attempt_id': active['id']}
+    if row['candidate_url']:
+        _rearm_exhausted_getcomics(issueid, row['candidate_url'], database)
+    backup = _backup(row['path'], issueid)
+    allow_ai_upscaled = int(bool(settings(database)['allow_ai_upscaled']))
+    cursor = database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_provider,candidate_url,candidate_title,baseline_path,backup_path,baseline_json,allow_ai_upscaled,created_at) VALUES(?,'prepared',?,?,?,?,?,?,?,?)",
+        [str(issueid), row['candidate_provider'], row['candidate_url'], row['candidate_title'], row['path'], backup, json.dumps(dict(row), default=str), allow_ai_upscaled, _now()],
+    )
+    attempt_id = cursor.lastrowid
+    allow_packs = not row['candidate_url'] or _pack_release_matches(
+        row, row['candidate_title'], row['candidate_url'],
+        _comic_version(database, row['ComicID']),
+        series_year=row['ComicYear'],
+    )
+    cached_pack = (
+        _cached_pack_extraction(
+            database, row['candidate_url'], row['issue_number']
+        )
+        if allow_packs else None
+    )
+    if cached_pack:
+        observed = database.selectone(
+            'SELECT candidate_variant,candidate_bytes,candidate_options_json '
+            'FROM quality_upgrade_attempts WHERE RTRIM(candidate_url,\'/\')=? '
+            'AND (candidate_variant IS NOT NULL '
+            'OR candidate_options_json IS NOT NULL) ORDER BY id DESC LIMIT 1',
+            [str(row['candidate_url']).rstrip('/')],
+        ).fetchone()
+        database.action(
+            'UPDATE quality_upgrade_attempts SET state=?,candidate_resolved_url=?,'
+            'candidate_variant=?,candidate_bytes=?,candidate_options_json=? '
+            'WHERE id=?',
+            [
+                'snatched', cached_pack['resolved_url'],
+                observed['candidate_variant'] if observed else None,
+                observed['candidate_bytes'] if observed else None,
+                observed['candidate_options_json'] if observed else None,
+                attempt_id,
+            ],
+        )
+        # Persist the issue-specific cache reuse before placing the in-memory
+        # post-processing job.  If Mylar stops after queueing it, startup
+        # recovery can reconstruct this exact issue from the shared pack.
+        database.upsert(
+            'ddl_info',
+            {
+                'series': row['ComicName'],
+                'year': row['year'],
+                'filename': cached_pack['name'],
+                'issueid': str(issueid),
+                'comicid': row['ComicID'],
+                'status': 'Completed',
+                'updated_date': datetime.datetime.now().strftime(
+                    '%Y-%m-%d %H:%M'
+                ),
+                'mainlink': cached_pack['resolved_url'],
+                'site': 'DDL(GetComics)',
+                'pack': 1,
+                'link_type': 'GC-CachedPack',
+            },
+            {'id': 'quality-cache-%s' % attempt_id},
+        )
+        database.action(
+            "UPDATE library_quality SET automation_status='snatched',"
+            'last_attempt_at=? WHERE IssueID=? AND present=1 '
+            "AND COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
+            [_now(), str(issueid)],
+        )
+        mylar.PP_QUEUE.put({
+            'nzb_name': cached_pack['name'],
+            'nzb_folder': cached_pack['path'],
+            'failed': False,
+            'issueid': str(issueid),
+            'comicid': row['ComicID'],
+            'apicall': True,
+            'ddl': True,
+            'download_info': None,
+        })
+        logger.info(
+            '[QUALITY-UPGRADE] Reusing cached pack extraction for IssueID %s: %s',
+            issueid, cached_pack['path'],
+        )
+        return {
+            'queued': True, 'attempt_id': attempt_id,
+            'backup_path': backup, 'reused_pack': True,
+        }
+    item = {'comicname': row['ComicName'], 'seriesyear': row['ComicYear'], 'issuenumber': row['issue_number'], 'issueid': str(issueid), 'comicid': row['ComicID'], 'booktype': row['Type'], 'manual': False, 'upgrade_search': True, 'upgrade_attempt_id': attempt_id, 'allow_packs': allow_packs}
+    if not enqueue_search(item):
+        database.action("UPDATE quality_upgrade_attempts SET state='rejected',reason=?,finished_at=? WHERE id=?", ['search already queued', _now(), attempt_id])
+        _discard_backup(backup)
+        _enqueue_drain_refill(database)
+        return {'queued': False, 'reason': 'search already queued', 'attempt_id': attempt_id}
+    database.action("UPDATE quality_upgrade_attempts SET state='searching' WHERE id=?", [attempt_id])
+    database.action(
+        "UPDATE library_quality SET automation_status='searching',last_attempt_at=? "
+        "WHERE IssueID=? AND present=1 AND "
+        "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
+        [_now(), str(issueid)],
+    )
+    return {'queued': True, 'attempt_id': attempt_id, 'backup_path': backup}
+
+
+def search_finished(issueid, found, database=None):
+    database = ensure_schema(database)
+    attempt = database.selectone("SELECT id,baseline_path,candidate_url FROM quality_upgrade_attempts WHERE IssueID=? AND state='searching' ORDER BY id DESC LIMIT 1", [str(issueid)]).fetchone()
+    if not attempt:
+        return
+    if found:
+        database.action("UPDATE quality_upgrade_attempts SET state='snatched' WHERE id=?", [attempt['id']])
+        database.action(
+            "UPDATE library_quality SET automation_status='snatched' "
+            "WHERE IssueID=? AND present=1 AND "
+            "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
+            [str(issueid)],
+        )
+    else:
+        path_state = candidate_path_summary(
+            issueid, attempt['candidate_url'], database
+        )['status']
+        state = {
+            'live_unhandled': 'live_unhandled',
+            'temporary': 'temporary',
+            'available': 'available',
+            'advertised': 'paths_advertised',
+        }.get(path_state, 'not_available')
+        reason = (
+            'provider search exhausted'
+            if state == 'not_available'
+            else 'provider search exhausted but a GetComics path remains %s'
+            % state.replace('_', ' ')
+        )
+        database.action(
+            'UPDATE quality_upgrade_attempts SET state=?,reason=?,finished_at=? '
+            'WHERE id=?',
+            [state, reason, _now(), attempt['id']],
+        )
+        database.action(
+            'UPDATE library_quality SET automation_status=? '
+            "WHERE IssueID=? AND present=1 AND "
+            "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
+            [state, str(issueid)],
+        )
+        full_attempt = database.selectone('SELECT backup_path FROM quality_upgrade_attempts WHERE id=?', [attempt['id']]).fetchone()
+        _discard_backup(full_attempt['backup_path'] if full_attempt else None)
+        _restore_downloaded(issueid, database)
+        _enqueue_drain_refill(database)
+
+
+def active_upgrade(issueid, database=None):
+    database = ensure_schema(database)
+    return database.selectone(
+        "SELECT * FROM quality_upgrade_attempts WHERE IssueID=? AND state IN ('searching','snatched','validating') ORDER BY id DESC LIMIT 1",
+        [str(issueid)],
+    ).fetchone()
+
+
+def ai_upscaled_allowed(issueid, database=None):
+    """Return the opt-in captured by the active replacement attempt."""
+    attempt = active_upgrade(issueid, database)
+    return bool(attempt and int(attempt['allow_ai_upscaled'] or 0))
+
+
+def _size_bytes(value):
+    match = re.search(r'(\d+(?:\.\d+)?)\s*(KB|MB|GB)', str(value or ''), re.I)
+    if not match:
+        return None
+    scale = {'KB': 1024, 'MB': 1024 ** 2, 'GB': 1024 ** 3}
+    return round(float(match.group(1)) * scale[match.group(2).upper()])
+
+
+def _candidate_path_key(wrapper_url):
+    return hashlib.sha256(str(wrapper_url or '').encode('utf-8')).hexdigest()
+
+
+def record_candidate_paths(
+    issueid, candidate_url, paths, database=None, attempt_id=None
+):
+    """Persist every advertised GetComics route without flattening its state."""
+    database = ensure_schema(database)
+    if attempt_id is None:
+        attempt = active_upgrade(issueid, database)
+        attempt_id = attempt['id'] if attempt else None
+    recorded = 0
+    now = _now()
+    for path in paths or []:
+        wrapper_url = str(path.get('wrapper_url') or path.get('url') or '')
+        if not wrapper_url:
+            continue
+        candidate_identity = str(candidate_url or '').rstrip('/')
+        wrapper_key = _candidate_path_key(wrapper_url)
+        existing = database.selectone(
+            'SELECT download_state,discovered_at FROM quality_candidate_paths '
+            'WHERE IssueID=? AND candidate_url=? AND wrapper_key=?',
+            [str(issueid), candidate_identity, wrapper_key],
+        ).fetchone()
+        values = {
+            'variant': str(path.get('variant') or 'normal'),
+            'advertised_size': str(path.get('size') or '').strip(),
+            'candidate_bytes': _size_bytes(path.get('size')),
+            'host': str(path.get('host') or '').strip().casefold(),
+            'link_type': path.get('link_type'),
+            'wrapper_url': wrapper_url,
+            'target_url': path.get('target_url'),
+            'target_host': path.get('target_host'),
+            'native_supported': int(bool(path.get('native_supported'))),
+            'availability_state': str(
+                path.get('availability_state') or 'advertised'
+            ),
+            'download_state': (
+                existing['download_state'] if existing else 'untried'
+            ),
+            'reason': path.get('reason'),
+            'discovered_at': existing['discovered_at'] if existing else now,
+            'checked_at': path.get('checked_at') or now,
+        }
+        # A GetComics page may contain multiple same-variant archives (split
+        # packs, an SD/HD pair, or an issue beside an older collected run).
+        # Keep the section identity learned by the page probe so a failed
+        # selected archive cannot be reported as recoverable merely because a
+        # different section still has an untried mirror.
+        if path.get('release_section'):
+            values['release_section'] = str(path['release_section'])
+        if attempt_id is not None:
+            values['attempt_id'] = attempt_id
+        database.upsert(
+            'quality_candidate_paths',
+            values,
+            {
+                'IssueID': str(issueid),
+                'candidate_url': candidate_identity,
+                'wrapper_key': wrapper_key,
+            },
+        )
+        recorded += 1
+    return recorded
+
+
+def record_candidate_path_outcome(
+    issueid, wrapper_url, download_state, reason=None, database=None
+):
+    database = ensure_schema(database)
+    attempt = active_upgrade(issueid, database)
+    if not attempt or not wrapper_url:
+        return False
+    values = {
+        'download_state': str(download_state),
+        'attempted_at': _now(),
+    }
+    if reason:
+        values['reason'] = str(reason)
+    result = database.action(
+        'UPDATE quality_candidate_paths SET %s '
+        'WHERE IssueID=? AND candidate_url=? AND wrapper_key=?'
+        % ','.join('%s=?' % key for key in values),
+        list(values.values()) + [
+            str(issueid), str(attempt['candidate_url'] or '').rstrip('/'),
+            _candidate_path_key(wrapper_url),
+        ],
+    )
+    return bool(getattr(result, 'rowcount', 0))
+
+
+def candidate_paths(issueid, candidate_url=None, database=None):
+    database = ensure_schema(database)
+    query = 'SELECT * FROM quality_candidate_paths WHERE IssueID=?'
+    args = [str(issueid)]
+    if candidate_url:
+        query += ' AND candidate_url=?'
+        args.append(str(candidate_url).rstrip('/'))
+    query += ' ORDER BY candidate_url,variant,candidate_bytes DESC,host'
+    return [dict(row) for row in database.select(query, args)]
+
+
+def _candidate_path_effective_state(path):
+    availability = str(path.get('availability_state') or 'unknown')
+    download = str(path.get('download_state') or 'untried')
+    if download == 'completed':
+        return 'completed'
+    if availability == 'dead':
+        return 'dead'
+    if availability == 'blocked':
+        return 'blocked'
+    if availability == 'temporary' or download == 'temporary':
+        return 'temporary'
+    if not int(path.get('native_supported') or 0):
+        if availability == 'live':
+            return 'live_unhandled'
+        if availability == 'advertised':
+            return 'external_advertised'
+        return 'unhandled'
+    if download == 'failed':
+        return 'failed'
+    if download == 'selected':
+        return 'selected'
+    if availability == 'live':
+        return 'available'
+    if availability == 'advertised':
+        return 'advertised'
+    return 'unknown'
+
+
+def candidate_path_summary(issueid, candidate_url=None, database=None):
+    rows = candidate_paths(issueid, candidate_url, database)
+    attempt = active_upgrade(issueid, database)
+    if attempt and rows:
+        attempt_started = _parse_timestamp(attempt['created_at'])
+        attempted_rows = []
+        for row in rows:
+            attempted_at = _parse_timestamp(row.get('attempted_at'))
+            if (
+                row.get('download_state') not in (None, 'untried')
+                and (
+                    attempt_started is None
+                    or attempted_at is None
+                    or attempted_at >= attempt_started
+                )
+            ):
+                attempted_rows.append(row)
+        selected_sections = {
+            row.get('release_section') for row in attempted_rows
+            if row.get('release_section')
+        }
+        if len(selected_sections) == 1:
+            selected_section = next(iter(selected_sections))
+            rows = [
+                row for row in rows
+                if row.get('release_section') == selected_section
+            ]
+        elif attempt['candidate_bytes']:
+            # Backward-compatible fallback for paths recorded before section
+            # identities existed. Size is less precise, but still prevents a
+            # 1.2 GB sibling pack from keeping a failed 1.5 GB pack alive.
+            sized = [
+                row for row in rows
+                if row.get('candidate_bytes') == attempt['candidate_bytes']
+            ]
+            if sized and any(row in sized for row in attempted_rows):
+                rows = sized
+    states = Counter(_candidate_path_effective_state(row) for row in rows)
+    if states['available'] or states['selected']:
+        status = 'available'
+    elif states['live_unhandled']:
+        status = 'live_unhandled'
+    elif states['advertised'] or states['external_advertised']:
+        status = 'advertised'
+    elif states['temporary']:
+        status = 'temporary'
+    elif states['blocked']:
+        status = 'blocked'
+    elif states['failed']:
+        status = 'cooldown'
+    elif rows and states['dead'] == len(rows):
+        status = 'not_available'
+    else:
+        status = 'unknown'
+    return {'status': status, 'counts': dict(states), 'paths': rows}
+
+
+def _adopt_candidate_url(issueid, candidate_url, attempt, database):
+    """Bind a deep provider-search result to its previously unscoped attempt."""
+    candidate_url = str(candidate_url or '').strip()
+    if not candidate_url or attempt['candidate_url']:
+        return False
+    database.action(
+        'UPDATE quality_upgrade_attempts SET candidate_url=?,candidate_provider=? '
+        'WHERE id=? AND candidate_url IS NULL',
+        [candidate_url, 'DDL(GetComics)', attempt['id']],
+    )
+    database.action(
+        'UPDATE library_quality SET candidate_url=?,candidate_provider=? '
+        "WHERE IssueID=? AND present=1 AND "
+        "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
+        [candidate_url, 'DDL(GetComics)', str(issueid)],
+    )
+    logger.info(
+        '[QUALITY-UPGRADE] Bound deep provider search for IssueID %s to %s.',
+        issueid, candidate_url,
+    )
+    return True
+
+
+def record_pack_candidate_siblings(
+    issueid, candidate_url, candidate_title, first_issue, last_issue,
+    database=None,
+):
+    """Expose one verified pack page to other target issues in its series."""
+    database = ensure_schema(database)
+    current = database.selectone(
+        'SELECT ComicID FROM library_quality WHERE IssueID=? AND present=1 '
+        "AND COALESCE(ownership_status,'tracked_primary')='tracked_primary' "
+        'ORDER BY CASE WHEN path LIKE \'%/StoryArcs/%\' THEN 1 ELSE 0 END '
+        'LIMIT 1',
+        [str(issueid)],
+    ).fetchone()
+    if not current or not current['ComicID'] or not candidate_url:
+        return 0
+    try:
+        first_issue = int(first_issue)
+        last_issue = int(last_issue)
+    except (TypeError, ValueError):
+        return 0
+    if first_issue > last_issue:
+        first_issue, last_issue = last_issue, first_issue
+    rows = database.select(
+        'SELECT path,IssueID,issue_number,candidate_url,automation_status '
+        'FROM library_quality WHERE ComicID=? AND present=1 '
+        "AND COALESCE(ownership_status,'tracked_primary')='tracked_primary' "
+        "AND upgrade_action IN ('upgrade_first','upgrade_likely',"
+        "'compare_release') AND path NOT LIKE '%/StoryArcs/%'",
+        [current['ComicID']],
+    )
+    shared = 0
+    for row in rows:
+        issue_number = str(row['issue_number'] or '').strip()
+        if not re.fullmatch(r'0*\d+', issue_number):
+            continue
+        if int(issue_number) not in range(first_issue, last_issue + 1):
+            continue
+        if row['candidate_url'] and (
+            str(row['candidate_url']).rstrip('/')
+            != str(candidate_url).rstrip('/')
+        ):
+            continue
+        status = (
+            row['automation_status']
+            if str(row['IssueID']) == str(issueid)
+            else 'available'
+        )
+        database.action(
+            'UPDATE library_quality SET candidate_title=?,candidate_url=?,'
+            'candidate_provider=?,available_count=MAX(COALESCE(available_count,0),1),'
+            'automation_status=? WHERE path=?',
+            [
+                candidate_title, candidate_url, 'DDL(GetComics)', status,
+                row['path'],
+            ],
+        )
+        shared += int(str(row['IssueID']) != str(issueid))
+    if shared:
+        logger.info(
+            '[QUALITY-UPGRADE] Shared verified pack %s with %s sibling target(s) '
+            'for ComicID %s.',
+            candidate_url, shared, current['ComicID'],
+        )
+    return shared
+
+
+def record_candidate_options(
+    issueid, candidate_url, options, database=None, paths=None
+):
+    database = ensure_schema(database)
+    attempt = active_upgrade(issueid, database)
+    if not attempt:
+        return False
+    _adopt_candidate_url(issueid, candidate_url, attempt, database)
+    clean = []
+    for option in options or []:
+        clean.append({
+            'variant': str(option.get('variant') or 'normal'),
+            'size': str(option.get('size') or '').strip(),
+            'bytes': _size_bytes(option.get('size')),
+            'hosts': sorted(set(option.get('hosts') or [])),
+        })
+    payload = json.dumps(clean, sort_keys=True)
+    database.action(
+        'UPDATE quality_upgrade_attempts SET candidate_options_json=? WHERE id=?',
+        [payload, attempt['id']],
+    )
+    database.action(
+        'UPDATE library_quality SET candidate_options_json=? '
+        "WHERE IssueID=? AND present=1 AND "
+        "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
+        [payload, str(issueid)],
+    )
+    if paths:
+        record_candidate_paths(
+            issueid, candidate_url, paths, database, attempt_id=attempt['id']
+        )
+    return True
+
+
+def record_candidate_selection(
+    issueid, candidate_url, variant, size, link_type, database=None,
+    only_if_empty=False, path_url=None,
+):
+    database = ensure_schema(database)
+    attempt = active_upgrade(issueid, database)
+    if not attempt:
+        return False
+    _adopt_candidate_url(issueid, candidate_url, attempt, database)
+    if only_if_empty and attempt['candidate_variant']:
+        return False
+    variant = str(variant or 'normal')
+    candidate_bytes = _size_bytes(size)
+    release_key = hashlib.sha256(
+        ('%s|%s|%s' % (
+            str(candidate_url or '').rstrip('/'),
+            variant.casefold(),
+            candidate_bytes or str(size or '').strip().casefold(),
+        )).encode('utf-8')
+    ).hexdigest()
+    database.action(
+        'UPDATE quality_upgrade_attempts SET candidate_resolved_url=?,candidate_variant=?,candidate_bytes=?,candidate_release_key=? WHERE id=?',
+        [candidate_url, variant, candidate_bytes, release_key, attempt['id']],
+    )
+    database.action(
+        'UPDATE library_quality SET candidate_variant=?,candidate_bytes=? '
+        "WHERE IssueID=? AND present=1 AND "
+        "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
+        [variant, candidate_bytes, str(issueid)],
+    )
+    logger.info(
+        '[QUALITY-UPGRADE] Selected %s candidate (%s) for IssueID %s via %s.',
+        variant, str(size or 'unknown size').strip(), issueid, link_type,
+    )
+    if path_url:
+        record_candidate_path_outcome(
+            issueid, path_url, 'selected', database=database
+        )
+    return True
+
+
+def download_failed(issueid, reason, database=None):
+    database = ensure_schema(database)
+    attempt = active_upgrade(issueid, database)
+    if not attempt:
+        return False
+    path_state = candidate_path_summary(
+        issueid, attempt['candidate_url'], database
+    )['status']
+    state = {
+        'live_unhandled': 'live_unhandled',
+        'temporary': 'temporary',
+        'available': 'paths_available',
+        'advertised': 'paths_advertised',
+    }.get(path_state, 'download_failed')
+    final_reason = str(reason)
+    if state == 'live_unhandled':
+        final_reason += '; a live GetComics path remains but has no native downloader'
+    elif state == 'temporary':
+        final_reason += '; a GetComics path remains temporarily unavailable'
+    elif state == 'paths_available':
+        final_reason += '; another native GetComics path remains available'
+    elif state == 'paths_advertised':
+        final_reason += '; another GetComics path remains advertised but unverified'
+    database.action(
+        'UPDATE quality_upgrade_attempts SET state=?,reason=?,finished_at=? WHERE id=?',
+        [state, final_reason, _now(), attempt['id']],
+    )
+    database.action(
+        'UPDATE library_quality SET automation_status=? '
+        "WHERE IssueID=? AND present=1 AND "
+        "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
+        [state, str(issueid)],
+    )
+    _discard_backup(attempt['backup_path'])
+    _restore_downloaded(issueid, database)
+    _enqueue_drain_refill(database)
+    return True
+
+
+def _restore_downloaded(issueid, database):
+    database.action("UPDATE issues SET Status='Downloaded' WHERE IssueID=?", [str(issueid)])
+    database.action("UPDATE annuals SET Status='Downloaded' WHERE IssueID=?", [str(issueid)])
+
+
+def validate_replacement(issueid, candidate_path, database=None):
+    database = ensure_schema(database)
+    attempt = database.selectone("SELECT * FROM quality_upgrade_attempts WHERE IssueID=? AND state IN ('snatched','searching') ORDER BY id DESC LIMIT 1", [str(issueid)]).fetchone()
+    if not attempt:
+        return {'upgrade': False, 'accepted': True}
+    baseline = json.loads(attempt['baseline_json'])
+    candidate = audit_archive(candidate_path)
+    reasons = []
+    candidate_label = Path(candidate_path).name.casefold()
+    if (
+        not int(attempt['allow_ai_upscaled'] or 0)
+        and re.search(r'\bupscaled\b|\bai[- _]?\d{3,4}p\b', candidate_label)
+    ):
+        reasons.append('candidate is explicitly AI-upscaled')
+    if candidate['scan_status'] != 'ok': reasons.append(candidate['error'] or 'archive scan failed')
+    if not candidate['IssueID']:
+        reasons.append('candidate ComicInfo is missing a ComicVine IssueID')
+    elif str(candidate['IssueID']) != str(issueid):
+        reasons.append('ComicInfo IssueID does not match')
+    baseline_pages = max(1, int(baseline.get('page_count') or 1))
+    baseline_story_pages = max(
+        1,
+        baseline_pages - _archive_obvious_extra_pages(attempt['baseline_path']),
+    )
+    candidate_story_pages = max(
+        0,
+        candidate['page_count'] - _archive_obvious_extra_pages(candidate_path),
+    )
+    if candidate_story_pages < max(1, int(baseline_story_pages * 0.8)):
+        reasons.append('candidate has materially fewer pages')
+    baseline_incomplete = (
+        baseline.get('scan_status') in ('error', 'incomplete')
+        or baseline_pages <= 3
+    )
+    if (
+        not baseline_incomplete
+        and candidate['page_count'] > max(baseline_pages * 2, baseline_pages + 50)
+    ):
+        reasons.append('candidate has implausibly more pages than the issue')
+    old_short, old_long = baseline.get('median_short_edge') or 0, baseline.get('median_long_edge') or 0
+    new_short, new_long = candidate.get('median_short_edge') or 0, candidate.get('median_long_edge') or 0
+    tier_gain = TIERS.get(candidate['quality_tier'], -1) > TIERS.get(baseline.get('quality_tier'), -1)
+    dimension_gain = new_short >= old_short * 1.15 and new_long >= old_long * 1.15
+    no_regression = new_short >= old_short * 0.98 and new_long >= old_long * 0.98
+    if not ((tier_gain and no_regression) or dimension_gain): reasons.append('candidate is not measurably higher resolution')
+    accepted = not reasons
+    state = 'validating' if accepted else 'rejected'
+    database.action("UPDATE quality_upgrade_attempts SET state=?,candidate_json=?,reason=?,finished_at=? WHERE id=?", [state, json.dumps(candidate, default=str), '; '.join(reasons) or 'quality improvement verified', None if accepted else _now(), attempt['id']])
+    if not accepted:
+        _restore_downloaded(issueid, database)
+        database.action(
+            "UPDATE library_quality SET automation_status='rejected' "
+            "WHERE IssueID=? AND present=1 AND "
+            "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
+            [str(issueid)],
+        )
+        _discard_backup(attempt['backup_path'])
+        _enqueue_drain_refill(database)
+    return {'upgrade': True, 'accepted': accepted, 'reason': '; '.join(reasons), 'attempt_id': attempt['id'], 'candidate': candidate}
+
+
+def complete_replacement(issueid, destination, database=None):
+    database = ensure_schema(database)
+    attempt = database.selectone("SELECT * FROM quality_upgrade_attempts WHERE IssueID=? AND state='validating' ORDER BY id DESC LIMIT 1", [str(issueid)]).fetchone()
+    if not attempt:
+        return False
+    candidate = record_archive_quality(
+        destination,
+        issueid,
+        database=database,
+        extra={
+            'automation_status': 'upgraded',
+            'last_upgraded_at': _now(),
+            'ownership_status': 'tracked_primary',
+            'canonical_path': os.path.normpath(str(destination)),
+            'local_comparison': 'canonical',
+        },
+    )
+    if os.path.normpath(attempt['baseline_path']) != os.path.normpath(str(destination)):
+        database.action('UPDATE library_quality SET present=0 WHERE path=?', [attempt['baseline_path']])
+    _classify_local_copies(database)
+    cleanup_reason = _remove_replaced_baseline(attempt, destination)
+    reason = 'replacement installed and re-audited'
+    if cleanup_reason:
+        reason += '; %s' % cleanup_reason
+    database.action("UPDATE quality_upgrade_attempts SET state='completed',candidate_json=?,reason=?,finished_at=? WHERE id=?", [json.dumps(candidate, default=str), reason, _now(), attempt['id']])
+    _recover_shared_pack_attempts(database)
+    _enqueue_drain_refill(database)
+    return True
+
+
+def record_archive_quality(path, issueid, comicid=None, database=None, extra=None):
+    """Immediately add an accepted archive to the duplicate/quality inventory."""
+    database = ensure_schema(database)
+    if comicid is None:
+        issue = database.selectone(
+            'SELECT ComicID FROM issues WHERE IssueID=? UNION ALL '
+            'SELECT ComicID FROM annuals WHERE IssueID=? AND NOT Deleted LIMIT 1',
+            [str(issueid), str(issueid)],
+        ).fetchone()
+        comicid = issue['ComicID'] if issue else None
+    candidate = audit_archive(path)
+    values = {
+        key: candidate.get(key)
+        for key in (
+            'series', 'issue_number', 'year', 'publisher', 'archive_bytes',
+            'page_count', 'sample_count', 'median_short_edge',
+            'median_long_edge', 'minimum_short_edge', 'minimum_long_edge',
+            'median_megapixels', 'density', 'dominant_format',
+            'comicinfo_status', 'content_fingerprint', 'scan_status', 'error',
+            'quality_tier', 'upgrade_action',
+        )
+    }
+    values.update({
+        'IssueID': str(issueid),
+        'ComicID': None if comicid is None else str(comicid),
+        'present': 1,
+        'scanned_at': _now(),
+    })
+    values.update(extra or {})
+    database.upsert('library_quality', values, {'path': str(path)})
+    return candidate
+
+
+def _recover_shared_pack_attempts(database):
+    """Defer sibling attempts superseded by a completed shared pack cache."""
+    try:
+        completed_urls = database.select(
+            'SELECT RTRIM(a.candidate_url,\'/\') candidate_url,'
+            'MAX(a.finished_at) completed_at '
+            'FROM quality_upgrade_attempts a JOIN ddl_info d ON d.pack=1 '
+            "AND d.status='Completed' AND ("
+            "RTRIM(d.mainlink,'/')=RTRIM(a.candidate_url,'/') OR "
+            "RTRIM(d.mainlink,'/')=RTRIM(a.candidate_resolved_url,'/')) "
+            "WHERE a.state='completed' AND a.candidate_url IS NOT NULL "
+            "GROUP BY RTRIM(a.candidate_url,'/')"
+        )
+    except Exception:
+        return 0
+    recovered = 0
+    for completed in completed_urls:
+        candidate_url = completed['candidate_url']
+        attempts = database.select(
+            'SELECT * FROM quality_upgrade_attempts WHERE state IN '
+            "('prepared','searching','snatched') AND RTRIM(candidate_url,'/')=? "
+            'AND created_at<?',
+            [candidate_url, completed['completed_at']],
+        )
+        for attempt in attempts:
+            database.action(
+                "UPDATE quality_upgrade_attempts SET state='deferred',reason=?,"
+                'finished_at=? WHERE id=?',
+                [
+                    'superseded by completed shared pack cache', _now(),
+                    attempt['id'],
+                ],
+            )
+            database.action(
+                "UPDATE library_quality SET automation_status='available' "
+                "WHERE IssueID=? AND present=1 AND "
+                "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
+                [str(attempt['IssueID'])],
+            )
+            _discard_backup(attempt['backup_path'])
+            _restore_downloaded(attempt['IssueID'], database)
+            recovered += 1
+    if recovered:
+        logger.info(
+            '[QUALITY-UPGRADE] Deferred %s duplicate active attempt(s) in '
+            'favor of completed shared pack caches.', recovered,
+        )
+    return recovered
+
+
+def _remove_replaced_baseline(attempt, destination):
+    """Remove the superseded archive only when its verified backup is intact."""
+    baseline = Path(attempt['baseline_path'])
+    replacement = Path(destination)
+    if os.path.normpath(str(baseline)) == os.path.normpath(str(replacement)):
+        return None
+    if not baseline.exists():
+        return None
+    backup_path = attempt['backup_path']
+    backup = Path(backup_path) if backup_path else None
+    try:
+        same_directory = baseline.resolve().parent == replacement.resolve().parent
+        backup_verified = (
+            backup is not None and backup.is_file()
+            and baseline.stat().st_size == backup.stat().st_size
+            and _sha256(baseline) == _sha256(backup)
+        )
+        if not replacement.is_file() or not same_directory or not backup_verified:
+            logger.warn(
+                '[QUALITY-UPGRADE] Retaining superseded baseline %s because '
+                'the replacement location or rollback copy could not be verified.',
+                baseline,
+            )
+            return 'superseded baseline retained for safety'
+        baseline.unlink()
+        logger.info(
+            '[QUALITY-UPGRADE] Removed superseded baseline after verified '
+            'replacement: %s', baseline,
+        )
+        return 'superseded baseline removed'
+    except OSError as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Could not remove superseded baseline %s: %s',
+            baseline, error,
+        )
+        return 'superseded baseline cleanup failed'
+
+
+def fail_replacement(issueid, reason, database=None):
+    database = ensure_schema(database)
+    attempt = database.selectone("SELECT * FROM quality_upgrade_attempts WHERE IssueID=? AND state='validating' ORDER BY id DESC LIMIT 1", [str(issueid)]).fetchone()
+    if not attempt:
+        return False
+    database.action("UPDATE quality_upgrade_attempts SET state='failed',reason=?,finished_at=? WHERE id=?", [str(reason), _now(), attempt['id']])
+    database.action(
+        "UPDATE library_quality SET automation_status='failed' "
+        "WHERE IssueID=? AND present=1 AND "
+        "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
+        [str(issueid)],
+    )
+    _restore_downloaded(issueid, database)
+    _enqueue_drain_refill(database)
+    return True
+
+
+def _fully_readable_cbz(path):
+    """Inflate and decode every comic page before allowing local cleanup."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            bad_member = archive.testzip()
+            if bad_member:
+                return False, 'CRC failure in %s' % bad_member
+            pages = [
+                item for item in archive.infolist()
+                if not item.is_dir() and _archive_page_image(item)
+            ]
+            if not pages:
+                return False, 'archive contains no comic pages'
+            for item in pages:
+                with archive.open(item) as source, warnings.catch_warnings():
+                    warnings.simplefilter('ignore')
+                    with Image.open(source) as image:
+                        image.load()
+        return True, ''
+    except Exception as error:
+        return False, '%s: %s' % (type(error).__name__, error)
+
+
+def promote_local_upgrade(path, database=None, allow_page_reduction=False):
+    """Make a verified higher-resolution alternate Mylar's canonical file."""
+    database = ensure_schema(database)
+    row = database.selectone(
+        'SELECT * FROM library_quality WHERE path=? AND present=1',
+        [str(path)],
+    ).fetchone()
+    if not row or row['ownership_status'] != 'alternate_copy':
+        raise ValueError('path is not a scanned primary-library alternate')
+    if row['local_comparison'] not in (
+        'local_upgrade_available', 'local_upgrade_risky',
+    ):
+        raise ValueError('alternate is not higher resolution than its canonical')
+    canonical = database.selectone(
+        'SELECT * FROM library_quality WHERE path=? AND present=1',
+        [row['canonical_path']],
+    ).fetchone()
+    if not canonical or canonical['ownership_status'] not in (
+        'tracked_primary', 'tracked_archived',
+    ):
+        raise ValueError('tracked canonical archive is missing')
+    source = Path(row['path'])
+    target = Path(canonical['path'])
+    source_audit = audit_archive(source)
+    target_audit = audit_archive(target)
+    if source_audit['scan_status'] != 'ok' or target_audit['scan_status'] != 'ok':
+        raise ValueError('source or canonical archive did not pass its audit')
+    if (
+        str(source_audit['IssueID']) != str(row['IssueID'])
+        or str(target_audit['IssueID']) != str(row['IssueID'])
+    ):
+        raise ValueError('live ComicVine identity does not match the inventory')
+    if _quality_dimensions(source_audit) <= _quality_dimensions(target_audit):
+        raise ValueError('alternate is no longer higher resolution')
+    source_pages = max(
+        1,
+        source_audit['page_count'] - _archive_obvious_extra_pages(source),
+    )
+    target_pages = max(
+        1,
+        target_audit['page_count'] - _archive_obvious_extra_pages(target),
+    )
+    if (
+        not allow_page_reduction
+        and source_pages < max(1, int(target_pages * 0.8))
+    ):
+        raise ValueError('higher-resolution alternate may contain fewer pages')
+    readable, reason = _fully_readable_cbz(source)
+    if not readable:
+        raise ValueError('higher-resolution alternate failed full decode: %s' % reason)
+    issue = database.selectone(
+        "SELECT 'issues' source,Location,Status,ComicID FROM issues "
+        'WHERE IssueID=? UNION ALL SELECT \'annuals\' source,Location,Status,'
+        'ComicID FROM annuals WHERE IssueID=? AND NOT Deleted LIMIT 1',
+        [str(row['IssueID']), str(row['IssueID'])],
+    ).fetchone()
+    comic = database.selectone(
+        'SELECT ComicLocation FROM comics WHERE ComicID=?',
+        [row['ComicID']],
+    ).fetchone()
+    if not issue or not comic or not comic['ComicLocation']:
+        raise ValueError('tracked Mylar issue location cannot be resolved')
+    comic_root = Path(comic['ComicLocation']).resolve()
+    try:
+        new_location = str(source.resolve().relative_to(comic_root))
+    except ValueError:
+        raise ValueError('alternate is outside the tracked comic directory')
+    current = {
+        'Location': issue['Location'], 'ComicLocation': comic['ComicLocation'],
+    }
+    if os.path.normpath(_library_path(current) or '') != os.path.normpath(str(target)):
+        raise ValueError('Mylar canonical location changed since the scan')
+    database.action(
+        'UPDATE %s SET Location=? WHERE IssueID=?' % issue['source'],
+        [new_location, str(row['IssueID'])],
+    )
+    database.action(
+        "UPDATE library_quality SET ownership_status='alternate_copy',"
+        'canonical_path=? WHERE path=?',
+        [str(source), str(target)],
+    )
+    database.action(
+        'UPDATE library_quality SET ownership_status=?,canonical_path=?, '
+        "local_comparison='canonical',automation_status='local_upgrade_promoted' "
+        'WHERE path=?',
+        [canonical['ownership_status'], str(source), str(source)],
+    )
+    _classify_local_copies(database)
+    return {
+        'promoted': True,
+        'IssueID': str(row['IssueID']),
+        'path': str(source),
+        'previous_path': str(target),
+        'page_reduction_override': bool(allow_page_reduction),
+    }
+
+
+def _local_copy_cleanup_check(row, canonical):
+    """Prove that an alternate can be removed without reducing the library."""
+    if row['ownership_status'] != 'alternate_copy':
+        return False, 'only primary-library alternate copies are eligible'
+    if row['local_comparison'] not in ('exact_duplicate', 'local_inferior'):
+        return False, 'copy is not proven identical or lower quality'
+    if not row['IssueID'] or str(row['IssueID']) != str(canonical['IssueID']):
+        return False, 'canonical ComicVine identity does not match'
+    if canonical['ownership_status'] not in ('tracked_primary', 'tracked_archived'):
+        return False, 'canonical copy is not tracked by Mylar'
+    source = Path(row['path'])
+    target = Path(canonical['path'])
+    if not source.is_file() or not target.is_file():
+        return False, 'source or canonical archive is missing'
+    if '/StoryArcs/' in os.path.normpath(str(source)):
+        return False, 'StoryArc copies are retained'
+    source_audit = audit_archive(source)
+    target_audit = audit_archive(target)
+    if source_audit['scan_status'] != 'ok' or target_audit['scan_status'] != 'ok':
+        return False, 'source or canonical archive did not pass its audit'
+    if (
+        str(source_audit['IssueID']) != str(row['IssueID'])
+        or str(target_audit['IssueID']) != str(row['IssueID'])
+    ):
+        return False, 'live ComicVine identity does not match the inventory'
+    if row['local_comparison'] == 'exact_duplicate':
+        if _archive_page_signature(source) != _archive_page_signature(target):
+            return False, 'page payloads are no longer identical'
+    else:
+        if _quality_dimensions(source_audit) >= _quality_dimensions(target_audit):
+            return False, 'canonical archive is not measurably higher quality'
+        source_story_pages = max(
+            1,
+            source_audit['page_count'] - _archive_obvious_extra_pages(source),
+        )
+        target_story_pages = max(
+            0,
+            target_audit['page_count'] - _archive_obvious_extra_pages(target),
+        )
+        if target_story_pages < max(1, int(source_story_pages * 0.8)):
+            return False, 'canonical archive may contain materially fewer pages'
+    readable, reason = _fully_readable_cbz(target)
+    if not readable:
+        return False, 'canonical archive failed full decode: %s' % reason
+    return True, ''
+
+
+def local_copy_cleanup_candidates(database=None):
+    """Return a verified dry-run list of removable local alternates."""
+    database = ensure_schema(database)
+    rows = database.select(
+        "SELECT * FROM library_quality WHERE present=1 AND "
+        "ownership_status='alternate_copy' AND local_comparison IN "
+        "('exact_duplicate','local_inferior') ORDER BY IssueID,path"
+    )
+    results = []
+    for row in rows:
+        canonical = database.selectone(
+            'SELECT * FROM library_quality WHERE path=? AND present=1',
+            [row['canonical_path']],
+        ).fetchone()
+        eligible, reason = (
+            _local_copy_cleanup_check(row, canonical)
+            if canonical else (False, 'canonical inventory row is missing')
+        )
+        results.append({
+            'path': row['path'],
+            'IssueID': row['IssueID'],
+            'canonical_path': row['canonical_path'],
+            'comparison': row['local_comparison'],
+            'archive_bytes': int(row['archive_bytes'] or 0),
+            'eligible': eligible,
+            'reason': reason,
+        })
+    return results
+
+
+def cleanup_local_copies(confirm=False, database=None):
+    """Back up, verify, and remove only proven redundant primary-library files."""
+    database = ensure_schema(database)
+    candidates = local_copy_cleanup_candidates(database)
+    if not confirm:
+        return {
+            'dry_run': True,
+            'eligible': sum(item['eligible'] for item in candidates),
+            'bytes': sum(
+                item['archive_bytes'] for item in candidates if item['eligible']
+            ),
+            'candidates': candidates,
+        }
+    library_root = Path(mylar.CONFIG.DESTINATION_DIR).resolve()
+    run_name = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    backup_root = (
+        Path(mylar.DATA_DIR) / 'backups' / 'quality-copy-cleanup' / run_name
+    )
+    removed = []
+    skipped = []
+    for item in candidates:
+        if not item['eligible']:
+            skipped.append(item)
+            continue
+        source = Path(item['path']).resolve()
+        try:
+            relative = source.relative_to(library_root)
+        except ValueError:
+            item['reason'] = 'source is outside the configured comics root'
+            skipped.append(item)
+            continue
+        backup = backup_root / relative
+        try:
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, backup)
+            if source.stat().st_size != backup.stat().st_size:
+                raise OSError('backup size does not match')
+            source_hash = _sha256(source)
+            if source_hash != _sha256(backup):
+                raise OSError('backup checksum does not match')
+            source.unlink()
+            database.action(
+                "UPDATE library_quality SET present=0,automation_status='cleaned' "
+                'WHERE path=?',
+                [str(source)],
+            )
+            item.update({
+                'backup_path': str(backup),
+                'sha256': source_hash,
+                'removed_at': _now(),
+            })
+            removed.append(item)
+        except Exception as error:
+            if not source.exists() and backup.is_file():
+                try:
+                    shutil.copy2(backup, source)
+                except OSError:
+                    pass
+            item['reason'] = '%s: %s' % (type(error).__name__, error)
+            skipped.append(item)
+    if removed or skipped:
+        backup_root.mkdir(parents=True, exist_ok=True)
+        manifest = backup_root / 'manifest.json'
+        manifest.write_text(
+            json.dumps({'removed': removed, 'skipped': skipped}, indent=2),
+            encoding='utf-8',
+        )
+    return {
+        'dry_run': False,
+        'removed': len(removed),
+        'bytes': sum(item['archive_bytes'] for item in removed),
+        'skipped': len(skipped),
+        'backup_root': str(backup_root) if (removed or skipped) else None,
+        'items': removed + skipped,
+    }
+
+
+def prune_backups(database=None):
+    config = settings(database)
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=config['backup_retention_days'])
+    removed = 0
+    for name in ('quality-upgrades', 'quality-copy-cleanup'):
+        root = Path(mylar.DATA_DIR) / 'backups' / name
+        if not root.exists():
+            continue
+        for path in root.rglob('*.cbz'):
+            if datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc) < cutoff:
+                path.unlink()
+                removed += 1
+    return removed
+
+
+def monitor(force_scan=False, discover=True, auto=None, context=None, database=None):
+    database = ensure_schema(database)
+    config = settings(database)
+    if not config['monitor_enabled'] and not force_scan:
+        return {'status': 'disabled'}
+    latest = database.selectone("SELECT finished_at FROM quality_scan_runs WHERE status='completed' ORDER BY id DESC LIMIT 1").fetchone()
+    stale = True
+    if latest and latest['finished_at']:
+        scanned = datetime.datetime.fromisoformat(latest['finished_at'].replace('Z', '+00:00'))
+        stale = datetime.datetime.now(datetime.timezone.utc) - scanned >= datetime.timedelta(hours=config['scan_interval_hours'])
+    result = {}
+    if force_scan or stale:
+        result['scan'] = scan_library(context=context, database=database)
+    if discover:
+        result['discovery'] = discover_candidates(database)
+        result['paths'] = refresh_candidate_paths(
+            database=database,
+            limit=250,
+            force=force_scan,
+            context=context,
+        )
+    should_auto = config['auto_upgrade'] if auto is None else bool(auto)
+    drain_result = {'active': 0, 'capacity': 0, 'queued': [], 'remaining': 0}
+    if should_auto:
+        drain_result = drain(database)
+    result['drain'] = drain_result
+    result['queued'] = drain_result['queued']
+    try:
+        from mylar.downloaders import terabox
+        if terabox.configured():
+            result['terabox_cleanup'] = terabox.TeraBox().cleanup_pending(
+                database=database
+            )
+    except Exception as error:
+        logger.warn('[TERABOX] Scheduled staging cleanup failed: %s', error)
+        result['terabox_cleanup'] = {
+            'checked': 0, 'completed': 0, 'failed': 1,
+        }
+    result['backups_pruned'] = prune_backups(database)
+    return result
+
+
+def automatic_candidates(database=None, limit=3):
+    database = ensure_schema(database)
+    rows = database.select(
+        "SELECT q.IssueID,q.ComicID,q.issue_number,q.candidate_url,q.automation_status,"
+        "q.candidate_variant,q.candidate_options_json FROM library_quality q "
+        "WHERE q.present=1 AND (q.available_count>0 OR "
+        "(q.candidate_url IS NULL AND q.automation_status='not_available')) "
+        "AND q.upgrade_action IN ('upgrade_first','upgrade_likely','compare_release') "
+        "AND COALESCE(q.ownership_status,'tracked_primary')='tracked_primary' "
+        "AND q.path NOT LIKE '%/StoryArcs/%' "
+        "GROUP BY q.IssueID "
+        "ORDER BY CASE q.upgrade_action WHEN 'upgrade_first' THEN 0 "
+        "WHEN 'upgrade_likely' THEN 1 ELSE 2 END,q.median_short_edge ASC"
+    )
+    config = settings(database)
+    retry_hours = config['candidate_retry_hours']
+    eligible = []
+    selected_urls = set()
+    selected_unscoped_comics = {
+        str(row['ComicID'] or row['IssueID'])
+        for row in database.select(
+            'SELECT q.ComicID,a.IssueID FROM quality_upgrade_attempts a '
+            'LEFT JOIN library_quality q ON q.IssueID=a.IssueID AND q.present=1 '
+            "WHERE a.state IN ('prepared','searching','snatched','validating') "
+            'AND a.candidate_url IS NULL GROUP BY a.IssueID'
+        )
+    }
+    observed_variants = {}
+    for attempt in database.select(
+        'SELECT candidate_url,candidate_variant,candidate_options_json '
+        'FROM quality_upgrade_attempts WHERE candidate_url IS NOT NULL '
+        'AND (candidate_variant IS NOT NULL '
+        'OR candidate_options_json IS NOT NULL)'
+    ):
+        candidate_url = str(attempt['candidate_url']).rstrip('/')
+        variants = observed_variants.setdefault(candidate_url, set())
+        if attempt['candidate_variant']:
+            variants.add(str(attempt['candidate_variant']))
+        try:
+            variants.update(
+                str(option.get('variant') or '')
+                for option in json.loads(
+                    attempt['candidate_options_json'] or '[]'
+                )
+                if option.get('variant')
+            )
+        except (TypeError, ValueError, AttributeError):
+            pass
+    active_urls = {
+        str(row['candidate_url'] or '').rstrip('/')
+        for row in database.select(
+            'SELECT candidate_url FROM quality_upgrade_attempts WHERE state IN '
+            "('prepared','searching','snatched','validating')"
+        )
+        if row['candidate_url']
+    }
+    for row in rows:
+        candidate_url = str(row['candidate_url'] or '').rstrip('/')
+        if not _known_source_upgrade(
+            row, observed_variants.get(candidate_url),
+            allow_ai_upscaled=bool(config['allow_ai_upscaled']),
+        ):
+            continue
+        if candidate_url and (
+            candidate_url in active_urls or candidate_url in selected_urls
+        ):
+            continue
+        if not candidate_url:
+            unscoped_key = str(row['ComicID'] or row['IssueID'])
+            if unscoped_key in selected_unscoped_comics:
+                continue
+            if _recent_unscoped_attempt(
+                database, row['IssueID'], retry_hours
+            ):
+                continue
+            eligible.append(row)
+            selected_unscoped_comics.add(unscoped_key)
+            if len(eligible) >= max(1, int(limit)):
+                break
+            continue
+        suppressed = _recent_candidate_attempts(
+            database, row['IssueID'], retry_hours
+        )
+        recovery = _native_recovery_available(
+            database, row['IssueID'], candidate_url
+        )
+        if candidate_url in suppressed:
+            if _recent_measured_rejection(
+                database, row['IssueID'], candidate_url
+            ):
+                continue
+            cached_pack = _cached_pack_extraction(
+                database, candidate_url, row['issue_number']
+            )
+            if cached_pack and _recent_cached_content_failure(
+                database, row['IssueID'], candidate_url
+            ):
+                continue
+            if not recovery and not cached_pack:
+                continue
+        elif row['automation_status'] == 'cooldown':
+            prior = database.selectone(
+                'SELECT 1 FROM quality_upgrade_attempts WHERE IssueID=? '
+                "AND RTRIM(candidate_url,'/')=? LIMIT 1",
+                [str(row['IssueID']), candidate_url],
+            ).fetchone()
+            if not prior:
+                continue
+        eligible.append(row)
+        if candidate_url:
+            selected_urls.add(candidate_url)
+        if len(eligible) >= max(1, int(limit)):
+            break
+    return eligible
+
+
+def _known_source_upgrade(
+    row, observed_variants=None, allow_ai_upscaled=False
+):
+    """Exclude pages known to offer only disallowed source variants.
+
+    Discovery keeps these pages visible for manual comparison, but the
+    automatic drain must agree with GetComics' source-quality gate. Upscaled
+    releases are eligible only after the library opts in. Unknown or malformed
+    observations remain eligible so their links can be inspected.
+    """
+    variants = []
+    try:
+        options = json.loads(row['candidate_options_json'] or '[]')
+        variants = [str(option.get('variant') or '') for option in options]
+    except (TypeError, ValueError, AttributeError):
+        pass
+    if not variants and row['candidate_variant']:
+        variants = [str(row['candidate_variant'])]
+    if not variants and observed_variants:
+        variants = [str(variant) for variant in observed_variants if variant]
+    variants = [variant for variant in variants if variant]
+    if not variants:
+        return True
+    accepted = {'HD-Digital', 'normal'}
+    if allow_ai_upscaled:
+        accepted.add('HD-Upscaled')
+    return any(variant in accepted for variant in variants)
+
+
+def _native_recovery_available(database, issueid, candidate_url):
+    """Bypass a stale failure only for a newly usable native TeraBox path."""
+    latest = database.selectone(
+        'SELECT state,reason,finished_at FROM quality_upgrade_attempts WHERE IssueID=? '
+        "AND RTRIM(candidate_url,'/')=? ORDER BY id DESC LIMIT 1",
+        [str(issueid), str(candidate_url).rstrip('/')],
+    ).fetchone()
+    if not latest or latest['state'] not in (
+        'available', 'download_failed', 'not_available', 'paths_available',
+        'paths_advertised', 'live_unhandled', 'temporary',
+    ):
+        return False
+    failed_at = _parse_timestamp(latest['finished_at'])
+    rows = database.select(
+        'SELECT checked_at FROM quality_candidate_paths WHERE IssueID=? '
+        'AND candidate_url=? AND link_type=? AND native_supported=1 '
+        "AND availability_state='live' AND download_state='untried'",
+        [str(issueid), str(candidate_url).rstrip('/'), 'GC-Terabox'],
+    )
+    # Sibling mirrors already known when an attempt exhausted are not new
+    # recovery evidence.  Without this timestamp gate the same release can be
+    # requeued on every refill while its stale untried sibling remains in the
+    # path table.  A genuinely new/native path is recorded by a later probe.
+    return any(
+        failed_at is None
+        or (
+            _parse_timestamp(row['checked_at']) is not None
+            and _parse_timestamp(row['checked_at']) > failed_at
+        )
+        for row in rows
+    )
+
+
+def active_upgrade_count(database=None):
+    database = ensure_schema(database)
+    row = database.selectone(
+        "SELECT COUNT(DISTINCT IssueID) count FROM quality_upgrade_attempts "
+        "WHERE state IN ('prepared','searching','snatched','validating')"
+    ).fetchone()
+    return int(row['count'] if row else 0)
+
+
+def _primary_acquisition_backlog(database):
+    """Count Wanted/Snatched library work that must outrank upgrades."""
+    row = database.selectone(
+        "SELECT SUM(pending) count FROM ("
+        "SELECT COUNT(*) pending FROM issues "
+        "WHERE Status IN ('Wanted','Snatched') UNION ALL "
+        "SELECT COUNT(*) pending FROM annuals "
+        "WHERE Status IN ('Wanted','Snatched') AND NOT Deleted)"
+    ).fetchone()
+    return int(row['count'] if row and row['count'] is not None else 0)
+
+
+def drain(database=None):
+    """Continuously fill open upgrade slots without imposing a daily quota."""
+    database = ensure_schema(database)
+    _recover_shared_pack_attempts(database)
+    config = settings(database)
+    if not config['monitor_enabled'] or not config['auto_upgrade']:
+        return {
+            'status': 'disabled', 'active': 0, 'capacity': 0,
+            'queued': [], 'remaining': 0,
+        }
+    primary_backlog = _primary_acquisition_backlog(database)
+    if primary_backlog:
+        active = active_upgrade_count(database)
+        logger.info(
+            '[QUALITY-UPGRADE] Deferring automatic drain while %s Wanted or '
+            'Snatched primary acquisition(s) remain.', primary_backlog,
+        )
+        return {
+            'status': 'primary_backlog', 'primary_backlog': primary_backlog,
+            'active': active,
+            'capacity': max(1, int(config['max_auto_upgrades'])),
+            'queued': [], 'remaining': 0,
+        }
+    with _DRAIN_LOCK:
+        active = active_upgrade_count(database)
+        capacity = max(1, int(config['max_auto_upgrades']))
+        slots = max(0, capacity - active)
+        candidates = automatic_candidates(database, 2000)
+        rediscovered = None
+        if active == 0 and not candidates:
+            # A library row stores only its currently selected release page.
+            # Rotate discovery at the end of each wave so alternative exact
+            # pages and bounded packs are drained now instead of waiting for
+            # the next daily monitor.
+            rediscovered = discover_candidates(database)
+            candidates = automatic_candidates(database, 2000)
+        queued = []
+        for row in candidates[:slots]:
+            try:
+                item = queue_upgrade(row['IssueID'], database)
+            except ValueError as error:
+                # A standalone archive can carry a ComicVine IssueID without
+                # being mapped to a tracked Mylar issue. Keep it visible for
+                # repair, but never let it abort every scheduled drain pass.
+                database.action(
+                    "UPDATE library_quality SET upgrade_action='repair_first',"
+                    "automation_status='not_tracked',available_count=0,"
+                    "candidate_title=NULL,candidate_url=NULL,"
+                    "candidate_provider=NULL,candidate_variant=NULL,"
+                    "candidate_bytes=NULL,candidate_options_json=NULL "
+                    "WHERE IssueID=? AND present=1",
+                    [str(row['IssueID'])],
+                )
+                item = {
+                    'queued': False,
+                    'reason': str(error),
+                    'IssueID': str(row['IssueID']),
+                }
+                logger.warn(
+                    '[QUALITY-UPGRADE] Skipping untracked archive identity '
+                    'IssueID %s: %s', row['IssueID'], error,
+                )
+            queued.append(item)
+            if item.get('queued'):
+                active += 1
+        result = {
+            'active': active,
+            'capacity': capacity,
+            'queued': queued,
+            'remaining': max(0, len(candidates) - len(queued)),
+        }
+        if rediscovered is not None:
+            result['rediscovered'] = rediscovered
+        if active == 0:
+            result['pack_cache_pruned'] = prune_cached_pack_extractions(
+                database,
+                keep_urls=[row['candidate_url'] for row in candidates],
+            )
+        return result
+
+
+def enqueue_monitor(force_scan=False, discover=True, auto=None):
+    suffix = datetime.datetime.now().strftime('%Y%m%d%H%M') if force_scan else 'scheduled'
+    return job_manager.enqueue('quality-monitor:%s' % suffix, 'quality_monitor', {'force_scan': bool(force_scan), 'discover': bool(discover), 'auto': auto}, lease_seconds=43200, max_attempts=1)
+
+
+def enqueue_drain():
+    return job_manager.enqueue(
+        'quality-drain:scheduled', 'quality_drain', {},
+        lease_seconds=900, max_attempts=1,
+    )
+
+
+def _enqueue_drain_refill(database):
+    """Refill a slot as soon as one upgrade reaches a terminal state."""
+    try:
+        if not settings(database)['auto_upgrade']:
+            return False
+        return job_manager.enqueue(
+            'quality-drain:refill', 'quality_drain', {},
+            lease_seconds=900, max_attempts=1, priority=1,
+            database=database,
+        )
+    except Exception:
+        # Minimal test/repair databases may not own the durable-jobs schema.
+        # The one-minute scheduled drain remains the runtime fallback.
+        return False
+
+
+def snapshot(database=None, limit=1000):
+    database = ensure_schema(database)
+    counts = {row['quality_tier']: row['count'] for row in database.select('SELECT quality_tier,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY quality_tier')}
+    actions = {row['upgrade_action']: row['count'] for row in database.select('SELECT upgrade_action,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY upgrade_action')}
+    ownership = {row['ownership_status']: row['count'] for row in database.select('SELECT COALESCE(ownership_status,\'unknown\') ownership_status,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY ownership_status')}
+    comparisons = {row['local_comparison']: row['count'] for row in database.select('SELECT COALESCE(local_comparison,\'none\') local_comparison,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY local_comparison')}
+    rows = [dict(row) for row in database.select("SELECT * FROM library_quality WHERE present=1 AND upgrade_action IN ('repair_first','review_identity','review_copy','upgrade_first','upgrade_likely','compare_release') ORDER BY CASE upgrade_action WHEN 'repair_first' THEN 0 WHEN 'review_identity' THEN 1 WHEN 'review_copy' THEN 2 WHEN 'upgrade_first' THEN 3 WHEN 'upgrade_likely' THEN 4 ELSE 5 END,available_count DESC,median_short_edge ASC LIMIT ?", [int(limit)])]
+    latest = database.selectone('SELECT * FROM quality_scan_runs ORDER BY id DESC LIMIT 1').fetchone()
+    attempts = [dict(row) for row in database.select('SELECT * FROM quality_upgrade_attempts ORDER BY id DESC LIMIT 50')]
+    paths = [dict(row) for row in database.select(
+        'SELECT * FROM quality_candidate_paths ORDER BY checked_at DESC,id DESC'
+    )]
+    by_candidate = {}
+    by_issue = {}
+    path_counts = Counter()
+    for path in paths:
+        path['effective_state'] = _candidate_path_effective_state(path)
+        path_counts[path['effective_state']] += 1
+        by_candidate.setdefault(
+            (str(path['IssueID']), str(path['candidate_url']).rstrip('/')),
+            [],
+        ).append(path)
+        by_issue.setdefault(str(path['IssueID']), []).append(path)
+    for row in rows:
+        row['candidate_paths'] = by_candidate.get(
+            (
+                str(row.get('IssueID')),
+                str(row.get('candidate_url') or '').rstrip('/'),
+            ),
+            [],
+        )
+    for attempt in attempts:
+        attempt['candidate_paths'] = by_candidate.get(
+            (
+                str(attempt.get('IssueID')),
+                str(attempt.get('candidate_url') or '').rstrip('/'),
+            ),
+            by_issue.get(str(attempt.get('IssueID')), []),
+        )
+    return {
+        'settings': settings(database),
+        'tier_counts': counts,
+        'action_counts': actions,
+        'ownership_counts': ownership,
+        'local_comparison_counts': comparisons,
+        'path_counts': dict(path_counts),
+        'candidates': rows,
+        'latest_scan': dict(latest) if latest else None,
+        'attempts': attempts,
+        'generated_at': _now(),
+    }

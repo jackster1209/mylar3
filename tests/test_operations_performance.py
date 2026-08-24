@@ -178,6 +178,8 @@ def test_health_snapshot_separates_current_work_from_history(monkeypatch, tmp_pa
     ''')
     now = datetime.datetime(2026, 8, 7, 20, tzinfo=datetime.timezone.utc)
     recent = (now - datetime.timedelta(minutes=5)).isoformat()
+    resolved_failure = (now - datetime.timedelta(minutes=4)).isoformat()
+    resolving_success = (now - datetime.timedelta(minutes=3)).isoformat()
     historical = (now - datetime.timedelta(days=10)).isoformat()
     database.connection.executemany(
         'INSERT INTO background_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -187,6 +189,14 @@ def test_health_snapshot_separates_current_work_from_history(monkeypatch, tmp_pa
             ('old-failure', 'series_rescan', 'failed', historical, historical,
              historical, historical, None, '{}', 0, None, 'old error',
              historical, 1, 3, 0, 900),
+            ('resolved-quality-failure', 'quality_monitor', 'failed',
+             resolved_failure, resolved_failure, resolved_failure,
+             resolved_failure, None, '{}', 0, None, 'old scan race',
+             resolved_failure, 1, 1, 0, 43200),
+            ('resolving-quality-success', 'quality_monitor', 'completed',
+             resolving_success, resolving_success, resolving_success,
+             resolving_success, None, '{}', 100, '{}', None,
+             resolving_success, 1, 1, 0, 43200),
         ],
     )
     database.connection.execute(
@@ -210,6 +220,10 @@ def test_health_snapshot_separates_current_work_from_history(monkeypatch, tmp_pa
         [recent, recent],
     )
     database.connection.execute("INSERT INTO issues VALUES('1','Wanted')")
+    database.connection.execute(
+        "INSERT INTO acquisition_validation VALUES('1','1','old.cbz','failed','old rejection',?)",
+        [recent],
+    )
     database.connection.execute("INSERT INTO weekly VALUES('31','2026',?)", [recent])
     database.connection.execute("INSERT INTO jobhistory VALUES('Weekly Pullist','Active',?)", [recent])
     database.connection.execute(
@@ -232,7 +246,9 @@ def test_health_snapshot_separates_current_work_from_history(monkeypatch, tmp_pa
     result = operations.snapshot(database=database, now=now)
 
     assert [job['job_key'] for job in result['active_jobs']] == ['active']
-    assert [job['job_key'] for job in result['failed_jobs']] == ['old-failure']
+    assert [job['job_key'] for job in result['failed_jobs']] == [
+        'resolved-quality-failure', 'old-failure'
+    ]
     assert result['failed_ddl'][0]['ID'] == 'old-ddl'
     assert result['current_issues']['issues']['Wanted'] == 1
     assert result['maintenance']['details']['quick_check'] == 'ok'
@@ -241,6 +257,8 @@ def test_health_snapshot_separates_current_work_from_history(monkeypatch, tmp_pa
     assert result['verdict']['level'] == 'yellow'
     assert any(signal['component'] == 'Performance' for signal in result['verdict']['signals'])
     assert not any('old error' in signal['detail'] for signal in result['verdict']['signals'])
+    assert not any('old scan race' in signal['detail'] for signal in result['verdict']['signals'])
+    assert not any('old rejection' in signal['detail'] for signal in result['verdict']['signals'])
 
 
 def test_health_snapshot_marks_stranded_work_red(monkeypatch, tmp_path):

@@ -40,7 +40,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 import cherrypy
 
-from mylar import logger, versioncheckit, rsscheckit, searchit, weeklypullit, PostProcessor, updater, helpers, sabnzbd, db_maintenance, job_manager
+from mylar import logger, versioncheckit, rsscheckit, searchit, weeklypullit, PostProcessor, updater, helpers, sabnzbd, db_maintenance, job_manager, queue_recovery
 from mylar.queues import (
     audit_stuck_downloads,
     ddl_downloader,
@@ -49,6 +49,7 @@ from mylar.queues import (
     jd2_queue_monitor,
     nzb_monitor,
     postprocess_main,
+    resume_exact_member_backfills,
     resume_search_jobs,
     search_queue,
     worker_main,
@@ -606,6 +607,16 @@ def start():
                 trigger=IntervalTrigger(minutes=15, timezone='UTC'),
                 replace_existing=True,
             )
+            SCHED.add_job(
+                func=queue_recovery.run_self_heal,
+                id='acquisition_self_heal',
+                name='Acquisition Queue Self-Heal',
+                next_run_time=datetime.datetime.utcnow() + timedelta(minutes=5),
+                trigger=IntervalTrigger(minutes=5, timezone='UTC'),
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
             if CONFIG.ENABLE_DDL and CONFIG.ENABLE_GETCOMICS:
                 SCHED.add_job(
                     func=_refresh_getcomics_catalog,
@@ -629,6 +640,26 @@ def start():
                 next_run_time=datetime.datetime.utcnow() + timedelta(minutes=20),
                 trigger=IntervalTrigger(hours=24, timezone='UTC'),
                 replace_existing=True,
+            )
+            SCHED.add_job(
+                func=lambda: __import__('mylar.quality', fromlist=['quality']).enqueue_monitor(),
+                id='quality_monitor',
+                name='Collection Quality Monitor',
+                next_run_time=datetime.datetime.utcnow() + timedelta(minutes=30),
+                trigger=IntervalTrigger(hours=24, timezone='UTC'),
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
+            SCHED.add_job(
+                func=lambda: __import__('mylar.quality', fromlist=['quality']).enqueue_drain(),
+                id='quality_drain',
+                name='Continuous Quality Upgrade Drain',
+                next_run_time=datetime.datetime.utcnow() + timedelta(minutes=1),
+                trigger=IntervalTrigger(minutes=1, timezone='UTC'),
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
             )
 
             #load up the previous runs from the job sql table so we know stuff...
@@ -702,6 +733,7 @@ def start():
             if CONFIG.ENABLE_DDL is True:
                 queue_schedule('ddl_queue', 'start')
                 recover_persisted_downloads(DDL_QUEUE, PP_QUEUE)
+                resume_exact_member_backfills()
 
             if getattr(CONFIG, 'JD2_ENABLE', False) is True:
                 queue_schedule('jd2_queue', 'start')
@@ -1005,6 +1037,38 @@ def _reconcile_completed_snatched_history(cursor):
     return reconciled, cursor.rowcount
 
 
+def _backfill_quality_candidate_urls(cursor):
+    """Separate legacy provider redirects from their catalog identities."""
+    updated = 0
+    for (
+        attempt_id,
+        candidate_url,
+        candidate_resolved_url,
+        baseline_json,
+    ) in cursor.execute(
+        'SELECT id,candidate_url,candidate_resolved_url,baseline_json '
+        'FROM quality_upgrade_attempts WHERE baseline_json IS NOT NULL'
+    ).fetchall():
+        try:
+            original_candidate_url = json.loads(baseline_json).get('candidate_url')
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if (
+            original_candidate_url
+            and candidate_url
+            and str(original_candidate_url).rstrip('/')
+            != str(candidate_url).rstrip('/')
+            and not candidate_resolved_url
+        ):
+            cursor.execute(
+                'UPDATE quality_upgrade_attempts '
+                'SET candidate_url=?,candidate_resolved_url=? WHERE id=?',
+                (original_candidate_url, candidate_url, attempt_id),
+            )
+            updated += cursor.rowcount
+    return updated
+
+
 def dbcheck():
     conn = sql_db()
     c_error = 'sqlite3.OperationalError'
@@ -1075,6 +1139,47 @@ def dbcheck():
     c.execute('CREATE TABLE IF NOT EXISTS search_requests(query_id TEXT PRIMARY KEY, query TEXT NOT NULL, normalized_query TEXT NOT NULL, search_type TEXT NOT NULL, mode TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS acquisition_validation(IssueID TEXT PRIMARY KEY, ComicID TEXT, path TEXT, archive_ok INTEGER NOT NULL, metadata_ok INTEGER, page_count INTEGER, status TEXT NOT NULL, reason TEXT, validated_at TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS acquisition_decisions(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, release_key TEXT, provider TEXT, stage TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT, candidate TEXT, created_at TEXT NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS library_quality(path TEXT PRIMARY KEY, IssueID TEXT, ComicID TEXT, series TEXT, issue_number TEXT, year TEXT, publisher TEXT, archive_bytes INTEGER, page_count INTEGER, sample_count INTEGER, median_short_edge INTEGER, median_long_edge INTEGER, minimum_short_edge INTEGER, minimum_long_edge INTEGER, median_megapixels REAL, density REAL, dominant_format TEXT, comicinfo_status TEXT, content_fingerprint TEXT, scan_status TEXT, error TEXT, quality_tier TEXT, upgrade_action TEXT, present INTEGER DEFAULT 1, scanned_at TEXT, last_checked_at TEXT, available_count INTEGER DEFAULT 0, candidate_title TEXT, candidate_url TEXT, candidate_provider TEXT, candidate_variant TEXT, candidate_bytes INTEGER, candidate_options_json TEXT, automation_status TEXT, last_attempt_at TEXT, last_upgraded_at TEXT, ownership_status TEXT, canonical_path TEXT, local_comparison TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS quality_scan_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL, archive_count INTEGER DEFAULT 0, candidate_count INTEGER DEFAULT 0, error TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS quality_upgrade_attempts(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, state TEXT NOT NULL, candidate_provider TEXT, candidate_url TEXT, candidate_title TEXT, candidate_resolved_url TEXT, candidate_variant TEXT, candidate_bytes INTEGER, candidate_release_key TEXT, candidate_options_json TEXT, baseline_path TEXT NOT NULL, backup_path TEXT, baseline_json TEXT, candidate_json TEXT, reason TEXT, allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, finished_at TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS quality_candidate_paths(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, attempt_id INTEGER, candidate_url TEXT NOT NULL, wrapper_key TEXT NOT NULL, variant TEXT, advertised_size TEXT, candidate_bytes INTEGER, release_section TEXT, host TEXT, link_type TEXT, wrapper_url TEXT, target_url TEXT, target_host TEXT, native_supported INTEGER NOT NULL DEFAULT 0, availability_state TEXT NOT NULL DEFAULT \'advertised\', download_state TEXT NOT NULL DEFAULT \'untried\', reason TEXT, discovered_at TEXT NOT NULL, checked_at TEXT, attempted_at TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS quality_settings(id INTEGER PRIMARY KEY CHECK(id=1), monitor_enabled INTEGER NOT NULL DEFAULT 1, auto_upgrade INTEGER NOT NULL DEFAULT 0, include_compare INTEGER NOT NULL DEFAULT 1, allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, scan_interval_hours INTEGER NOT NULL DEFAULT 168, candidate_retry_hours INTEGER NOT NULL DEFAULT 24, max_auto_upgrades INTEGER NOT NULL DEFAULT 3, backup_retention_days INTEGER NOT NULL DEFAULT 30)')
+    for quality_table, quality_columns in (
+        ('library_quality', (
+            ('candidate_variant', 'TEXT'),
+            ('candidate_bytes', 'INTEGER'),
+            ('candidate_options_json', 'TEXT'),
+            ('content_fingerprint', 'TEXT'),
+        )),
+        ('quality_upgrade_attempts', (
+            ('candidate_resolved_url', 'TEXT'),
+            ('candidate_variant', 'TEXT'),
+            ('candidate_bytes', 'INTEGER'),
+            ('candidate_release_key', 'TEXT'),
+            ('candidate_options_json', 'TEXT'),
+            ('allow_ai_upscaled', 'INTEGER NOT NULL DEFAULT 0'),
+        )),
+        ('quality_candidate_paths', (
+            ('release_section', 'TEXT'),
+        )),
+        ('quality_settings', (
+            ('candidate_retry_hours', 'INTEGER NOT NULL DEFAULT 24'),
+            ('allow_ai_upscaled', 'INTEGER NOT NULL DEFAULT 0'),
+        )),
+    ):
+        existing_quality_columns = {
+            row[1] for row in c.execute(
+                'PRAGMA table_info(%s)' % quality_table
+            )
+        }
+        for quality_column, quality_type in quality_columns:
+            if quality_column not in existing_quality_columns:
+                c.execute(
+                    'ALTER TABLE %s ADD COLUMN %s %s'
+                    % (quality_table, quality_column, quality_type)
+                )
+    c.execute('INSERT OR IGNORE INTO quality_settings(id,monitor_enabled,auto_upgrade,include_compare,allow_ai_upscaled,scan_interval_hours,candidate_retry_hours,max_auto_upgrades,backup_retention_days) VALUES(1,1,0,1,0,168,24,3,30)')
+    _backfill_quality_candidate_urls(c)
     c.execute('CREATE TABLE IF NOT EXISTS route_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, route TEXT NOT NULL, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL, errors INTEGER DEFAULT 0)')
     c.execute('CREATE TABLE IF NOT EXISTS sql_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, query_key TEXT NOT NULL, query_sample TEXT, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL)')
     c.execute('CREATE TABLE IF NOT EXISTS maintenance_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL, result TEXT, error TEXT)')
@@ -1145,6 +1250,12 @@ def dbcheck():
     c.execute('CREATE INDEX IF NOT EXISTS search_requests_expiry on search_requests(expires_at)')
     c.execute('CREATE INDEX IF NOT EXISTS acquisition_validation_status on acquisition_validation(status, validated_at)')
     c.execute('CREATE INDEX IF NOT EXISTS acquisition_decisions_issue_date on acquisition_decisions(IssueID, created_at DESC)')
+    c.execute('CREATE INDEX IF NOT EXISTS library_quality_action on library_quality(present, upgrade_action, available_count)')
+    c.execute('CREATE INDEX IF NOT EXISTS library_quality_issue on library_quality(IssueID)')
+    c.execute('CREATE INDEX IF NOT EXISTS library_quality_fingerprint on library_quality(content_fingerprint, present)')
+    c.execute('CREATE INDEX IF NOT EXISTS quality_attempt_issue_state on quality_upgrade_attempts(IssueID, state)')
+    c.execute('CREATE UNIQUE INDEX IF NOT EXISTS quality_candidate_path_identity on quality_candidate_paths(IssueID, candidate_url, wrapper_key)')
+    c.execute('CREATE INDEX IF NOT EXISTS quality_candidate_path_state on quality_candidate_paths(IssueID, availability_state, download_state)')
     c.execute('CREATE INDEX IF NOT EXISTS route_performance_date on route_performance(recorded_at DESC)')
     c.execute('CREATE INDEX IF NOT EXISTS sql_performance_date on sql_performance(recorded_at DESC)')
     c.execute('CREATE INDEX IF NOT EXISTS ddl_info_updated_status on ddl_info(updated_date DESC, status)')

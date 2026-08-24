@@ -107,7 +107,8 @@ def test_fixture_drives_job_provider_identity_validation_and_terminal_state(tmp_
             '<Web>https://comicvine.gamespot.com/issue/4000-%s/</Web></ComicInfo>'
             % (wanted['series'], wanted['issueid']),
         )
-        archive.writestr('001.jpg', b'page')
+        for page in range(1, 5):
+            archive.writestr('%03d.jpg' % page, ('page-%d' % page).encode())
     validation = download_validation.validate_and_record(
         str(archive_path),
         wanted['issueid'],

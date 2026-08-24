@@ -28,7 +28,7 @@ def _search_job_key(item):
     )
 
 
-def enqueue_search(item, work_queue=None):
+def enqueue_search(item, work_queue=None, database=None):
     """Reserve and enqueue one acquisition search, rejecting active duplicates."""
     supplied_queue = work_queue is not None
     work_queue = work_queue or mylar.SEARCH_QUEUE
@@ -40,6 +40,7 @@ def enqueue_search(item, work_queue=None):
             'acquisition_search',
             payload=queued,
             lease_seconds=3600,
+            database=database,
         )
     except Exception as error:
         # Startup migrations guarantee the table in production. Keeping this
@@ -49,9 +50,9 @@ def enqueue_search(item, work_queue=None):
     if reservation is None:
         logger.info('[SEARCH-QUEUE] Active duplicate rejected for %s.', job_key)
         return False
-    if reservation.get('owner') and not supplied_queue:
+    if reservation.get('owner') and (not supplied_queue or database is not None):
         dispatched = job_manager.dispatch(
-            reservation['job_key'], reservation['owner']
+            reservation['job_key'], reservation['owner'], database=database
         )
         if dispatched is None:
             logger.warn(
@@ -126,6 +127,30 @@ def resume_search_jobs(work_queue=None, database=None, now=None):
     return resumed
 
 
+def resume_due_search_jobs(work_queue=None, database=None, now=None, limit=100):
+    """Dispatch only acquisition jobs whose durable retry boundary is due.
+
+    The periodic queue reconciler uses this path instead of creating a new
+    timer for every future retry on each pass.  ``dispatch`` remains the final
+    ownership gate, so concurrent scheduler runs cannot hand off one job twice.
+    """
+    work_queue = work_queue or mylar.SEARCH_QUEUE
+    database = database or db.DBConnection()
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    stamp = current.isoformat()
+    rows = database.select(
+        "SELECT job_key FROM background_jobs "
+        "WHERE job_type='acquisition_search' AND state='queued' "
+        "AND (available_at IS NULL OR available_at<=?) "
+        "ORDER BY priority DESC, requested_at ASC LIMIT ?",
+        [stamp, max(1, min(1000, int(limit)))],
+    )
+    return sum(
+        int(_dispatch_persisted(row['job_key'], work_queue, database))
+        for row in rows
+    )
+
+
 def _start_search_job(item):
     if not item.get('_job_owner'):
         return True
@@ -138,6 +163,19 @@ def _finish_search_job(item, result=None, error=None):
     return job_manager.finish(
         item['_job_key'], item['_job_owner'], result=result, error=error
     )
+
+
+def _result_found(result):
+    """Normalize legacy manual-list and ordinary search result shapes."""
+    return bool(isinstance(result, dict) and result.get('status'))
+
+
+def _result_exact_member(result):
+    """Return whether a successful search queued one proven remote member."""
+    if not _result_found(result):
+        return False
+    info = result.get('info')
+    return bool(isinstance(info, dict) and info.get('exact_member'))
 
 
 def _notify_action_needed(item, detail):
@@ -186,13 +224,15 @@ def queue_next_wanted(
     exclude_issueids=None,
     reason='completion',
     preferred_issueid=None,
+    allow_active_exact_members=False,
 ):
     """Queue the next viable Wanted issue for a bounded DDL backfill.
 
     Pack-enabled scheduler scans intentionally seed only one issue per series.
     Continue that series after a successful import or terminal provider failure,
-    while avoiding concurrent downloads, post-processing, and repeated failures
-    within the same process run.
+    while avoiding overlapping whole-pack downloads, post-processing, and
+    repeated failures within the same process run. Proven remote members may be
+    pipelined because each has independent identity and integrity metadata.
     """
     if comicid in (None, '', 'None'):
         return None
@@ -222,10 +262,14 @@ def queue_next_wanted(
     if not allow_packs:
         return None
 
-    active_download = myDB.selectone(
+    active_query = (
         "SELECT ID FROM ddl_info WHERE comicid=? "
-        "AND status IN ('Queued', 'Downloading') LIMIT 1",
-        [comicid],
+        "AND status IN ('Queued', 'Downloading')"
+    )
+    if allow_active_exact_members:
+        active_query += " AND COALESCE(link_type, '') != 'GC-RemoteZip'"
+    active_download = myDB.selectone(
+        active_query + " LIMIT 1", [comicid]
     ).fetchone()
     if active_download is not None:
         return None
@@ -296,6 +340,7 @@ def queue_next_wanted(
             'comicid': comicid,
             'booktype': booktype,
             'auto_backfill': True,
+            'allow_packs': True,
         }
     )
     logger.info(
@@ -305,6 +350,26 @@ def queue_next_wanted(
         issue_number,
     )
     return issueid
+
+
+def resume_exact_member_backfills(database=None):
+    """Resume pipelined searches behind durable exact-member downloads."""
+    database = database or db.DBConnection()
+    resumed = 0
+    for row in database.select(
+        "SELECT DISTINCT comicid FROM ddl_info "
+        "WHERE link_type='GC-RemoteZip' "
+        "AND status IN ('Queued', 'Downloading')"
+    ):
+        resumed += int(
+            queue_next_wanted(
+                row['comicid'],
+                reason='startup exact-member pipeline',
+                allow_active_exact_members=True,
+            )
+            is not None
+        )
+    return resumed
 
 
 def _defer_transient_retry(queue, item, retry_after):
@@ -402,7 +467,9 @@ def search_queue(queue):
                         comicid = None
                         issueid = None
                     mofo = mylar.filers.FileHandlers(ComicID=comicid, IssueID=issueid, arcID=arcid)
-                    local_check = mofo.walk_the_walk()
+                    local_check = {'status': False}
+                    if not item.get('upgrade_search'):
+                        local_check = mofo.walk_the_walk()
 
                     if local_check['status']:
                         fullpath = Path(local_check['filepath']) / local_check['filename']
@@ -429,12 +496,14 @@ def search_queue(queue):
                         )
                     else:
                         try:
-                            manual = item['manual']
+                            manual = False if item.get('upgrade_search') else item['manual']
                         except Exception:
                             manual = False
                         try:
                             result = mylar.search.searchforissue(
-                                item['issueid'], manual=manual
+                                item['issueid'], manual=manual,
+                                upgrade=bool(item.get('upgrade_search')),
+                                allow_packs=item.get('allow_packs'),
                             )
                         except mylar.search.TransientSearchError as error:
                             _defer_transient_retry(
@@ -443,6 +512,9 @@ def search_queue(queue):
                                 error.retry_after,
                             )
                         except Exception:
+                            if item.get('upgrade_search'):
+                                from mylar import quality
+                                quality.search_finished(item['issueid'], False)
                             _release_backfill_series(item)
                             logger.exception(
                                 '[SEARCH-QUEUE] Search failed for IssueID %s; '
@@ -458,28 +530,40 @@ def search_queue(queue):
                                     item['comicid'],
                                     exclude_issueids=[item['issueid']],
                                     reason='search error',
+                                    allow_active_exact_members=True,
                                 )
                             _finish_search_job(item, error='provider search crashed')
                         else:
+                            if item.get('upgrade_search'):
+                                from mylar import quality
+                                quality.search_finished(
+                                    item['issueid'],
+                                    _result_found(result),
+                                )
                             _release_backfill_series(item)
-                            if (
-                                item.get('auto_backfill')
-                                and not (result and result.get('status'))
-                            ):
-                                _notify_action_needed(
-                                    item,
-                                    'all current provider results were exhausted; issue remains Wanted',
-                                )
-                                queue_next_wanted(
-                                    item['comicid'],
-                                    exclude_issueids=[item['issueid']],
-                                    reason='provider miss',
-                                )
+                            if item.get('auto_backfill'):
+                                if _result_exact_member(result):
+                                    queue_next_wanted(
+                                        item['comicid'],
+                                        reason='exact-member discovery',
+                                        allow_active_exact_members=True,
+                                    )
+                                elif not _result_found(result):
+                                    _notify_action_needed(
+                                        item,
+                                        'all current provider results were exhausted; issue remains Wanted',
+                                    )
+                                    queue_next_wanted(
+                                        item['comicid'],
+                                        exclude_issueids=[item['issueid']],
+                                        reason='provider miss',
+                                        allow_active_exact_members=True,
+                                    )
                             _finish_search_job(
                                 item,
                                 {
                                     'status': 'found'
-                                    if result and result.get('status')
+                                    if _result_found(result)
                                     else 'provider-exhausted'
                                 },
                             )

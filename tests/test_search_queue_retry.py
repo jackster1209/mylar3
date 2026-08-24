@@ -221,6 +221,7 @@ def test_queue_next_wanted_advances_oldest_viable_issue(monkeypatch):
     queued = search_work.get_nowait()
     assert queued['issueid'] == 'older'
     assert queued['auto_backfill'] is True
+    assert queued['allow_packs'] is True
 
 
 def test_queue_next_wanted_skips_failed_issue_in_same_pass(monkeypatch):
@@ -327,3 +328,86 @@ def test_queue_next_wanted_prefers_trigger_after_release_exhaustion(
         reason='exhausted download mirrors',
     ) == 'trigger'
     assert search_work.get_nowait()['issueid'] == 'trigger'
+
+
+def test_exact_member_result_is_detected_only_for_successful_search():
+    assert search_queue_module._result_exact_member({
+        'status': True,
+        'info': {'exact_member': True},
+    })
+    assert not search_queue_module._result_exact_member({
+        'status': False,
+        'info': {'exact_member': True},
+    })
+    assert not search_queue_module._result_exact_member({
+        'status': True,
+        'info': {'exact_member': False},
+    })
+
+
+def test_queue_next_wanted_can_pipeline_behind_exact_members(monkeypatch):
+    database = mock.Mock()
+    comic = {
+        'ComicName': 'Example',
+        'ComicYear': '2020',
+        'Type': 'Comic',
+        'Corrected_Type': None,
+        'AllowPacks': 1,
+    }
+    database.selectone.side_effect = [
+        mock.Mock(fetchone=mock.Mock(return_value=comic)),
+        mock.Mock(fetchone=mock.Mock(return_value=None)),
+    ]
+    database.select.return_value = [{
+        'IssueID': 'next',
+        'Issue_Number': '2',
+        'AltIssueNumber': None,
+        'Int_IssueNumber': 2000,
+        'ReleaseDate': '2020-02-01',
+        'IssueDate': '2020-02-01',
+        'DigitalDate': '0000-00-00',
+    }]
+    search_work = queue.Queue()
+    monkeypatch.setattr(search_queue_module.db, 'DBConnection', lambda: database)
+    monkeypatch.setattr(mylar, 'CONFIG', SimpleNamespace(ALLOW_PACKS=False))
+    monkeypatch.setattr(mylar, 'LOG_LEVEL', 0, raising=False)
+    monkeypatch.setattr(mylar, 'SEARCH_QUEUE', search_work)
+    monkeypatch.setattr(mylar, 'PP_QUEUE', queue.Queue())
+    monkeypatch.setattr(
+        mylar.search,
+        '_issue_search_number',
+        lambda issue: issue['Issue_Number'],
+    )
+    search_queue_module._BACKFILL_FAILURES.clear()
+    search_queue_module._ACTIVE_SERIES.clear()
+
+    assert search_queue_module.queue_next_wanted(
+        'comic', allow_active_exact_members=True
+    ) == 'next'
+    active_query = database.selectone.call_args_list[1].args[0]
+    assert "COALESCE(link_type, '') != 'GC-RemoteZip'" in active_query
+    assert search_work.get_nowait()['issueid'] == 'next'
+
+
+def test_resume_exact_member_backfills_seeds_each_active_series(monkeypatch):
+    database = mock.Mock()
+    database.select.return_value = [
+        {'comicid': 'preacher'},
+        {'comicid': 'bullets'},
+    ]
+    advance = mock.Mock(side_effect=['next-preacher', None])
+    monkeypatch.setattr(search_queue_module, 'queue_next_wanted', advance)
+
+    assert search_queue_module.resume_exact_member_backfills(database) == 1
+    assert advance.call_args_list == [
+        mock.call(
+            'preacher',
+            reason='startup exact-member pipeline',
+            allow_active_exact_members=True,
+        ),
+        mock.call(
+            'bullets',
+            reason='startup exact-member pipeline',
+            allow_active_exact_members=True,
+        ),
+    ]
