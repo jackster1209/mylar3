@@ -2823,3 +2823,29 @@ def test_path_refresh_uses_configured_candidate_retry_interval(monkeypatch):
     result = quality.refresh_candidate_paths(database=database, limit=1)
 
     assert result['checked'] == 0
+
+
+def test_snapshot_reports_exact_quality_queue_state():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO library_quality(path,IssueID,present,upgrade_action,"
+        "automation_status) VALUES('/comics/one.cbz','1',1,'upgrade_first',"
+        "'searching')"
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,baseline_path,"
+        "created_at) VALUES('1','searching','/comics/one.cbz',?)",
+        [quality._now()],
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,baseline_path,"
+        "created_at,finished_at) VALUES('2','completed','/comics/two.cbz',?,?)",
+        [quality._now(), quality._now()],
+    )
+
+    result = quality.snapshot(database=database, limit=1)
+
+    assert result['automation_counts']['searching'] == 1
+    assert result['attempt_state_counts'] == {'completed': 1, 'searching': 1}
+    assert [attempt['IssueID'] for attempt in result['active_attempts']] == ['1']

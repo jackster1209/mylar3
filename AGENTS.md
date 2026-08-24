@@ -5,9 +5,41 @@ used by the repository owner. Changes should optimize for this fork's live
 deployment and workflows while preserving a clear path back to upstream where
 practical.
 
+## Operating Defaults
+
+A short, outcome-focused prompt is sufficient. Do not require the owner to
+repeat repository paths, deployment details, or this workflow.
+
+- For `investigate`, `audit`, `explain`, or a question, inspect read-only state
+  and report evidence without changing code or live services.
+- For `fix`, `change`, `build`, or a short approval such as `do it`, complete
+  the previously reviewed in-scope work, validate it, publish it, and verify
+  live behavior when the running service is affected.
+- For `monitor ... until ...`, keep checking and safely repairing in-scope
+  failures until the stated terminal condition is verified or a genuine
+  blocker requires owner input.
+- For queue work, report primary Wanted/Snatched issues, active DDL work,
+  active background jobs, and quality-upgrade work separately. Historical
+  failures and inactive quality candidates do not make an active queue nonempty.
+
+## Burst Development
+
+Development is sporadic and should optimize for a clean, resumable burst:
+
+1. At the start, confirm the branch, remote SHA, pre-existing worktree changes,
+   deployed revision, and relevant live state.
+2. Iterate locally with the narrowest useful tests. Do not publish each exposed
+   symptom as a separate intermediate commit.
+3. Once the coherent batch is stable, run the complete regression suite once,
+   update fork documentation, commit once, and push once.
+4. Treat compatibility matrices as scheduled or explicitly requested safety
+   checks, not as a release gate for the ARM64 personal deployment. Keep local
+   image builds bounded; the tested ARM64 CI artifact is authoritative.
+5. End with a concise handoff and preserve unrelated pre-existing files.
+
 ## Required Completion Workflow
 
-For every task that changes this repository:
+For every coherent batch that changes this repository:
 
 1. Preserve unrelated work already present in the working tree. Commit only the
    task's changes unless the user explicitly asks to include everything.

@@ -1,22 +1,27 @@
-# Workflow for basic testing of pushes to development branches
-name: Push to Feature Branches
+# Compatibility smoke tests for development branches and periodic drift checks.
+name: Compatibility Smoke Matrix
 permissions:
   actions: read
   contents: read
   deployments: write
   statuses: read
 
-# Run on any branch that isn't a main branch
+# Direct custom pushes use the faster production ARM64 workflow. Keep the full
+# compatibility matrix available for feature branches, weekly drift checks,
+# and explicit operator runs.
 on:
-    push:
-        branches-ignore:
-            - 'stable'
-            - 'nightly'
+  push:
+    branches-ignore:
+      - 'stable'
+      - 'nightly'
+      - 'custom'
+  workflow_dispatch:
+  schedule:
+    - cron: '17 11 * * 1'
 
-# Cancel previous run on this branch if a new push is made
 concurrency:
-    group: btb-${{ github.ref }}
-    cancel-in-progress: true
+  group: compatibility-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
     build_and_test:
@@ -25,9 +30,10 @@ jobs:
             fail-fast: false
             matrix:
                 os: [ubuntu-22.04, windows-latest]
-                python-version: ["3.8", "3.14"]        
+                python-version: ["3.8", "3.14"]
         uses: ./.github/workflows/mylar_build_deploy_test.yml
         with:
           os: ${{ matrix.os }}
           py: ${{ matrix.python-version }}
           run_basic: true
+          install_archive_tools: false

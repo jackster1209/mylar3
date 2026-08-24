@@ -2861,11 +2861,18 @@ def snapshot(database=None, limit=1000):
     database = ensure_schema(database)
     counts = {row['quality_tier']: row['count'] for row in database.select('SELECT quality_tier,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY quality_tier')}
     actions = {row['upgrade_action']: row['count'] for row in database.select('SELECT upgrade_action,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY upgrade_action')}
+    automation = {row['automation_status']: row['count'] for row in database.select("SELECT COALESCE(automation_status,'unknown') automation_status,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY automation_status")}
     ownership = {row['ownership_status']: row['count'] for row in database.select('SELECT COALESCE(ownership_status,\'unknown\') ownership_status,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY ownership_status')}
     comparisons = {row['local_comparison']: row['count'] for row in database.select('SELECT COALESCE(local_comparison,\'none\') local_comparison,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY local_comparison')}
     rows = [dict(row) for row in database.select("SELECT * FROM library_quality WHERE present=1 AND upgrade_action IN ('repair_first','review_identity','review_copy','upgrade_first','upgrade_likely','compare_release') ORDER BY CASE upgrade_action WHEN 'repair_first' THEN 0 WHEN 'review_identity' THEN 1 WHEN 'review_copy' THEN 2 WHEN 'upgrade_first' THEN 3 WHEN 'upgrade_likely' THEN 4 ELSE 5 END,available_count DESC,median_short_edge ASC LIMIT ?", [int(limit)])]
     latest = database.selectone('SELECT * FROM quality_scan_runs ORDER BY id DESC LIMIT 1').fetchone()
     attempts = [dict(row) for row in database.select('SELECT * FROM quality_upgrade_attempts ORDER BY id DESC LIMIT 50')]
+    attempt_states = {row['state']: row['count'] for row in database.select('SELECT state,COUNT(*) count FROM quality_upgrade_attempts GROUP BY state')}
+    active_attempts = [dict(row) for row in database.select(
+        "SELECT id,IssueID,state,candidate_provider,candidate_url,candidate_title,"
+        "created_at FROM quality_upgrade_attempts WHERE state IN "
+        "('prepared','searching','snatched','validating') ORDER BY id"
+    )]
     paths = [dict(row) for row in database.select(
         'SELECT * FROM quality_candidate_paths ORDER BY checked_at DESC,id DESC'
     )]
@@ -2900,11 +2907,14 @@ def snapshot(database=None, limit=1000):
         'settings': settings(database),
         'tier_counts': counts,
         'action_counts': actions,
+        'automation_counts': automation,
         'ownership_counts': ownership,
         'local_comparison_counts': comparisons,
         'path_counts': dict(path_counts),
         'candidates': rows,
         'latest_scan': dict(latest) if latest else None,
         'attempts': attempts,
+        'attempt_state_counts': attempt_states,
+        'active_attempts': active_attempts,
         'generated_at': _now(),
     }

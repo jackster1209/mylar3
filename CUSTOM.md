@@ -879,16 +879,24 @@ docker build -f Dockerfile.local -t mylar3-custom:local .
 ```
 
 The fork also carries a pinned local Dockerfile and a custom image workflow that
-publishes `ghcr.io/feedthejim/mylar3:custom`. The image overlays the complete
-`mylar/` package and default interface directory so backend and frontend changes
-ship together. Live deployment is validated separately from committing and
-pushing source changes.
+publishes `ghcr.io/feedthejim/mylar3:custom` plus an immutable
+`sha-<git-commit>` tag. A `custom` push runs the complete regression suite once,
+reuses pip and Docker build caches, builds the native ARM64 image, and starts the
+built image for an HTTP health smoke test before either tag is published. The
+four-lane Windows/Linux and minimum/maximum-Python smoke matrix runs weekly,
+manually, and on non-main feature branches instead of blocking every personal
+deployment. The image overlays the complete `mylar/` package and default
+interface directory so backend and frontend changes ship together. Live
+deployment is validated separately from committing and pushing source changes.
 
 ## Maintenance and repair tooling
 
 The `utilities/` directory contains personal, backup-first tools that are not
 part of upstream Mylar:
 
+- print one compact, read-only live snapshot that separates primary Wanted and
+  Snatched work, DDL activity, background jobs, quality upgrades, health
+  signals, the running image revision, and SQLite integrity;
 - audit library metadata, page/archive integrity, and Codex extras;
 - build a read-only, sortable CBZ quality inventory from interior-page image
   resolution, with separate upgrade and repair priorities;
@@ -901,6 +909,10 @@ part of upstream Mylar:
 Repair reports committed as JSON document specific completed maintenance runs;
 they do not contain the live Mylar database, credentials, or private runtime
 configuration.
+
+Run `python3 utilities/mylar_state.py` from the Docker host for the compact live
+snapshot. Use `--no-docker --url <mylar-url>` when only the read-only HTTP view
+is available.
 
 ## Verification
 
