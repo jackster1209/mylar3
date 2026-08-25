@@ -470,8 +470,9 @@ def test_completed_replacement_removes_renamed_baseline_with_verified_backup(
     baseline = quality.audit_archive(baseline_path)
     database.action(
         "INSERT INTO quality_upgrade_attempts("
-        "IssueID,state,baseline_path,backup_path,baseline_json,created_at) "
-        "VALUES('123','snatched',?,?,?,?)",
+        "IssueID,state,candidate_provider,candidate_variant,baseline_path,"
+        "backup_path,baseline_json,created_at) "
+        "VALUES('123','snatched','DDL(GetComics)','HD-Digital',?,?,?,?)",
         [str(baseline_path), str(backup_path), json.dumps(baseline), quality._now()],
     )
     assert quality.validate_replacement(
@@ -487,6 +488,17 @@ def test_completed_replacement_removes_renamed_baseline_with_verified_backup(
     ).fetchone()
     assert attempt['state'] == 'completed'
     assert 'superseded baseline removed' in attempt['reason']
+    notification = quality.completed_upgrade_notification('123', database)
+    assert notification['state'] == 'upgraded'
+    assert notification['provider'] == 'DDL(GetComics)'
+    assert notification['facts']['Quality'] == (
+        'Low 1000×1500 → High 1600×2400'
+    )
+    assert notification['facts']['Pages'] == '5 → 5'
+    assert notification['facts']['Release'].startswith('HD-Digital · ')
+    assert notification['next_step'] == (
+        'Rollback backup retained for up to 30 days.'
+    )
 
 
 def test_completed_replacement_retains_baseline_without_verified_backup(

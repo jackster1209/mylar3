@@ -230,6 +230,39 @@ def test_ddl_pack_notifications_are_collapsed_to_one_summary():
     assert processor.deferred_notifications == []
 
 
+def test_quality_notification_enrichment_cannot_fail_a_completed_import(
+    monkeypatch,
+):
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    monkeypatch.setattr(
+        PostProcessor.quality,
+        'completed_upgrade_notification',
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('summary')),
+    )
+    monkeypatch.setattr(PostProcessor.logger, 'warn', lambda *args, **kwargs: None)
+
+    assert processor._remember_quality_notification('123', object()) is False
+    assert not hasattr(processor, 'quality_notifications')
+
+
+def test_notification_source_names_the_actual_getcomics_route(monkeypatch):
+    class Result:
+        @staticmethod
+        def fetchone():
+            return {'site': 'DDL(GetComics)', 'link_type': 'GC-Pixel'}
+
+    class Database:
+        @staticmethod
+        def selectone(*args, **kwargs):
+            return Result()
+
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    processor.download_info = {'provider': 'DDL', 'id': 'download-1'}
+    monkeypatch.setattr(PostProcessor.db, 'DBConnection', lambda: Database())
+
+    assert processor._notification_source() == 'GetComics · PixelDrain'
+
+
 def test_empty_api_postprocess_releases_global_lock(monkeypatch):
     monkeypatch.setattr(mylar, 'APILOCK', False)
     processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)

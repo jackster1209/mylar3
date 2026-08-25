@@ -2080,6 +2080,82 @@ def complete_replacement(issueid, destination, database=None):
     return True
 
 
+def _notification_dimensions(values):
+    short = int(values.get('median_short_edge') or 0)
+    long = int(values.get('median_long_edge') or 0)
+    if not short or not long:
+        return None
+    tier = str(values.get('quality_tier') or 'unknown').replace('_', ' ').title()
+    return '%s %s×%s' % (tier, short, long)
+
+
+def _notification_archive_size(value):
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return None
+    for unit in ('B', 'KB', 'MB', 'GB'):
+        if value < 1024 or unit == 'GB':
+            return '%s %s' % (
+                int(value) if unit == 'B' else ('%.1f' % value).rstrip('0').rstrip('.'),
+                unit,
+            )
+        value /= 1024.0
+    return None
+
+
+def completed_upgrade_notification(issueid, database=None):
+    """Describe the latest completed replacement in owner-useful terms."""
+    database = ensure_schema(database)
+    attempt = database.selectone(
+        "SELECT * FROM quality_upgrade_attempts WHERE IssueID=? "
+        "AND state='completed' ORDER BY id DESC LIMIT 1",
+        [str(issueid)],
+    ).fetchone()
+    if not attempt:
+        return None
+    try:
+        baseline = json.loads(attempt['baseline_json'] or '{}')
+        candidate = json.loads(attempt['candidate_json'] or '{}')
+    except (TypeError, ValueError):
+        baseline, candidate = {}, {}
+
+    facts = {}
+    old_dimensions = _notification_dimensions(baseline)
+    new_dimensions = _notification_dimensions(candidate)
+    if old_dimensions and new_dimensions:
+        facts['Quality'] = '%s → %s' % (old_dimensions, new_dimensions)
+    old_pages = int(baseline.get('page_count') or 0)
+    new_pages = int(candidate.get('page_count') or 0)
+    if old_pages or new_pages:
+        facts['Pages'] = '%s → %s' % (old_pages or '?', new_pages or '?')
+    release = []
+    if attempt['candidate_variant']:
+        release.append(str(attempt['candidate_variant']))
+    archive_size = _notification_archive_size(candidate.get('archive_bytes'))
+    if archive_size:
+        release.append(archive_size)
+    if release:
+        facts['Release'] = ' · '.join(release)
+
+    retention = int(settings(database)['backup_retention_days'])
+    return {
+        'state': 'upgraded',
+        'provider': attempt['candidate_provider'],
+        'detail': (
+            'ComicVine identity, archive, page coverage, and resolution '
+            'checks passed.'
+        ),
+        'facts': facts,
+        'next_step': (
+            'Rollback backup retained for up to %s days.' % retention
+            if attempt['backup_path']
+            else 'Replacement installed and re-audited in its final location.'
+        ),
+        'user_action': 'No action needed.',
+    }
+
+
 def record_archive_quality(path, issueid, comicid=None, database=None, extra=None):
     """Immediately add an accepted archive to the duplicate/quality inventory."""
     database = ensure_schema(database)

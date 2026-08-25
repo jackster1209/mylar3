@@ -191,6 +191,10 @@ def _notify_action_needed(item, detail):
         issue=item.get('issuenumber'),
         issueid=issueid,
         detail=detail,
+        next_step=(
+            'The issue remains Wanted while Mylar continues with other work; '
+            'inspect its current provider routes.'
+        ),
     )
 
 

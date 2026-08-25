@@ -565,14 +565,28 @@ Last reviewed against upstream `nightly`: **2026-08-07**
     library.
   - `PING ME` means automation needs intervention and includes the exact
     IssueID to provide to an agent.
+- Operational messages use consistent **Problem/Result**, **Next**, and **You**
+  fields, name the actual GetComics download route when known, and reserve
+  `PING ME` for work that really needs investigation. A final validation
+  failure that already queued another candidate is reported as `RETRYING`, not
+  as a contradictory intervention alert.
+- Verified quality replacements use a distinct `UPGRADED` result with the
+  measured before/after tier and page dimensions, page-count comparison,
+  selected release variant, actual archive size, and rollback-retention state.
+  Routine automatic upgrade misses and measured rejections remain quiet.
 - A 15-minute watchdog sends one action alert for DDL jobs or currently
   `Snatched` issues/annuals that have made no progress for two hours. Historical
   snatch records for removed, Archived, Wanted, or Downloaded issues are never
   actionable and are ignored. Alerts are deduplicated within the running
   process.
 - Successful imports arriving within 45 seconds are summarized in one `READY`
-  message. Pack imports use the same batching path, so automatic recovery cannot
-  produce bursts of per-issue queue and completion notices.
+  message. Upgrade completions use the same batching path and mixed batches
+  identify imports versus replacements. Pack summaries retain their issue range
+  and count, so automatic recovery cannot produce bursts of per-issue queue and
+  completion notices.
+- Telegram requests have bounded connection/read timeouts, never include the bot
+  token in HTTP failure logs, and prefer the complete text over a cover image
+  when Telegram's shorter caption limit would hide useful details.
 
 ## Post-processing and metadata
 

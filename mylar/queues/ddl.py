@@ -1363,7 +1363,8 @@ def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
         issue=(item.get('comicinfo') or [{}])[0].get('IssueNumber'),
         issueid=item.get('issueid'),
         provider='DDL / GetComics',
-        detail='all mirrors for this release failed; queued a fresh provider search',
+        detail='All mirrors for this release failed.',
+        next_step='A fresh provider search has already been queued.',
     )
     search_queue.queue_next_wanted(
         item['comicid'],
@@ -1457,6 +1458,10 @@ def audit_stuck_downloads(max_age_minutes=120):
             issueid=item['issueid'],
             detail='%s has not advanced since %s'
             % (item['status'], item['updated_date']),
+            next_step=(
+                'No progress was recorded for %s minutes; inspect the live '
+                'download and provider route.' % max_age_minutes
+            ),
         )
         _STUCK_ALERTED.add(key)
     _STUCK_ALERTED.intersection_update(current)

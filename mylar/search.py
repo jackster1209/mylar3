@@ -4154,7 +4154,8 @@ def notify_snatch(
                 issue=IssueNumber,
                 issueid=issueid,
                 provider=nzbprov,
-                detail='accepted by the provider and queued for download/import',
+                detail='Provider accepted the release; download/import is pending.',
+                next_step='Mylar will download, validate, and import it.',
             )
         else:
             logger.info(
