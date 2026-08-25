@@ -230,6 +230,58 @@ def test_ddl_pack_notifications_are_collapsed_to_one_summary():
     assert processor.deferred_notifications == []
 
 
+def test_ddl_pack_notification_summarizes_shared_issue_metadata():
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    processor.deferred_notifications = [
+        {
+            'series': 'Fables',
+            'issue': '#41',
+            'issueid': '41',
+            'annchk': 'no',
+            'module': '[POST-PROCESSING]',
+            'issue_notification': {
+                'published_date': '2005-11-01',
+                'facts': {
+                    'Issue title': 'The Dark Ages',
+                    'Publisher': 'DC Comics · Vertigo',
+                    'Volume': '2002 series',
+                    'Published': 'Nov 1, 2005',
+                    'Format': 'Print',
+                },
+            },
+        },
+        {
+            'series': 'Fables',
+            'issue': '#42',
+            'issueid': '42',
+            'annchk': 'no',
+            'module': '[POST-PROCESSING]',
+            'issue_notification': {
+                'published_date': '2005-12-01',
+                'facts': {
+                    'Issue title': 'Arabian Nights',
+                    'Publisher': 'DC Comics · Vertigo',
+                    'Volume': '2002 series',
+                    'Published': 'Dec 1, 2005',
+                    'Format': 'Print',
+                },
+            },
+        },
+    ]
+    sent = []
+    processor.sendnotify = lambda *args, **kwargs: sent.append((args, kwargs))
+
+    processor._flush_deferred_notifications()
+
+    facts = sent[0][1]['notification_context']['facts']
+    assert facts == {
+        'Publisher': 'DC Comics · Vertigo',
+        'Volume': '2002 series',
+        'Format': 'Print',
+        'Published': 'Nov 1, 2005 → Dec 1, 2005',
+    }
+
+
 def test_quality_notification_enrichment_cannot_fail_a_completed_import(
     monkeypatch,
 ):

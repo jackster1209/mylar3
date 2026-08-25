@@ -782,6 +782,10 @@ class PostProcessor(object):
             item.get('quality_notification') for item in notifications
             if item.get('quality_notification')
         ]
+        issue_contexts = [
+            item.get('issue_notification') for item in notifications
+            if item.get('issue_notification')
+        ]
         notification_context = None
         if len(notifications) == 1 and quality_notifications:
             notification_context = quality_notifications[0]
@@ -802,6 +806,34 @@ class PostProcessor(object):
                 'facts': {'Verified upgrades': len(quality_notifications)},
                 'user_action': 'No action needed.',
             }
+        if len(notifications) > 1 and issue_contexts:
+            pack_facts = {}
+            for label in ('Publisher', 'Volume', 'Format'):
+                values = {
+                    context.get('facts', {}).get(label)
+                    for context in issue_contexts
+                    if context.get('facts', {}).get(label)
+                }
+                if len(values) == 1:
+                    pack_facts[label] = values.pop()
+            published = sorted(
+                (
+                    context.get('published_date'),
+                    context.get('facts', {}).get('Published'),
+                )
+                for context in issue_contexts
+                if context.get('published_date')
+                and context.get('facts', {}).get('Published')
+            )
+            if published:
+                pack_facts['Published'] = published[0][1]
+                if published[-1][0] != published[0][0]:
+                    pack_facts['Published'] += ' → %s' % published[-1][1]
+            if pack_facts:
+                notification_context = dict(notification_context or {})
+                facts = dict(pack_facts)
+                facts.update(notification_context.get('facts') or {})
+                notification_context['facts'] = facts
         self.sendnotify(
             first['series'],
             None,
@@ -809,6 +841,7 @@ class PostProcessor(object):
             first['annchk'],
             first['module'],
             None,
+            issueid=(first.get('issueid') if len(notifications) == 1 else None),
             summary=summary,
             notification_context=notification_context,
         )
@@ -4559,6 +4592,9 @@ class PostProcessor(object):
                         'quality_notification': getattr(
                             self, 'quality_notifications', {}
                         ).pop(str(issueid), None),
+                        'issue_notification': (
+                            notifiers.issue_notification_context(issueid, myDB)
+                        ),
                     }
                 )
             else:

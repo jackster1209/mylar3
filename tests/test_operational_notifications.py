@@ -1,10 +1,122 @@
 import base64
+import sqlite3
+from types import SimpleNamespace
 from unittest import mock
 
 from mylar import notifiers
 from mylar import helpers
 from mylar.queues import ddl
 from mylar.queues import search as search_queue
+
+
+def _query_result(row):
+    result = mock.Mock()
+    result.fetchone.return_value = row
+    return result
+
+
+def test_issue_notification_context_uses_canonical_issue_metadata():
+    database = mock.Mock()
+    database.selectone.return_value = _query_result({
+        'SeriesName': 'Y: The Last Man',
+        'IssueNumber': '26',
+        'IssueName': "Hero's Journey",
+        'ReleaseDate': '2004-09-01',
+        'DigitalDate': '0000-00-00',
+        'IssueDate': '2004-11-01',
+        'SeriesYear': '2002',
+        'Publisher': 'DC Comics',
+        'PublisherImprint': None,
+        'ComicVersion': None,
+        'SeriesType': 'Print',
+        'ReleaseName': None,
+        'RecordType': 'Issue',
+    })
+
+    context = notifiers.issue_notification_context('101003', database)
+
+    assert context['series'] == 'Y: The Last Man'
+    assert context['year'] == '2002'
+    assert context['issue'] == '26'
+    assert context['published_date'] == '2004-09-01'
+    assert context['facts'] == {
+        'Issue title': "Hero's Journey",
+        'Publisher': 'DC Comics',
+        'Volume': '2002 series',
+        'Published': 'Sep 1, 2004',
+        'Format': 'Print',
+    }
+
+
+def test_issue_notification_context_identifies_annual_release():
+    database = mock.Mock()
+    database.selectone.side_effect = [
+        _query_result(None),
+        _query_result({
+            'SeriesName': 'X-Men Annual',
+            'IssueNumber': '1',
+            'IssueName': 'Shattershot, Part 1',
+            'ReleaseDate': '1992-07-22',
+            'DigitalDate': '0000-00-00',
+            'IssueDate': '1992-07-01',
+            'SeriesYear': '1991',
+            'Publisher': 'Marvel',
+            'PublisherImprint': None,
+            'ComicVersion': 'v2',
+            'SeriesType': 'Print',
+            'ReleaseName': 'X-Men Annual',
+            'RecordType': 'Annual',
+        }),
+    ]
+
+    context = notifiers.issue_notification_context('90584', database)
+
+    assert context['series'] == 'X-Men Annual'
+    assert context['facts']['Volume'] == '1991 series · v2'
+    assert context['facts']['Format'] == 'Annual'
+
+
+def test_issue_notification_context_queries_real_mylar_table_shape():
+    connection = sqlite3.connect(':memory:')
+    connection.row_factory = sqlite3.Row
+    connection.executescript(
+        """
+        CREATE TABLE comics(
+          ComicID TEXT PRIMARY KEY, ComicName TEXT, ComicYear TEXT,
+          ComicPublisher TEXT, PublisherImprint TEXT, ComicVersion TEXT,
+          Type TEXT);
+        CREATE TABLE issues(
+          IssueID TEXT PRIMARY KEY, ComicID TEXT, ComicName TEXT,
+          Issue_Number TEXT, IssueName TEXT, ReleaseDate TEXT,
+          DigitalDate TEXT, IssueDate TEXT);
+        CREATE TABLE annuals(
+          IssueID TEXT PRIMARY KEY, ComicID TEXT, ComicName TEXT,
+          ReleaseComicName TEXT, Issue_Number TEXT, IssueName TEXT,
+          ReleaseDate TEXT, DigitalDate TEXT, IssueDate TEXT, Deleted INTEGER);
+        INSERT INTO comics VALUES(
+          'comic-1', 'Example', '2024', 'DC Comics', 'Black Label', 'v2',
+          'Print');
+        INSERT INTO issues VALUES(
+          'issue-1', 'comic-1', 'Example', '7', 'The Regular Story',
+          '2026-08-20', '0000-00-00', '2026-10-01');
+        INSERT INTO annuals VALUES(
+          'annual-1', 'comic-1', 'Example', 'Example Special', '1',
+          'The Special Story', '2026-08-24', '0000-00-00', '2026-10-01', 0);
+        """
+    )
+
+    class Database:
+        @staticmethod
+        def selectone(query, args):
+            return connection.execute(query, args)
+
+    regular = notifiers.issue_notification_context('issue-1', Database())
+    annual = notifiers.issue_notification_context('annual-1', Database())
+
+    assert regular['facts']['Publisher'] == 'DC Comics · Black Label'
+    assert regular['facts']['Format'] == 'Print'
+    assert annual['series'] == 'Example Special'
+    assert annual['facts']['Format'] == 'Special'
 
 
 def test_queued_message_says_download_has_not_finished():
@@ -99,8 +211,8 @@ def test_ready_batch_summarizes_multiple_imports():
     ])
 
     assert 'READY — 2 issues added' in message
-    assert '• ✓ Example Comic #4' in message
-    assert '• ✓ Another Comic #7' in message
+    assert '• ✓ Example Comic (2026) #4' in message
+    assert '• ✓ Another Comic (2025) #7' in message
     assert 'No action needed' in message
 
 
@@ -111,13 +223,69 @@ def test_ready_batch_identifies_mixed_imports_and_upgrades():
             'state': 'upgraded',
             'series': 'Older Comic',
             'issue': '9',
-            'facts': {'Quality': 'Low 900×1350 → High 1600×2400'},
+            'facts': {
+                'Issue title': 'The Better Copy',
+                'Quality': 'Low 900×1350 → High 1600×2400',
+                'Published': 'Aug 24, 2026',
+            },
         },
     ])
 
     assert 'MYLAR — 2 verified library updates' in message
     assert '• ✓ New Comic #1' in message
-    assert '• ⬆ Older Comic #9 — Low 900×1350 → High 1600×2400' in message
+    assert (
+        '• ⬆ Older Comic #9 — The Better Copy · '
+        'Low 900×1350 → High 1600×2400 · Aug 24, 2026'
+    ) in message
+
+
+def test_notify_operational_merges_canonical_identity_with_result_facts(
+    monkeypatch,
+):
+    sent = []
+    monkeypatch.setattr(
+        notifiers.mylar,
+        'CONFIG',
+        SimpleNamespace(TELEGRAM_ENABLED=True),
+    )
+    monkeypatch.setattr(
+        notifiers,
+        'issue_notification_context',
+        lambda issueid: {
+            'series': 'Y: The Last Man',
+            'year': '2002',
+            'issue': '26',
+            'facts': {
+                'Issue title': "Hero's Journey",
+                'Publisher': 'DC Comics',
+                'Published': 'Sep 1, 2004',
+            },
+        },
+    )
+
+    class Telegram:
+        @staticmethod
+        def notify(message, imageFile=None):
+            sent.append(message)
+            return True
+
+    monkeypatch.setattr(notifiers, 'TELEGRAM', Telegram)
+
+    assert notifiers.notify_operational(
+        'upgraded',
+        'Wrong fallback title',
+        year='2004',
+        issue='99',
+        issueid='101003',
+        facts={'Quality': 'Low → High'},
+    )
+
+    assert 'Y: The Last Man (2002) #26' in sent[0]
+    assert "Issue title: Hero's Journey" in sent[0]
+    assert 'Publisher: DC Comics' in sent[0]
+    assert 'Published: Sep 1, 2004' in sent[0]
+    assert 'Quality: Low → High' in sent[0]
+    assert 'Wrong fallback title' not in sent[0]
 
 
 def test_telegram_delivery_is_bounded_uses_timeout_and_never_logs_token(

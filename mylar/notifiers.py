@@ -88,6 +88,169 @@ def _telegram_log_text(value, token=None, limit=500):
     return value[:limit]
 
 
+def _notification_value(value):
+    """Return a useful metadata value, excluding Mylar's empty sentinels."""
+    value = _notification_text(value)
+    if value.casefold() in {
+        '', 'none', 'null', 'unknown', 'n/a', '0000', '0000-00-00',
+    }:
+        return None
+    return value
+
+
+def _notification_row_value(row, key):
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def _notification_date(value):
+    value = _notification_value(value)
+    if not value:
+        return None
+    try:
+        parsed = datetime.strptime(value, '%Y-%m-%d')
+    except (TypeError, ValueError):
+        return value
+    return parsed.strftime('%b %d, %Y').replace(' 0', ' ')
+
+
+def issue_notification_context(issueid, database=None):
+    """Look up canonical issue identity and owner-useful metadata best-effort."""
+    issueid = _notification_value(issueid)
+    if not issueid:
+        return {}
+    if database is None:
+        try:
+            from mylar import db
+            database = db.DBConnection()
+        except Exception as error:
+            logger.fdebug(
+                '[NOTIFICATION] Issue context unavailable for IssueID %s: %s'
+                % (issueid, error)
+            )
+            return {}
+
+    queries = (
+        (
+            "SELECT COALESCE(NULLIF(i.ComicName,''),c.ComicName) SeriesName, "
+            "i.Issue_Number IssueNumber,i.IssueName IssueName,"
+            "i.ReleaseDate ReleaseDate,i.DigitalDate DigitalDate,"
+            "i.IssueDate IssueDate,c.ComicYear SeriesYear,"
+            "c.ComicPublisher Publisher,c.PublisherImprint PublisherImprint,"
+            "c.ComicVersion ComicVersion,c.Type SeriesType,"
+            "NULL ReleaseName,'Issue' RecordType FROM issues i "
+            "LEFT JOIN comics c ON c.ComicID=i.ComicID WHERE i.IssueID=?"
+        ),
+        (
+            "SELECT COALESCE(NULLIF(a.ReleaseComicName,''),"
+            "NULLIF(a.ComicName,''),c.ComicName) SeriesName,"
+            "a.Issue_Number IssueNumber,a.IssueName IssueName,"
+            "a.ReleaseDate ReleaseDate,a.DigitalDate DigitalDate,"
+            "a.IssueDate IssueDate,c.ComicYear SeriesYear,"
+            "c.ComicPublisher Publisher,c.PublisherImprint PublisherImprint,"
+            "c.ComicVersion ComicVersion,c.Type SeriesType,"
+            "a.ReleaseComicName ReleaseName,'Annual' RecordType "
+            "FROM annuals a LEFT JOIN comics c ON c.ComicID=a.ComicID "
+            "WHERE a.IssueID=? AND (a.Deleted IS NULL OR a.Deleted=0)"
+        ),
+    )
+    row = None
+    query_error = None
+    for query in queries:
+        try:
+            result = database.selectone(query, [issueid])
+            row = result.fetchone() if result is not None else None
+        except Exception as error:
+            query_error = error
+            continue
+        if row is not None:
+            break
+    if row is None:
+        if query_error is not None:
+            logger.fdebug(
+                '[NOTIFICATION] Issue context unavailable for IssueID %s: %s'
+                % (issueid, query_error)
+            )
+        return {}
+
+    series = _notification_value(_notification_row_value(row, 'SeriesName'))
+    issue_number = _notification_value(
+        _notification_row_value(row, 'IssueNumber')
+    )
+    series_year = _notification_value(
+        _notification_row_value(row, 'SeriesYear')
+    )
+    facts = {}
+    issue_name = _notification_value(_notification_row_value(row, 'IssueName'))
+    if issue_name and (not series or issue_name.casefold() != series.casefold()):
+        facts['Issue title'] = issue_name
+
+    publisher = _notification_value(
+        _notification_row_value(row, 'Publisher')
+    )
+    imprint = _notification_value(
+        _notification_row_value(row, 'PublisherImprint')
+    )
+    if imprint and (not publisher or imprint.casefold() != publisher.casefold()):
+        publisher = ' · '.join(value for value in (publisher, imprint) if value)
+    if publisher:
+        facts['Publisher'] = publisher
+
+    volume = []
+    if series_year:
+        volume.append('%s series' % series_year)
+    comic_version = _notification_value(
+        _notification_row_value(row, 'ComicVersion')
+    )
+    if comic_version:
+        volume.append(comic_version)
+    if volume:
+        facts['Volume'] = ' · '.join(volume)
+
+    published_date = None
+    for field in ('ReleaseDate', 'DigitalDate', 'IssueDate'):
+        candidate = _notification_value(_notification_row_value(row, field))
+        if candidate:
+            published_date = candidate
+            facts['Published'] = _notification_date(candidate)
+            break
+
+    record_type = _notification_value(
+        _notification_row_value(row, 'RecordType')
+    )
+    release_name = _notification_value(
+        _notification_row_value(row, 'ReleaseName')
+    )
+    formats = []
+    if record_type == 'Annual':
+        normalized_release = (release_name or '').casefold()
+        if 'biannual' in normalized_release or 'bi-annual' in normalized_release:
+            formats.append('Biannual')
+        elif 'special' in normalized_release:
+            formats.append('Special')
+        else:
+            formats.append('Annual')
+    series_type = _notification_value(
+        _notification_row_value(row, 'SeriesType')
+    )
+    if series_type and (
+        series_type.casefold() != 'print' or not formats
+    ):
+        formats.append(series_type)
+    if formats:
+        facts['Format'] = ' · '.join(formats)
+
+    return {
+        'series': series,
+        'year': series_year,
+        'issue': issue_number,
+        'published_date': published_date,
+        'facts': facts,
+    }
+
+
 def operational_message(
     state,
     series,
@@ -178,13 +341,21 @@ def _ready_batch_message(items):
     for item in visible:
         prefix = '⬆' if item.get('state') == 'upgraded' else '✓'
         title = _notification_title(
-            item.get('series'), issue=item.get('issue')
+            item.get('series'), item.get('year'), item.get('issue')
         )
         facts = dict(_notification_facts(item.get('facts')))
-        quality = facts.get('Quality')
+        details = [
+            facts.get(label)
+            for label in ('Issue title', 'Quality', 'Published')
+            if facts.get(label)
+        ]
         lines.append(
             '• %s %s%s'
-            % (prefix, title, ' — %s' % quality if quality else '')
+            % (
+                prefix,
+                title,
+                ' — %s' % ' · '.join(details) if details else '',
+            )
         )
     if len(items) > len(visible):
         lines.append('• …and %s more' % (len(items) - len(visible)))
@@ -244,17 +415,21 @@ def notify_operational(
     """Send an operational Telegram update when that channel is enabled."""
     if not mylar.CONFIG.TELEGRAM_ENABLED:
         return False
+    issue_context = issue_notification_context(issueid)
+    metadata_facts = dict(issue_context.get('facts') or {})
+    for label, value in _notification_facts(facts):
+        metadata_facts[label] = value
     values = {
         'state': state,
-        'series': series,
-        'year': year,
-        'issue': issue,
+        'series': issue_context.get('series') or series,
+        'year': issue_context.get('year') or year,
+        'issue': issue_context.get('issue') or issue,
         'issueid': issueid,
         'provider': provider,
         'detail': detail,
         'next_step': next_step,
         'user_action': user_action,
-        'facts': facts,
+        'facts': metadata_facts or None,
     }
     if state in ('ready', 'upgraded') and batch:
         return _queue_ready_notification(values, imageFile=imageFile)

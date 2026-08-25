@@ -570,6 +570,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   `PING ME` for work that really needs investigation. A final validation
   failure that already queued another candidate is reported as `RETRYING`, not
   as a contradictory intervention alert.
+- IssueID-backed alerts use the library database as the canonical identity:
+  series and issue number, volume year/version, issue title, publisher/imprint,
+  publication date, and print/digital or annual/special format. Multi-issue
+  completion batches keep titles and dates on each compact line, while pack
+  summaries retain their common publisher/volume/format and publication span.
 - Verified quality replacements use a distinct `UPGRADED` result with the
   measured before/after tier and page dimensions, page-count comparison,
   selected release variant, actual archive size, and rollback-retention state.
