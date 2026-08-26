@@ -1131,7 +1131,9 @@ def test_cached_pack_lookup_uses_tmp_filename_and_prefers_issue_manifest(
     assert cached['link'] == 'https://example/full'
 
 
-def test_cached_pack_fans_out_to_open_issue_slots(tmp_path, monkeypatch):
+def test_cached_pack_fans_out_without_requeueing_rejected_sibling(
+    tmp_path, monkeypatch
+):
     database = Database()
     quality.ensure_schema(database)
     database.action(
@@ -1144,11 +1146,11 @@ def test_cached_pack_fans_out_to_open_issue_slots(tmp_path, monkeypatch):
         "INSERT INTO comics VALUES('10',?,'Example','2024','Print')",
         [str(tmp_path)],
     )
-    candidate_url = 'https://getcomics.org/example-1-3/'
+    candidate_url = 'https://getcomics.org/example-1-4/'
     cache_root = tmp_path / 'cache'
-    extraction = cache_root / 'Example 01-03[__old__]'
+    extraction = cache_root / 'Example 01-04[__old__]'
     extraction.mkdir(parents=True)
-    for issue in (1, 2, 3):
+    for issue in (1, 2, 3, 4):
         (extraction / ('Example #%03d.cbz' % issue)).write_bytes(b'candidate')
         baseline = tmp_path / ('example-%s.cbz' % issue)
         baseline.write_bytes(('baseline-%s' % issue).encode())
@@ -1160,7 +1162,7 @@ def test_cached_pack_fans_out_to_open_issue_slots(tmp_path, monkeypatch):
                 'scan_status': 'ok', 'upgrade_action': 'upgrade_first',
                 'available_count': 1, 'automation_status': 'available',
                 'candidate_provider': 'DDL(GetComics)',
-                'candidate_title': 'Example #1 - 3 (2024)',
+                'candidate_title': 'Example #1 - 4 (2024)',
                 'candidate_url': candidate_url,
             },
             {'path': str(baseline)},
@@ -1177,11 +1179,21 @@ def test_cached_pack_fans_out_to_open_issue_slots(tmp_path, monkeypatch):
         'comicid,link,status,updated_date,mainlink,issues,site,pack,link_type) '
         'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)',
         [
-            'source', 'Example #1 - 3', '2024', 'Example 01-03.zip',
+            'source', 'Example #1 - 4', '2024', 'Example 01-04.zip',
             extraction.name + '.zip', '1', '10', 'https://example/full',
-            'Completed', quality._now(), candidate_url.rstrip('/'), '#1 - 3',
+            'Completed', quality._now(), candidate_url.rstrip('/'), '#1 - 4',
             'DDL(GetComics)', 'GC-Pixel',
         ],
+    )
+    cache_key = quality._pack_cache_key(
+        candidate_url, candidate_url.rstrip('/'), extraction.name
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_release_key,baseline_path,reason,created_at,finished_at) "
+        "VALUES('2','rejected',?,?,'/comics/example-2.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [candidate_url, cache_key, quality._now(), quality._now()],
     )
     queued = []
     monkeypatch.setattr(quality.mylar, 'DATA_DIR', str(tmp_path))
@@ -1194,17 +1206,17 @@ def test_cached_pack_fans_out_to_open_issue_slots(tmp_path, monkeypatch):
     monkeypatch.setattr(quality, '_rearm_exhausted_getcomics', lambda *a: 0)
     monkeypatch.setattr(quality, '_pack_release_matches', lambda *a, **k: True)
 
-    result = quality.queue_upgrade('1', database, batch_limit=3)
+    result = quality.queue_upgrade('1', database, batch_limit=4)
 
     assert result['queued_count'] == 3
     assert len(result['attempt_ids']) == 3
-    assert [item['issueid'] for item in queued] == ['1', '2', '3']
+    assert [item['issueid'] for item in queued] == ['1', '3', '4']
     assert len(database.select(
         "SELECT 1 FROM ddl_info WHERE ID LIKE 'quality-cache-%'"
     )) == 3
     assert database.selectone(
         "SELECT issues FROM ddl_info WHERE ID LIKE 'quality-cache-%' LIMIT 1"
-    ).fetchone()['issues'] == '#1 - 3'
+    ).fetchone()['issues'] == '#1 - 4'
     database.action(
         "UPDATE quality_upgrade_attempts SET state='completed',finished_at=? "
         'WHERE id=?',
@@ -1673,6 +1685,74 @@ def test_cached_pack_does_not_bypass_measured_rejection(monkeypatch):
     )
 
     assert quality.automatic_candidates(database, 3) == []
+
+
+def test_same_cached_manifest_does_not_repeat_pre_variant_rejection(
+    monkeypatch,
+):
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://getcomics.info/?p=49819'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '8', 'ComicID': '10', 'issue_number': '8',
+            'present': 1, 'available_count': 1,
+            'automation_status': 'rejected',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+            'candidate_url': candidate_url,
+        },
+        {'path': '/comics/8.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_release_key,baseline_path,reason,created_at,finished_at) "
+        "VALUES('8','rejected',?,'full-pack-cache','/comics/8.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+    monkeypatch.setattr(
+        quality, '_cached_pack_extraction',
+        lambda *args: {
+            'path': '/cache/full-pack', 'cache_key': 'full-pack-cache'
+        },
+    )
+
+    assert quality.automatic_candidates(database, 3) == []
+
+
+def test_new_cached_manifest_bypasses_old_measured_rejection(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://getcomics.info/?p=49819'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '8', 'ComicID': '10', 'issue_number': '8',
+            'present': 1, 'available_count': 1,
+            'automation_status': 'rejected',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+            'candidate_url': candidate_url,
+        },
+        {'path': '/comics/8.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_release_key,baseline_path,reason,created_at,finished_at) "
+        "VALUES('8','rejected',?,'old-extras-cache','/comics/8.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+    monkeypatch.setattr(
+        quality, '_cached_pack_extraction',
+        lambda *args: {
+            'path': '/cache/full-pack', 'cache_key': 'new-full-pack-cache'
+        },
+    )
+
+    assert [row['IssueID'] for row in quality.automatic_candidates(
+        database, 3
+    )] == ['8']
 
 
 def test_cached_pack_does_not_repeat_missing_member_failure(monkeypatch):
@@ -2702,6 +2782,23 @@ def test_pack_observation_suppresses_pre_variant_member_retry():
         "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
         "baseline_path,reason,created_at,finished_at) "
         "VALUES('123','rejected',?,'/comics/2.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+
+    suppressed = quality._recent_candidate_attempts(database, '123', 24)
+
+    assert candidate_url in suppressed
+
+
+def test_cached_release_key_suppresses_first_pre_variant_retry():
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://example/series-1-20'
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_release_key,baseline_path,reason,created_at,finished_at) "
+        "VALUES('123','rejected',?,'full-pack-cache','/comics/2.cbz',"
         "'candidate is not measurably higher resolution',?,?)",
         [candidate_url, quality._now(), quality._now()],
     )

@@ -643,7 +643,7 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
     measured_rejection_cutoff = now - datetime.timedelta(days=30)
     rows = database.select(
         "SELECT candidate_url,candidate_variant,candidate_options_json,"
-        "state,reason,finished_at "
+        "candidate_release_key,state,reason,finished_at "
         "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
         "('rejected','download_failed','not_available','completed','rolled_back',"
         "'available','live_unhandled','temporary','paths_available',"
@@ -671,6 +671,7 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
         if (
             not attempt['candidate_variant']
             and not attempt['candidate_options_json']
+            and not attempt['candidate_release_key']
             and candidate_url not in observed_release_urls
         ):
             pre_variant_counts[candidate_url] = (
@@ -741,6 +742,45 @@ def _recent_cached_content_failure(
             attempt['reason'] or ''
         ):
             continue
+        finished = _parse_timestamp(attempt['finished_at'])
+        if finished is None or finished >= cutoff:
+            return True
+    return False
+
+
+def _recent_cached_release_attempt(
+    database, issueid, candidate_url, cache_key, cooldown_hours
+):
+    """Cool down only attempts against this immutable cached extraction."""
+    if not cache_key:
+        return False
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ordinary_cutoff = now - datetime.timedelta(
+        hours=max(24, int(cooldown_hours))
+    )
+    measured_rejection_cutoff = now - datetime.timedelta(days=30)
+    rows = database.select(
+        "SELECT state,reason,finished_at FROM quality_upgrade_attempts WHERE "
+        "IssueID=? AND RTRIM(candidate_url,'/')=? "
+        "AND candidate_release_key=? AND state IN "
+        "('rejected','download_failed','not_available','completed',"
+        "'rolled_back','available','live_unhandled','temporary',"
+        "'paths_available','paths_advertised') ORDER BY id DESC",
+        [
+            str(issueid), str(candidate_url or '').rstrip('/'),
+            str(cache_key),
+        ],
+    )
+    for attempt in rows:
+        cutoff = ordinary_cutoff
+        if (
+            attempt['state'] == 'rejected'
+            and any(
+                marker in str(attempt['reason'] or '')
+                for marker in MEASURED_REJECTION_MARKERS
+            )
+        ):
+            cutoff = measured_rejection_cutoff
         finished = _parse_timestamp(attempt['finished_at'])
         if finished is None or finished >= cutoff:
             return True
@@ -1693,6 +1733,11 @@ def queue_upgrade(issueid, database=None, batch_limit=None):
             if _recent_cached_content_failure(
                 database, sibling_id, row['candidate_url'],
                 cached_pack['cache_key'],
+            ):
+                continue
+            if _recent_cached_release_attempt(
+                database, sibling_id, row['candidate_url'],
+                cached_pack['cache_key'], config['candidate_retry_hours'],
             ):
                 continue
             sibling_attempt = None
@@ -3037,20 +3082,31 @@ def automatic_candidates(database=None, limit=3):
             database, row['IssueID'], candidate_url
         )
         if candidate_url in suppressed:
-            if _recent_measured_rejection(
-                database, row['IssueID'], candidate_url
-            ):
-                continue
             cached_pack = _cached_pack_extraction(
                 database, candidate_url, row['issue_number']
             )
-            if cached_pack and _recent_cached_content_failure(
-                database, row['IssueID'], candidate_url,
-                cached_pack['cache_key'],
-            ):
-                continue
-            if not recovery and not cached_pack:
-                continue
+            if cached_pack:
+                cache_key = cached_pack.get('cache_key')
+                if _recent_cached_content_failure(
+                    database, row['IssueID'], candidate_url, cache_key,
+                ):
+                    continue
+                if _recent_cached_release_attempt(
+                    database, row['IssueID'], candidate_url, cache_key,
+                    retry_hours,
+                ):
+                    continue
+                if not cache_key and _recent_measured_rejection(
+                    database, row['IssueID'], candidate_url
+                ):
+                    continue
+            else:
+                if _recent_measured_rejection(
+                    database, row['IssueID'], candidate_url
+                ):
+                    continue
+                if not recovery:
+                    continue
         elif row['automation_status'] == 'cooldown':
             prior = database.selectone(
                 'SELECT 1 FROM quality_upgrade_attempts WHERE IssueID=? '

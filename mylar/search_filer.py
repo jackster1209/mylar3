@@ -410,7 +410,7 @@ class search_check(object):
             entry.get('site') == 'DDL(GetComics)'
             and not self._ddl_annual_marker_matches(entry, ComicName)
         ):
-            logger.info(
+            logger.fdebug(
                 '[DDL-ANNUAL-SAFETY] Refusing ordinary-series candidate for '
                 'annual search %s: %s',
                 ComicName,

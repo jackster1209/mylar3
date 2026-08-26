@@ -297,7 +297,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   hit fans out across every open upgrade slot for safely covered sibling
   IssueIDs; each sibling still gets its own checksum-verified rollback backup,
   ComicVine identity check, archive audit, page gate, and measured-resolution
-  decision. A failed member match no longer deletes the pack immediately and
+  decision. A terminal result cools down that exact immutable cache identity
+  before refill or sibling fan-out can select it again; a newly downloaded
+  full manifest on the same release page remains independently eligible. A
+  failed member match no longer deletes the pack immediately and
   forces the next issue to download the same multi-gigabyte archive again;
   normal drain pruning removes it after the release has no eligible work left.
 - Startup post-processing recovery binds a completed DDL row to the active
