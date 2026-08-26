@@ -10,6 +10,7 @@ import mylar
 from mylar import getcomics
 from mylar import helpers
 from mylar import provider_catalog
+from mylar import quality
 from mylar import search_filer
 
 
@@ -421,6 +422,22 @@ def test_quality_upgrade_does_not_fall_through_to_unrelated_page_section():
 
     assert variant == 'normal'
     assert selected == verified_issue
+
+
+@pytest.mark.unit
+def test_quality_upgrade_filters_proven_wrong_content_paths(monkeypatch):
+    downloads = [
+        {'links': 'https://example/extras', 'site': 'pixeldrain'},
+        {'links': 'https://example/full', 'site': 'pixeldrain'},
+    ]
+    monkeypatch.setattr(
+        quality, 'candidate_path_rejected',
+        lambda candidate_url, wrapper_url: wrapper_url.endswith('/extras'),
+    )
+
+    assert getcomics._without_rejected_quality_paths(
+        downloads, 'https://getcomics.org/example/'
+    ) == [downloads[1]]
 
 
 @pytest.mark.unit

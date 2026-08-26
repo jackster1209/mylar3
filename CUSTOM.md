@@ -266,11 +266,12 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   If verified cleanup removes a comic after the scan's initial path snapshot,
   the vanished path is skipped as absent instead of aborting the inventory.
   Compare-release candidates are included by default, and automatic upgrades
-  are opt-in with a configurable concurrency limit. Candidate retry cooldown is a
-  separate setting (24 hours by default), so failed mirrors can be reconsidered
-  daily without rescanning ten thousand local archives. Existing databases add
-  that setting before the startup default row is inserted, avoiding a partial
-  schema migration on first deployment.
+  are opt-in with a configurable concurrency limit (12 in this fork by default).
+  Candidate retry cooldown is a separate setting (24 hours by default), so
+  failed mirrors can be reconsidered daily without rescanning ten thousand
+  local archives. Existing databases add that setting before the startup
+  default row is inserted, avoiding a partial schema migration on first
+  deployment.
 - Every automatic upgrade checksum-verifies a private backup before search.
   Pack results are disabled unless discovery has validated the pack or a
   candidate-less deep provider search still needs to inspect legacy aggregate
@@ -286,10 +287,16 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   cover variants and scanner-credit pages; unknown extra pages still count, so
   the collected-edition safety bound remains intact.
 - Extracted multi-file quality packs remain cached while the automatic drain
-  advances through other eligible issues from the same release. A failed
-  member match no longer deletes the pack immediately and forces the next
-  issue to download the same multi-gigabyte archive again; normal drain
-  pruning removes it after the release has no eligible work left.
+  advances through other eligible issues from the same release. Cache lookup
+  honors the downloader's actual `tmp_filename`, ranks complete issue manifests
+  ahead of explicit extras archives, and creates a dedicated durable cache row
+  before the shared downloader row can be rebound to another issue. One cache
+  hit fans out across every open upgrade slot for safely covered sibling
+  IssueIDs; each sibling still gets its own checksum-verified rollback backup,
+  ComicVine identity check, archive audit, page gate, and measured-resolution
+  decision. A failed member match no longer deletes the pack immediately and
+  forces the next issue to download the same multi-gigabyte archive again;
+  normal drain pruning removes it after the release has no eligible work left.
 - Startup post-processing recovery binds a completed DDL row to the active
   quality attempt's exact candidate page. An older completed download for the
   same IssueID can no longer race the interrupted active release, reject the
@@ -302,6 +309,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   provider slow-trickle responses that keep the socket alive indefinitely
   without advancing the on-disk partial; the normal resumable mirror retry
   preserves every verified byte already written.
+- The direct-download worker pool is bounded from one through four with
+  `MYLAR_DDL_WORKERS`; this fork's deployment uses four so independent release
+  downloads can progress together while per-host pacing and cooldowns remain
+  enforced.
 - Large resumable downloads from the GetComics `comicfiles.ru` CDN fetch eight
   bounded ranges concurrently by default, configurable from one through eight
   with `MYLAR_CDN_SEGMENTS`. Each range is verified in a private temporary file
@@ -379,10 +390,13 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   external route remains, and vanished page links are retired on recheck.
   Merely visible native buttons remain `advertised` until an actual selection
   or download proves them; they are not presented as verified availability.
-- A cached pack that post-processing proved does not contain the requested
-  issue observes the normal retry cooldown even when another mirror remains
-  merely advertised, temporarily unavailable, or otherwise unverified. The
-  quality drain cannot requeue the same known-missing cache every five seconds.
+- A cached pack failure is scoped to that exact persisted manifest, so a later
+  complete pack can recover an issue that previously hit the page's extras
+  archive. When the full downloaded manifest is explicitly an extras/covers/
+  script pack and contains no standard issue archives, its release section is
+  marked `content_mismatch` for every sibling IssueID. All mirrors from that
+  proven wrong-content section are then excluded while a distinct full-issue
+  section remains eligible.
 - Candidate paths retain their exact release-section identity and resolve each
   button's size from its nearest metadata block, including malformed nested
   GetComics markup. If one split-pack section is exhausted, an untried mirror
@@ -397,8 +411,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   candidate retry interval, while a recently checked TeraBox route is
   immediately rechecked once when persisted CLI authorization makes it native.
 - Automatic upgrading is a continuous bounded drain rather than a daily quota.
-  A one-minute scheduler keeps the configured number of upgrades in flight and
-  refills open slots until no eligible candidate remains. A terminal success,
+  A one-minute scheduler keeps up to 12 upgrades in flight by default and
+  refills open slots until no eligible candidate remains. Cached packs fill a
+  whole open-slot wave at once instead of advancing one issue per scheduler
+  pass. A terminal success,
   rejection, or provider failure also requests an immediate durable refill;
   the minute schedule remains the missed-event fallback.
   Automatic refills yield while any primary issue or annual remains `Wanted`
@@ -419,12 +435,14 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Quality discovery also considers bounded issue-run packs when no exact issue
   page exists. It ignores TPBs, omnibuses, collections, books, ambiguous
   ranges, mismatched years, and mismatched volumes; shared packs are processed
-  one issue at a time. A full-series pack labeled only with the series' start
-  year may cover later publication years when the exact series, volume, and
-  requested issue range all agree; both discovery and final search filtering
-  preserve and apply that rule through final mirror selection. The pack path admits only the requested Downloaded issue
-  and retains the existing exact-member, watched-range, ComicVine identity,
-  page-count, and measured-resolution gates before replacement.
+  in bounded waves from one retained extraction. A full-series pack labeled
+  only with the series' start year may cover later publication years when the
+  exact series, volume, and requested issue range all agree; both discovery and
+  final search filtering preserve and apply that rule through final mirror
+  selection. Each issue-specific post-processing job admits only its requested
+  Downloaded issue and retains the existing exact-member, watched-range,
+  ComicVine identity, page-count, and measured-resolution gates before
+  replacement.
   Once every exact issue page is cooling down, discovery falls through to a
   matching bounded pack instead of allowing the exhausted exact page to hide
   it. When an automatic drain wave reaches zero active candidates, it

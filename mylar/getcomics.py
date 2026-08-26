@@ -1977,6 +1977,17 @@ def _known_quality_candidate_links(issueid, mainlink, series):
     return links
 
 
+def _without_rejected_quality_paths(downloads, candidate_url):
+    """Remove paths whose exact archive section proved to be wrong content."""
+    from mylar import quality
+    return [
+        item for item in downloads
+        if not quality.candidate_path_rejected(
+            candidate_url, item.get('links')
+        )
+    ]
+
+
 def _getcomics_candidate_identity(candidate):
     """Return a stable identity for redirects whose encrypted URL rotates."""
     if not candidate:
@@ -6509,9 +6520,25 @@ class GC(object):
                cntr +=1
 
         wanted_preferred_variant = None
+        if quality_upgrade:
+            unsuppressed_links = _without_rejected_quality_paths(
+                tmp_links, mainlink
+            )
+            if len(unsuppressed_links) != len(tmp_links):
+                logger.info(
+                    '[QUALITY-UPGRADE] Suppressed %s proven wrong-content '
+                    'release path(s) on %s.',
+                    len(tmp_links) - len(unsuppressed_links), mainlink,
+                )
+            tmp_links = unsuppressed_links
+            tmp_sites = [item['site_type'] for item in tmp_links]
+            site_position = {
+                item['site_type']: position
+                for position, item in enumerate(tmp_links)
+            }
         if quality_upgrade and pack is not True:
-            original_links = tmp_links
             from mylar import quality
+            original_links = tmp_links
             tmp_links, required_variant = _quality_upgrade_downloads(
                 tmp_links,
                 allow_ai_upscaled=quality.ai_upscaled_allowed(self.issueid),
