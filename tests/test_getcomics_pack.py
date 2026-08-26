@@ -961,6 +961,48 @@ def test_catalog_result_handles_provider_year_inside_annual_title(monkeypatch):
 
 
 @pytest.mark.unit
+def test_catalog_annual_skips_newer_ordinary_series_issue(monkeypatch):
+    annual_url = (
+        'https://getcomics.org/dc/'
+        'detective-comics-2026-annual-1-2026/'
+    )
+    monkeypatch.setattr(
+        provider_catalog,
+        'get_getcomics_candidates',
+        lambda year: [
+            {
+                'source_url': (
+                    'https://getcomics.org/dc/detective-comics-1112-2026/'
+                ),
+                'title': 'Detective Comics #1112 (2026)',
+                'published_date': '2026-08-26',
+                'category': 'dc',
+            },
+            {
+                'source_url': annual_url,
+                'title': 'Detective Comics 2026 Annual #1 (2026)',
+                'published_date': '2026-07-31',
+                'category': 'dc',
+            },
+        ],
+    )
+    client = object.__new__(getcomics.GC)
+    client.url = 'https://getcomics.org'
+    client.query = {
+        'comicname': 'Detective Comics 2026 Annual',
+        'issue': '1',
+        'year': '2026',
+    }
+    client.oneoff = False
+    client.title_oneoff = False
+    client.pack_receipts = []
+
+    results = list(client.catalog_results({'booktype': 'Print'}))
+
+    assert [result['link'] for result in results] == [annual_url]
+
+
+@pytest.mark.unit
 def test_catalog_result_restores_decimal_punctuation_in_legacy_slug(
     monkeypatch,
 ):

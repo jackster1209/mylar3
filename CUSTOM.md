@@ -228,7 +228,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   title. GetComics matching accepts the narrowly bounded publisher form that
   places the exact release year immediately beside `Annual` and probes that
   predictable URL, while exact issue/year verification and collection
-  rejection remain mandatory.
+  rejection remain mandatory. A GetComics annual candidate must itself contain
+  an explicit `Annual` marker, preventing a newer four-digit regular issue such
+  as `#1112` from being reinterpreted as an unnumbered annual's publication
+  year.
 - The custom image is published only after the complete regression suite passes.
 
 ## Collection quality and upgrades

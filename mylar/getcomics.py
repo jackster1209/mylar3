@@ -4608,6 +4608,18 @@ class GC(object):
             url = str(candidate['source_url'] or '')
             if urllib.parse.urlparse(url).netloc.lower() != expected_host:
                 continue
+            if (
+                re.search(
+                    r'\bannuals?\b',
+                    str(self.query.get('comicname') or ''),
+                    re.IGNORECASE,
+                )
+                and not re.search(r'\bannuals?\b', title, re.IGNORECASE)
+            ):
+                # The normal-series catalog often contains a newer four-digit
+                # issue (for example #1112) beside annual #1.  Do not feed it
+                # into the legacy annual-year compatibility matcher.
+                continue
             pack_info = _oneoff_alias_result(
                 title,
                 self.query,

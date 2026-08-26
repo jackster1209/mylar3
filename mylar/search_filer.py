@@ -152,6 +152,25 @@ class search_check(object):
             return None
 
     @staticmethod
+    def _ddl_annual_marker_matches(entry, comic_name):
+        """Keep ordinary four-digit issue numbers out of annual searches.
+
+        The legacy annual matcher treats a parsed four-digit number as a
+        possible publication year for an unnumbered annual.  That is useful
+        for labels such as ``Superman Annual 2013``, but it also made a normal
+        issue such as ``Detective Comics #1112`` look like annual #1.  A DDL
+        candidate for an explicitly named annual must advertise the annual
+        itself before that compatibility rule is allowed to run.
+        """
+        if not re.search(r'\bannuals?\b', str(comic_name or ''), re.IGNORECASE):
+            return True
+        labels = ' '.join(
+            str(entry.get(field) or '')
+            for field in ('title', 'filename', 'series')
+        )
+        return bool(re.search(r'\bannuals?\b', labels, re.IGNORECASE))
+
+    @staticmethod
     def _ignored_search_words(title, ignored_words):
         """Return configured reject terms that match the release title.
 
@@ -384,6 +403,18 @@ class search_check(object):
             logger.fdebug(
                 '[DDL-PACKS] Automatic GetComics pack downloads are disabled. '
                 'Ignoring %s.' % entry.get('filename', entry.get('title'))
+            )
+            return None
+
+        if (
+            entry.get('site') == 'DDL(GetComics)'
+            and not self._ddl_annual_marker_matches(entry, ComicName)
+        ):
+            logger.info(
+                '[DDL-ANNUAL-SAFETY] Refusing ordinary-series candidate for '
+                'annual search %s: %s',
+                ComicName,
+                entry.get('title', entry.get('filename')),
             )
             return None
 
