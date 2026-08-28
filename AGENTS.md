@@ -37,6 +37,15 @@ Development is sporadic and should optimize for a clean, resumable burst:
    image builds bounded; the tested ARM64 CI artifact is authoritative.
 5. End with a concise handoff and preserve unrelated pre-existing files.
 
+## Acquisition Change Routing
+
+Before changing queue, provider, downloader, post-processing, quality-upgrade,
+or acquisition-schema behavior, read
+[`docs/acquisition-architecture.md`](docs/acquisition-architecture.md). Use its
+module-to-test table for focused iteration. Update the map in the same coherent
+batch whenever stage ownership, durable state, safety invariants, or focused
+test routing changes.
+
 ## Required Completion Workflow
 
 For every coherent batch that changes this repository:

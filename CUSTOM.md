@@ -1051,6 +1051,10 @@ is available.
 
 ## Verification
 
+The concise acquisition state map, ownership boundaries, invariants, and
+module-to-focused-test routing live in
+[`docs/acquisition-architecture.md`](docs/acquisition-architecture.md).
+
 GetComics regression cases are prioritized from issues currently marked Wanted
 or Missing in the deployed Mylar database. Keep representative coverage for
 high-impact series plus volume collisions, punctuation, decimal issues, issue
