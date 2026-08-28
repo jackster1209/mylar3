@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from PIL import Image
 
 import mylar
-from mylar import quality, search
+from mylar import quality, schema_migrations, search
 from mylar.queues import search as search_queue
 
 
@@ -70,7 +70,7 @@ def test_startup_backfill_separates_catalog_and_resolved_candidate_urls():
         (resolved_url, None, json.dumps({'candidate_url': catalog_url})),
     )
 
-    assert mylar._backfill_quality_candidate_urls(connection.cursor()) == 1
+    assert schema_migrations._backfill_quality_candidate_urls(connection) == 1
     assert connection.execute(
         'SELECT candidate_url,candidate_resolved_url '
         'FROM quality_upgrade_attempts WHERE id=1'

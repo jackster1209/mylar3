@@ -962,6 +962,15 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   ephemeral retention, and consistent online-backup snapshots. Maintenance can
   checkpoint and compact reclaimable pages during an operator-chosen quiet
   window.
+- Fork-owned schema changes use a contiguous, checksum-verified migration
+  ledger. A pending migration runs once inside `BEGIN IMMEDIATE`, records its
+  version in the same transaction, and must pass `PRAGMA quick_check` before it
+  commits. Existing databases receive a verified pre-migration SQLite backup
+  when a backup location is configured. Unknown versions, ledger gaps, edited
+  migration history, backup failures, and migration exceptions fail startup
+  closed instead of leaving the service on a partially understood schema.
+  Migration 1 adopts the existing fork runtime tables; future migrations must
+  be appended rather than changing an applied migration.
 - Bounded in-memory route and normalized SQL telemetry identifies slow paths
   without persisting request parameters. A daily leased maintenance job flushes
   aggregates, prunes expired cache/telemetry, performs `quick_check`, recovers
@@ -970,9 +979,15 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   library instead of repeating the same newest files. It also
   analyzes/checkpoints the database and creates a verified rotating SQLite
   backup.
-- End-to-end acquisition fixtures and route performance budgets cover numbered
-  annuals, stable job ownership, provider outcomes, final validation, cached
-  Pull List rendering, and asynchronous Search behavior.
+- A deterministic acquisition harness runs the real durable search queue,
+  provider handoff, range-capable remote-ZIP downloader, post-processing, final
+  validation, and library publication without public network traffic. It covers
+  an ordinary Wanted issue, an accepted resolution upgrade with a verified
+  rollback copy, a wrong-identity replacement rejected before publication, and
+  cached-pack fan-out that imports every tracked member in one batch. Additional
+  end-to-end fixtures and route performance budgets cover numbered annuals,
+  stable job ownership, provider outcomes, cached Pull List rendering, and
+  asynchronous Search behavior.
 - Fault-injection coverage exercises stale and delayed leases, orphaned DDL
   snatches, active/completed-download safety boundaries, expired provider
   cooldowns, real HTTP 429 responses, clean-session recovery, and host-isolated
@@ -1046,6 +1061,12 @@ Run the focused regression suite with:
 
 ```bash
 .venv/bin/python -m pytest -q tests/test_provider_catalog.py tests/test_getcomics_pack.py tests/test_search_filer.py
+```
+
+Run the acquisition and schema safety gates directly with:
+
+```bash
+PYTHONPATH=lib .venv/bin/python -m pytest -q tests/test_acquisition_e2e.py tests/test_schema_migrations.py
 ```
 
 The fork adds focused regression coverage for DDL hosts and queues, pack
