@@ -1030,6 +1030,53 @@ def _comic_year(database, comicid):
     return row['ComicYear'] if row else None
 
 
+def _trusted_release_page_owners(database):
+    """Map proven exact-member pages to their single watched ComicID.
+
+    Sitemap titles can omit a pack's publication years, making identically
+    named volumes look interchangeable. Two distinct completed exact-member
+    acquisitions are durable evidence for one watched run. Mixed-owner pages
+    remain unrestricted because crossover and multi-volume packs are valid.
+    """
+    try:
+        rows = database.select(
+            "SELECT RTRIM(mainlink,'/') source_url,comicid,"
+            'COUNT(DISTINCT issueid) evidence FROM ddl_info WHERE '
+            "status='Completed' AND mainlink IS NOT NULL AND comicid IS NOT "
+            "NULL AND TRIM(comicid)<>'' AND issueid IS NOT NULL AND "
+            "TRIM(issueid)<>'' AND link_type IN "
+            "('GC-RemoteZip','GC-CachedPack') GROUP BY "
+            "RTRIM(mainlink,'/'),comicid"
+        )
+    except Exception:
+        return {}
+    owners = {}
+    for row in rows:
+        source_url = str(row['source_url'] or '').rstrip('/')
+        if not source_url:
+            continue
+        owners.setdefault(source_url, {})[str(row['comicid'])] = int(
+            row['evidence'] or 0
+        )
+    return {
+        source_url: next(iter(evidence))
+        for source_url, evidence in owners.items()
+        if len(evidence) == 1 and next(iter(evidence.values())) >= 2
+    }
+
+
+def _release_page_spans_multiple_volumes(title, source_url):
+    labels = ' '.join(_pack_title_labels(title, source_url))
+    volumes = {
+        match.group(1)
+        for match in re.finditer(
+            r'\b(?:vol(?:ume)?|v)[\s-]*([0-9]+)\b', labels,
+            re.IGNORECASE,
+        )
+    }
+    return len(volumes) > 1
+
+
 def _issue_match_years(database, issueid, fallback=None):
     """Return authoritative cover and release years for one tracked issue."""
     years = {str(fallback or '')[:4]}
@@ -2066,6 +2113,7 @@ def discover_candidates(database=None):
     )
     available = 0
     checked = _now()
+    trusted_page_owners = _trusted_release_page_owners(database)
     seen_issueids = set()
     checked_count = 0
     for row in rows:
@@ -2105,6 +2153,20 @@ def discover_candidates(database=None):
         if tokens:
             query = 'SELECT provider,source_url,title,published_date FROM provider_catalog WHERE ' + ' AND '.join('normalized_title LIKE ?' for _ in tokens) + ' ORDER BY published_date DESC LIMIT 1250'
             candidates = database.select(query, ['%%%s%%' % token for token in tokens])
+        owned_candidates = []
+        for item in candidates:
+            source_url = str(item['source_url'] or '').rstrip('/')
+            owner = trusted_page_owners.get(source_url)
+            if (
+                owner
+                and owner != str(row['ComicID'])
+                and not _release_page_spans_multiple_volumes(
+                    item['title'], source_url
+                )
+            ):
+                continue
+            owned_candidates.append(item)
+        candidates = owned_candidates
         match_years = _issue_match_years(database, issueid, row['year'])
         exact_matches = [
             item for item in candidates

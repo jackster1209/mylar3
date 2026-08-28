@@ -937,6 +937,68 @@ def test_discovery_uses_bounded_pack_when_exact_issue_is_absent():
     assert row['automation_status'] == 'available'
 
 
+def test_discovery_rejects_pack_proven_to_belong_to_another_volume():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(mainlink TEXT,status TEXT,comicid TEXT,'
+        'issueid TEXT,link_type TEXT)'
+    )
+    database.action(
+        "INSERT INTO comics VALUES('old','/comics/wolverine-1988',"
+        "'Wolverine','1988','Print')"
+    )
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': 'old-1', 'ComicID': 'old', 'series': 'Wolverine',
+            'issue_number': '1', 'year': '1988', 'present': 1,
+            'scan_status': 'ok', 'upgrade_action': 'upgrade_first',
+        },
+        {'path': '/comics/wolverine-1988-1.cbz'},
+    )
+    source_url = (
+        'https://getcomics.org/marvel/wolverine-vol-3-1-90-annuals/'
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics',?,"
+        "'wolverine vol 3 1 90 annuals',"
+        "'wolverine vol 3 1 90 annuals','2019-08-09')",
+        [source_url],
+    )
+    for issueid in ('new-1', 'new-2'):
+        database.action(
+            "INSERT INTO ddl_info VALUES(?,'Completed','new',?,"
+            "'GC-RemoteZip')",
+            [source_url, issueid],
+        )
+
+    result = quality.discover_candidates(database)
+    row = database.selectone(
+        'SELECT candidate_url,automation_status FROM library_quality'
+    ).fetchone()
+
+    assert quality._trusted_release_page_owners(database) == {
+        source_url.rstrip('/'): 'new'
+    }
+    assert not quality._release_page_spans_multiple_volumes(
+        'wolverine vol 3 1 90 annuals', source_url
+    )
+    assert quality._release_page_spans_multiple_volumes(
+        'Example v1 1-10 + v2 1-5',
+        'https://getcomics.org/example-v1-1-10-v2-1-5/',
+    )
+    assert result['available'] == 0
+    assert row['candidate_url'] is None
+    assert row['automation_status'] == 'not_available'
+    database.action(
+        "INSERT INTO ddl_info VALUES(?,'Completed','crossover','cross-1',"
+        "'GC-RemoteZip')",
+        [source_url],
+    )
+    assert quality._trusted_release_page_owners(database) == {}
+
+
 def test_queue_upgrade_enables_only_a_matched_quality_pack(
     tmp_path, monkeypatch
 ):

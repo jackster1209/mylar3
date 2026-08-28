@@ -124,6 +124,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Pack year validation uses the requested issue's own publication date rather
   than any issue in an overlapping-number series, preventing an archive ending
   in 2003 from matching a different Wolverine volume that began in 2003.
+  When a sitemap title omits years, two distinct completed exact members bind
+  that release page to its proven watched ComicID; explicit multi-volume pages
+  and pages with mixed ownership evidence remain unrestricted.
   Expected non-overlapping search candidates are logged as informational
   filtering rather than runtime warnings. Required GetComics request-throttle
   waits are likewise informational because they indicate healthy rate limiting,
