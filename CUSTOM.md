@@ -415,7 +415,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   series despite containing otherwise valid comics. All mirrors from that
   proven wrong-content section are excluded while a distinct full-issue
   section remains eligible, and the same cached bytes cannot trigger an
-  immediate redownload loop.
+  immediate redownload loop. Legacy path rows created before section IDs also
+  inherit the mismatch when their advertised byte size matches; differently
+  sized legacy packs and distinct modern sections remain eligible.
 - Candidate paths retain their exact release-section identity and resolve each
   button's size from its nearest metadata block, including malformed nested
   GetComics markup. If one split-pack section is exhausted, an untried mirror
@@ -526,7 +528,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   active upgrade still references its candidate URL, but only after any
   unmatched unique content has been verified in `Pack Extras`.
 - TeraBox paths become native only when the pinned official TeraBox CLI and its
-  persisted local authorization are present. CLI 1.1.0's advertised `--config`
+  persisted, unexpired local authorization are present. A config whose
+  `expires_at` is already past is treated as external until it is refreshed,
+  preventing every upgrade from retrying a known-expired token before normal
+  mirrors. CLI 1.1.0's advertised `--config`
   flag does not control its credential store, so Mylar isolates the vendor
   `terabox/config.json` layout by setting a private `HOME` and
   `XDG_CONFIG_HOME` for every subprocess. Mylar resolves only allowlisted

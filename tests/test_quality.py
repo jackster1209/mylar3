@@ -2135,6 +2135,8 @@ def test_non_issue_pack_suppression_applies_to_sibling_release_section():
     candidate_url = 'https://getcomics.org/example-extras/'
     extra_a = 'https://example/extras-a'
     extra_b = 'https://example/extras-b'
+    legacy_same = 'https://example/legacy-same-size'
+    legacy_other = 'https://example/legacy-other-size'
     full = 'https://example/full'
     cursor = database.action(
         "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
@@ -2155,10 +2157,23 @@ def test_non_issue_pack_suppression_applies_to_sibling_release_section():
             [{
                 'wrapper_url': wrapper, 'release_section': 'extras',
                 'native_supported': True, 'availability_state': 'live',
-                'link_type': 'GC-Pixel',
+                'link_type': 'GC-Pixel', 'size': '100 MB',
             }],
             database,
         )
+    quality.record_candidate_paths(
+        '3', candidate_url,
+        [{
+            'wrapper_url': legacy_same, 'release_section': None,
+            'native_supported': True, 'availability_state': 'live',
+            'link_type': 'GC-Mirror', 'size': '100 MB',
+        }, {
+            'wrapper_url': legacy_other, 'release_section': None,
+            'native_supported': True, 'availability_state': 'live',
+            'link_type': 'GC-Mirror', 'size': '200 MB',
+        }],
+        database,
+    )
     quality.record_candidate_paths(
         '2', candidate_url,
         [{
@@ -2182,9 +2197,70 @@ def test_non_issue_pack_suppression_applies_to_sibling_release_section():
     }
     assert states[extra_a] == 'content_mismatch'
     assert states[extra_b] == 'content_mismatch'
+    assert states[legacy_same] == 'content_mismatch'
+    assert states[legacy_other] == 'untried'
     assert states[full] == 'untried'
     assert quality.candidate_path_rejected(candidate_url, extra_b, database)
     assert not quality.candidate_path_rejected(candidate_url, full, database)
+
+
+def test_non_issue_pack_suppression_rotates_legacy_same_size_wrappers():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT UNIQUE,issueid TEXT,status TEXT,'
+        'mainlink TEXT,link TEXT)'
+    )
+    candidate_url = 'https://getcomics.org/legacy-pack/'
+    selected = 'https://example/legacy-selected'
+    sibling = 'https://example/legacy-sibling'
+    different = 'https://example/legacy-different'
+    cursor = database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_resolved_url,baseline_path,created_at) VALUES("
+        "'1','snatched',?,?,'/comics/1.cbz',?)",
+        [candidate_url, candidate_url.rstrip('/'), quality._now()],
+    )
+    database.action(
+        'INSERT INTO ddl_info VALUES(?,?,?,?,?)',
+        [
+            'quality-cache-%s' % cursor.lastrowid, '1', 'Completed',
+            candidate_url.rstrip('/'), selected,
+        ],
+    )
+    quality.record_candidate_paths(
+        '1', candidate_url,
+        [
+            {
+                'wrapper_url': selected, 'size': '396 MB',
+                'native_supported': True, 'availability_state': 'live',
+            },
+            {
+                'wrapper_url': sibling, 'size': '396 MB',
+                'native_supported': True, 'availability_state': 'live',
+            },
+            {
+                'wrapper_url': different, 'size': '400 MB',
+                'native_supported': True, 'availability_state': 'live',
+            },
+        ],
+        database,
+    )
+
+    assert quality.download_failed(
+        '1', 'post-processing found no matching issue', database,
+        reject_pack_content=True,
+    )
+
+    states = {
+        row['wrapper_url']: row['download_state']
+        for row in database.select(
+            'SELECT wrapper_url,download_state FROM quality_candidate_paths'
+        )
+    }
+    assert states[selected] == 'content_mismatch'
+    assert states[sibling] == 'content_mismatch'
+    assert states[different] == 'untried'
 
 
 def test_discovery_clears_inactive_and_storyarc_candidate_metadata():

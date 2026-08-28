@@ -2007,7 +2007,7 @@ class PostProcessor(object):
                                     cs['ComicID'],
                                     issuechk,
                                 ):
-                                    logger.warn(
+                                    logger.info(
                                         '%s[ISSUE-VERIFY][ANCHORED DDL] Ignoring filename year %s '
                                         'for the unique ComicID %s issue #%s match.',
                                         module,
@@ -2174,7 +2174,7 @@ class PostProcessor(object):
                                         cs['ComicID'],
                                         issuechk,
                                     ):
-                                        logger.warn(
+                                        logger.info(
                                             '%s[ISSUE-VERIFY][ANCHORED DDL] Ignoring filename year %s '
                                             'for the unique ComicID %s issue #%s match.',
                                             module,

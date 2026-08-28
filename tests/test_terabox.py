@@ -76,6 +76,38 @@ class Session:
         return RedirectResponse(status_code=200)
 
 
+def test_configured_rejects_expired_persisted_login(tmp_path, monkeypatch):
+    executable = tmp_path / 'terabox'
+    executable.write_text('stub')
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps({
+        'auth': {'access_token': 'secret', 'expires_at': 100},
+    }))
+    monkeypatch.setattr(terabox, 'cli_path', lambda: str(executable))
+    monkeypatch.setattr(terabox, 'config_path', lambda: str(config))
+    monkeypatch.setattr(terabox.time, 'time', lambda: 200)
+
+    assert not terabox.configured()
+
+    config.write_text(json.dumps({
+        'auth': {'access_token': 'secret', 'expires_at': 400},
+    }))
+    assert terabox.configured()
+
+
+def test_configured_accepts_legacy_login_without_expiry(
+    tmp_path, monkeypatch
+):
+    executable = tmp_path / 'terabox'
+    executable.write_text('stub')
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps({'auth': {'access_token': 'secret'}}))
+    monkeypatch.setattr(terabox, 'cli_path', lambda: str(executable))
+    monkeypatch.setattr(terabox, 'config_path', lambda: str(config))
+
+    assert terabox.configured()
+
+
 def _archive_bytes(path):
     with zipfile.ZipFile(path, 'w') as archive:
         archive.writestr('001.jpg', b'not-an-image-but-a-valid-zip-member')

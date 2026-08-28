@@ -2577,7 +2577,7 @@ def _reject_non_issue_pack_path(
     candidate_url = str(attempt['candidate_url'] or '').rstrip('/')
     wrapper_key = _candidate_path_key(wrapper_url)
     selected = database.selectone(
-        'SELECT release_section FROM quality_candidate_paths WHERE '
+        'SELECT release_section,candidate_bytes FROM quality_candidate_paths WHERE '
         'candidate_url=? AND wrapper_key=? ORDER BY id DESC LIMIT 1',
         [candidate_url, wrapper_key],
     ).fetchone()
@@ -2589,8 +2589,27 @@ def _reject_non_issue_pack_path(
     where = 'candidate_url=? AND wrapper_key=?'
     args.append(wrapper_key)
     if selected and selected['release_section']:
-        where = 'candidate_url=? AND release_section=?'
-        args[-1] = selected['release_section']
+        if selected['candidate_bytes']:
+            where = (
+                'candidate_url=? AND (release_section=? OR '
+                '(release_section IS NULL AND candidate_bytes=?))'
+            )
+            args[-1:] = [
+                selected['release_section'], selected['candidate_bytes'],
+            ]
+        else:
+            where = 'candidate_url=? AND release_section=?'
+            args[-1] = selected['release_section']
+    elif selected and selected['candidate_bytes']:
+        # Rows recorded before release-section identities were introduced can
+        # still be rotated wrappers for the exact same advertised archive.
+        # Suppress only equally sized legacy rows; distinct modern sections
+        # and differently sized packs remain eligible.
+        where = (
+            'candidate_url=? AND release_section IS NULL '
+            'AND candidate_bytes=?'
+        )
+        args[-1:] = [selected['candidate_bytes']]
     result = database.action(
         "UPDATE quality_candidate_paths SET download_state='content_mismatch',"
         'reason=?,attempted_at=? WHERE %s' % where,
@@ -2904,7 +2923,7 @@ def download_failed(
     elif state == 'paths_advertised':
         final_reason += '; another GetComics path remains advertised but unverified'
     if suppressed_paths:
-        final_reason += '; non-issue release path suppressed for sibling upgrades'
+        final_reason += '; mismatched release path suppressed for sibling upgrades'
     database.action(
         'UPDATE quality_upgrade_attempts SET state=?,reason=?,finished_at=? WHERE id=?',
         [state, final_reason, _now(), attempt['id']],

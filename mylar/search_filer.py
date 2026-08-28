@@ -536,7 +536,7 @@ class search_check(object):
                         try:
                             comsize_b = enclosures[0]['length']
                         except (IndexError, KeyError, TypeError):
-                            logger.warn(
+                            logger.info(
                                 '[SEARCH-PARSER] Unable to determine the size '
                                 'for %s (%s). Continuing without a size check.'
                                 % (entry.get('title', entry), err)

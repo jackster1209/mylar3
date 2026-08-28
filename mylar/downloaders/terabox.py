@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -61,8 +62,19 @@ def cli_path():
 
 
 def configured():
-    """Return whether the official CLI and a persisted login are present."""
-    return bool(cli_path() and os.path.isfile(config_path()))
+    """Return whether the official CLI has a non-expired persisted login."""
+    if not cli_path() or not os.path.isfile(config_path()):
+        return False
+    try:
+        with open(config_path(), 'r', encoding='utf-8') as handle:
+            expires_at = json.load(handle).get('auth', {}).get('expires_at')
+        if expires_at is not None and float(expires_at) <= time.time() + 60:
+            return False
+    except (OSError, TypeError, ValueError, AttributeError):
+        # Preserve compatibility with legacy CLI config layouts. The command
+        # boundary still fails closed if their authorization is unusable.
+        pass
+    return True
 
 
 def _safe_share_url(url):

@@ -1039,7 +1039,7 @@ def _transition_to_snatched(myDB, table, issueid):
     return cursor.rowcount == 1
 
 
-def foundsearch(ComicID, IssueID, mode=None, down=None, provider=None, SARC=None, IssueArcID=None, module=None, hash=None, crc=None, comicname=None, issuenumber=None, pullinfo=None):
+def foundsearch(ComicID, IssueID, mode=None, down=None, provider=None, SARC=None, IssueArcID=None, module=None, hash=None, crc=None, comicname=None, issuenumber=None, pullinfo=None, quality_upgrade=False):
     # When doing a Force Search (Wanted tab), the resulting search calls this to update.
 
     # this is all redudant code that forceRescan already does.
@@ -1051,6 +1051,13 @@ def foundsearch(ComicID, IssueID, mode=None, down=None, provider=None, SARC=None
         module = ''
     module += '[UPDATER]'
 
+    if quality_upgrade:
+        logger.info(
+            '[QUALITY-UPGRADE] Keeping IssueID %s in its current library '
+            'state while the replacement is validated.',
+            IssueID,
+        )
+        return True
     myDB = db.DBConnection()
     modcomicname = False
 

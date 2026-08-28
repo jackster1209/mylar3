@@ -33,6 +33,22 @@ def test_terminal_issue_cannot_regress_to_snatched(monkeypatch):
     assert database.selectone('SELECT Status FROM issues').fetchone()['Status'] == 'Downloaded'
 
 
+def test_quality_upgrade_does_not_attempt_library_status_transition(
+    monkeypatch
+):
+    class NoDatabaseAccess:
+        def selectone(self, *args, **kwargs):
+            raise AssertionError('quality transition must not read issue state')
+
+    monkeypatch.setattr(
+        updater.db, 'DBConnection', lambda: NoDatabaseAccess()
+    )
+
+    assert updater.foundsearch(
+        'comic', 'issue', provider='DDL(GetComics)', quality_upgrade=True
+    )
+
+
 def test_annual_transition_rejects_regular_issue_id(monkeypatch):
     class MissingAnnualDatabase:
         def selectone(self, query, args=None):
