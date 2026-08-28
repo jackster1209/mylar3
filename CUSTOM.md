@@ -316,7 +316,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   attempt, and leave its real download orphaned. It also ignores historical
   completed rows while another row for that IssueID is queued or downloading,
   so a resumable partial ZIP is never mistaken for a completed pack and
-  extracted before its downloader restarts.
+  extracted before its downloader restarts. A recovered multi-file quality
+  pack is indexed once and only its one unambiguous tracked member is sent to
+  post-processing. If the member is absent, recovery closes the attempt as a
+  content mismatch instead of traversing every archive in the pack.
 - Bounded direct downloads write 64 KiB chunks and reject a connection that
   transfers less than 1 MiB in a 30-second progress window. This detects
   provider slow-trickle responses that keep the socket alive indefinitely
@@ -405,11 +408,14 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   or download proves them; they are not presented as verified availability.
 - A cached pack failure is scoped to that exact persisted manifest, so a later
   complete pack can recover an issue that previously hit the page's extras
-  archive. When the full downloaded manifest is explicitly an extras/covers/
-  script pack and contains no standard issue archives, its release section is
-  marked `content_mismatch` for every sibling IssueID. All mirrors from that
-  proven wrong-content section are then excluded while a distinct full-issue
-  section remains eligible.
+  archive. Whenever post-processing finds no match for the requested tracked
+  issue, the downloaded manifest identity is attached to the terminal attempt
+  and its exact release section is marked `content_mismatch` for every sibling
+  IssueID. This also catches a provider button that downloads a different
+  series despite containing otherwise valid comics. All mirrors from that
+  proven wrong-content section are excluded while a distinct full-issue
+  section remains eligible, and the same cached bytes cannot trigger an
+  immediate redownload loop.
 - Candidate paths retain their exact release-section identity and resolve each
   button's size from its nearest metadata block, including malformed nested
   GetComics markup. If one split-pack section is exhausted, an untried mirror
@@ -498,7 +504,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   downloaded and definitively rejected by measured quality or identity gates
   remains suppressed for the normal monthly recheck window. The same applies
   when post-processing proves the cached extraction contains no matching
-  member, preventing that content failure from becoming a rapid retry loop.
+  member: its manifest identity prevents that content failure from becoming a
+  rapid retry loop while a genuinely different pack remains eligible.
 - Quality upgrade searches consume their already-validated GetComics candidate
   page before any year-scoped catalog lookup or provider search. This keeps
   later-published complete runs from being missed by the issue year and avoids

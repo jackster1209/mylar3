@@ -1286,6 +1286,77 @@ def _cached_pack_member(cached_pack, row):
     return None
 
 
+def _active_pack_context(issueid, extraction, database):
+    """Index one active upgrade pack and bind the attempt to its contents."""
+    attempt = active_upgrade(issueid, database)
+    if not attempt:
+        return None
+    try:
+        manifest = _pack_manifest(extraction, database)
+    except (OSError, ValueError):
+        return None
+    if not manifest or not manifest['archive_count']:
+        return None
+    cache_key = _pack_cache_key(
+        attempt['candidate_url'], attempt['candidate_resolved_url'],
+        Path(extraction).name, manifest['content_key'],
+    )
+    database.action(
+        'UPDATE quality_upgrade_attempts SET candidate_release_key=? '
+        'WHERE id=?',
+        [cache_key, attempt['id']],
+    )
+    return {
+        'attempt': attempt,
+        'cache_key': cache_key,
+        'manifest': manifest,
+        'path': str(Path(extraction).resolve()),
+    }
+
+
+def recovered_pack_member(extraction, issueid, database=None):
+    """Resolve exactly one member before startup recovery scans a large pack.
+
+    ``None`` means the path is not an applicable active quality pack. A result
+    with ``matched=False`` is a proven content mismatch and must not fall back
+    to traversing the entire extraction.
+    """
+    database = ensure_schema(database)
+    context = _active_pack_context(issueid, extraction, database)
+    if context is None:
+        return None
+    row = _quality_issue_row(database, issueid)
+    if row is None:
+        return None
+    cached_pack = {
+        'path': context['path'],
+        'members': context['manifest']['members'],
+    }
+    member = _cached_pack_member(cached_pack, row)
+    if member is None:
+        return {
+            'matched': False,
+            'archive_count': context['manifest']['archive_count'],
+            'cache_key': context['cache_key'],
+        }
+    member_path = Path(context['path'], member['relative_path']).resolve()
+    pack_path = Path(context['path']).resolve()
+    if pack_path not in member_path.parents or not member_path.is_file():
+        return {
+            'matched': False,
+            'archive_count': context['manifest']['archive_count'],
+            'cache_key': context['cache_key'],
+        }
+    return {
+        'matched': True,
+        'archive_count': context['manifest']['archive_count'],
+        'cache_key': context['cache_key'],
+        'contained_item': member['relative_path'],
+        'nzb_name': member_path.name,
+        'nzb_folder': str(member_path.parent),
+    }
+
+
 def _cached_pack_extractions(database, candidate_url, issue_number=None):
     """Return safe completed extractions previously fetched for this page."""
     if not candidate_url or not getattr(mylar.CONFIG, 'DDL_LOCATION', None):
@@ -2474,7 +2545,7 @@ def candidate_path_rejected(candidate_url, wrapper_url, database=None):
 def _reject_non_issue_pack_path(
     issueid, attempt, database, download_id=None
 ):
-    """Suppress a proven non-issue archive for every sibling issue on the page."""
+    """Suppress a proven content mismatch for every sibling on the release."""
     source = None
     try:
         if download_id:
@@ -2511,7 +2582,7 @@ def _reject_non_issue_pack_path(
         [candidate_url, wrapper_key],
     ).fetchone()
     reason = (
-        'downloaded manifest contains no standard issue archives; '
+        'downloaded archive did not contain the requested tracked issue; '
         'release path suppressed for sibling upgrades'
     )
     args = [reason, _now(), candidate_url]
@@ -2528,7 +2599,7 @@ def _reject_non_issue_pack_path(
     count = max(0, int(getattr(result, 'rowcount', 0)))
     if count:
         logger.info(
-            '[QUALITY-UPGRADE] Suppressed non-issue pack path for %s sibling '
+            '[QUALITY-UPGRADE] Suppressed mismatched pack path for %s sibling '
             'candidate record(s): %s', count, wrapper_url,
         )
     return count
@@ -2796,12 +2867,18 @@ def record_candidate_selection(
 
 def download_failed(
     issueid, reason, database=None, reject_pack_content=False,
-    download_id=None,
+    download_id=None, pack_path=None,
 ):
     database = ensure_schema(database)
     attempt = active_upgrade(issueid, database)
     if not attempt:
         return False
+    if pack_path:
+        # Persist the immutable manifest identity before recording the
+        # terminal state. The selector can cool down this exact content while
+        # still allowing a genuinely different pack later.
+        _active_pack_context(issueid, pack_path, database)
+        attempt = active_upgrade(issueid, database) or attempt
     suppressed_paths = (
         _reject_non_issue_pack_path(
             issueid, attempt, database, download_id=download_id

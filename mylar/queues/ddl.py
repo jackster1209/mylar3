@@ -331,6 +331,47 @@ def recover_persisted_downloads(queue, pp_queue):
             continue
         seen_paths.add(path)
         filename = os.path.basename(path)
+        quality_recovery = None
+        if os.path.isdir(path):
+            try:
+                from mylar import quality
+                quality_recovery = quality.recovered_pack_member(
+                    path, item['issueid'], myDB
+                )
+            except Exception as error:
+                logger.warn(
+                    '[DDL-STARTUP-RECOVERY] Could not resolve an exact '
+                    'quality pack member in %s: %s', path, error,
+                )
+        if quality_recovery and not quality_recovery['matched']:
+            logger.info(
+                '[DDL-STARTUP-RECOVERY] Skipping full traversal of %s: none '
+                'of its %s archive members matches quality IssueID %s.',
+                path, quality_recovery['archive_count'], item['issueid'],
+            )
+            quality.download_failed(
+                item['issueid'],
+                'startup recovery found no matching issue in the downloaded '
+                'archive',
+                myDB,
+                reject_pack_content=True,
+                download_id=item['id'],
+                pack_path=path,
+            )
+            continue
+        contained_item = _row_value(item, 'contained_item')
+        if quality_recovery and quality_recovery['matched']:
+            filename = quality_recovery['nzb_name']
+            path = quality_recovery['nzb_folder']
+            contained_item = quality_recovery['contained_item']
+            myDB.upsert(
+                'ddl_info', {'contained_item': contained_item},
+                {'ID': item['id']},
+            )
+            logger.info(
+                '[DDL-STARTUP-RECOVERY] Resolved exact quality pack member: %s',
+                contained_item,
+            )
         pp_queue.put({
             'nzb_name': filename,
             'nzb_folder': path,
@@ -339,7 +380,12 @@ def recover_persisted_downloads(queue, pp_queue):
             'comicid': item['comicid'],
             'apicall': True,
             'ddl': True,
-            'download_info': {'provider': 'DDL', 'id': item['id']},
+            'download_info': {
+                'provider': 'DDL',
+                'id': item['id'],
+                'series': item['series'],
+                'contained_item': contained_item,
+            },
         })
         postprocess_recovered += 1
 

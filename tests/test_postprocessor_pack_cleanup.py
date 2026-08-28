@@ -73,54 +73,6 @@ def test_quality_upgrade_preserves_multi_file_pack_for_later_issues():
     assert not PostProcessor._preserve_quality_pack_cache(False, 42)
 
 
-def test_explicit_extras_manifest_without_standard_issues_is_suppressible():
-    filelist = {
-        'comiccount': 4,
-        'comiclist': [
-            {
-                'comicfilename': 'Example - Book One (Digital).cbr',
-                'issue_number': 'One', 'issueid': None,
-            },
-            {
-                'comicfilename': 'Example Essentials 001.cbr',
-                'issue_number': '1', 'issueid': None,
-            },
-            {
-                'comicfilename': 'Example TPB Extras.cbr',
-                'issue_number': None, 'issueid': None,
-            },
-            {
-                'comicfilename': 'Example Movie Script.pdf',
-                'issue_number': None, 'issueid': None,
-            },
-        ],
-    }
-
-    assert PostProcessor._quality_manifest_has_no_standard_issues(
-        filelist, 'Example - Extras.zip', '/cache/Example - Extras[__1__]'
-    )
-
-
-def test_extras_manifest_with_standard_issue_is_not_suppressed():
-    filelist = {
-        'comiccount': 2,
-        'comiclist': [
-            {
-                'comicfilename': 'Example Extras Sketchbook.cbr',
-                'issue_number': None, 'issueid': None,
-            },
-            {
-                'comicfilename': 'Example #002.cbr',
-                'issue_number': '2', 'issueid': None,
-            },
-        ],
-    }
-
-    assert not PostProcessor._quality_manifest_has_no_standard_issues(
-        filelist, 'Example - Extras.zip', '/cache/Example - Extras[__1__]'
-    )
-
-
 def test_ddl_pack_scope_ingests_all_confidently_matched_members():
     assert PostProcessor._ddl_pack_issue_in_scope(
         True, True, 10, 'Snatched'

@@ -88,44 +88,6 @@ def _quality_pack_extra_release(fl):
     return _cover_only_release(fl) or 'variantcovers' in subdirectory
 
 
-def _quality_manifest_has_no_standard_issues(
-    filelist, nzb_name=None, nzb_folder=None
-):
-    """Conservatively recognize an explicit extras pack with no issue files."""
-    context = ' '.join((
-        os.path.basename(str(nzb_name or '')),
-        os.path.basename(str(nzb_folder or '')),
-    ))
-    if not re.search(
-        r'\b(?:extras?|covers?|sketchbook|scripts?|screenplay)\b',
-        context,
-        re.I,
-    ):
-        return False
-    comics = list((filelist or {}).get('comiclist') or [])
-    if len(comics) < 2:
-        return False
-    non_issue = re.compile(
-        r'\b(?:extras?|sketchbook|scripts?|screenplay|variant(?:\s+covers?)?|'
-        r'covers?\s+only|essentials?|tpb|trade\s+paperback|omnibus|'
-        r'compendium|deluxe|hardcover|art\s*book|book\s+(?:one|two|three|'
-        r'four|five|six|seven|eight|nine|ten|\d+))\b',
-        re.I,
-    )
-    for item in comics:
-        filename = str(item.get('comicfilename') or '')
-        if non_issue.search(filename):
-            continue
-        if item.get('issueid'):
-            return False
-        issue_number = str(item.get('issue_number') or '').strip()
-        if re.fullmatch(r'0*\d+(?:\.\d+)?', issue_number):
-            return False
-        if re.search(r'(?:#|\bissue\s+)0*\d+(?:\.\d+)?\b', filename, re.I):
-            return False
-    return True
-
-
 def _manual_issue_lookup(myDB, issueid, comicid=None):
     """Resolve an embedded issue ID against regular issues, then annuals."""
     comic_filter = ''
@@ -3180,12 +3142,12 @@ class PostProcessor(object):
                             'post-processing found no matching issue in the '
                             'downloaded archive',
                             myDB,
-                            reject_pack_content=(
-                                _quality_manifest_has_no_standard_issues(
-                                    filelist, self.nzb_name, self.nzb_folder
-                                )
-                            ),
+                            # A zero-match result proves that this exact
+                            # provider route is wrong for the tracked issue,
+                            # even when it contains another series.
+                            reject_pack_content=True,
                             download_id=(self.download_info or {}).get('id'),
+                            pack_path=self.nzb_folder,
                         )
                         if (
                             self.ddl is True
