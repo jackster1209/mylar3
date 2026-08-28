@@ -125,7 +125,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   than any issue in an overlapping-number series, preventing an archive ending
   in 2003 from matching a different Wolverine volume that began in 2003.
   Expected non-overlapping search candidates are logged as informational
-  filtering rather than runtime warnings.
+  filtering rather than runtime warnings. Required GetComics request-throttle
+  waits are likewise informational because they indicate healthy rate limiting,
+  not provider failure.
 - PixelDrain files likewise use four bounded, verified byte ranges by default
   and preserve both valid sequential prefixes and partial range files across
   restart. Range state uses the stable queue ID, so changing the issue that
