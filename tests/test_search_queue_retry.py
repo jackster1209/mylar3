@@ -5,7 +5,7 @@ from unittest import mock
 import pytest
 
 import mylar
-from mylar import search
+from mylar import quality, search
 from mylar.queues import search as search_queue_module
 
 
@@ -41,6 +41,44 @@ def test_transient_search_retry_is_deferred_without_blocking(monkeypatch):
 def test_transient_search_error_sanitizes_retry_delay():
     assert search.TransientSearchError('invalid').retry_after == 120
     assert search.TransientSearchError(0).retry_after == 1
+
+
+def test_search_worker_prefers_exact_cached_pack_member(monkeypatch):
+    work_queue = queue.Queue()
+    work_queue.put({'comicid': 'comic', 'issueid': 'issue'})
+    work_queue.put('exit')
+    finished = []
+    monkeypatch.setattr(mylar, 'SEARCHLOCK', False)
+    monkeypatch.setattr(mylar, 'PACK_ISSUEIDS_DONT_QUEUE', {})
+    monkeypatch.setattr(
+        mylar, 'filers',
+        SimpleNamespace(FileHandlers=lambda **kwargs: SimpleNamespace(
+            walk_the_walk=lambda: {'status': False}
+        )),
+    )
+    monkeypatch.setattr(
+        quality, 'queue_cached_wanted_member',
+        lambda *args, **kwargs: {
+            'download_id': 'pack-cache-issue',
+            'path': '/cache/Example 001.cbz',
+        },
+    )
+    monkeypatch.setattr(
+        mylar.search, 'searchforissue',
+        lambda *args, **kwargs: pytest.fail('provider search was unnecessary'),
+    )
+    monkeypatch.setattr(search_queue_module.time, 'sleep', lambda *_: None)
+    monkeypatch.setattr(
+        search_queue_module, '_finish_search_job',
+        lambda item, result=None, error=None: finished.append(result),
+    )
+
+    search_queue_module.search_queue(work_queue)
+
+    assert finished == [{
+        'status': 'cached-pack-member-queued',
+        'download_id': 'pack-cache-issue',
+    }]
 
 
 def test_getcomics_release_throttle_propagates_to_search_worker(monkeypatch):

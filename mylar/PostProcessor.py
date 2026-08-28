@@ -252,11 +252,26 @@ def _is_ddl_pack_cleanup(ddl, issueid, comicid, path=None):
         return False
     if issueid is None:
         return True
-    return bool(
-        path
-        and os.path.isdir(path)
-        and re.search(r'\[__[^]]+__\]$', os.path.basename(path))
-    )
+    if not path or not os.path.isdir(path):
+        return False
+    candidate = os.path.realpath(path)
+    cache_location = getattr(mylar.CONFIG, 'DDL_LOCATION', None)
+    if not cache_location:
+        return False
+    cache = os.path.realpath(cache_location)
+    try:
+        if os.path.commonpath([candidate, cache]) != cache:
+            return False
+    except ValueError:
+        return False
+    while candidate != cache:
+        if re.search(r'\[__[^]]+__\]$', os.path.basename(candidate)):
+            return True
+        parent = os.path.dirname(candidate)
+        if parent == candidate:
+            break
+        candidate = parent
+    return False
 
 
 def _ddl_pack_issue_bounds(pack_numbers):

@@ -1294,6 +1294,67 @@ def test_startup_quality_pack_recovery_queues_only_exact_member(
     )]
 
 
+def test_startup_recovers_multiple_exact_members_from_one_cached_pack(
+    monkeypatch, tmp_path
+):
+    extracted_name = 'Wolverine Complete [__51228__]'
+    extracted = tmp_path / extracted_name
+    nested = extracted / 'Wolverine Complete'
+    nested.mkdir(parents=True)
+    first = nested / 'Wolverine v2 0-1.cbr'
+    second = nested / 'Wolverine v2 102.5.cbr'
+    first.write_bytes(b'cached-one')
+    second.write_bytes(b'cached-two')
+    completed = [
+        {
+            'id': 'cached-minus-one', 'status': 'Completed',
+            'series': 'Wolverine #-1', 'comicid': 'comic',
+            'issueid': 'minus-one', 'filename': extracted_name,
+            'tmp_filename': None,
+            'contained_item': str(first.relative_to(extracted)),
+        },
+        {
+            'id': 'cached-special', 'status': 'Completed',
+            'series': 'Wolverine #102.5', 'comicid': 'comic',
+            'issueid': 'special', 'filename': extracted_name,
+            'tmp_filename': None,
+            'contained_item': str(second.relative_to(extracted)),
+        },
+    ]
+
+    class FakeDB:
+        def select(self, sql, args=None):
+            if "status IN ('Queued', 'Downloading')" in sql:
+                return []
+            if "d.status='Completed'" in sql:
+                return completed
+            return []
+
+        def upsert(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(ddl.db, 'DBConnection', FakeDB)
+    monkeypatch.setattr(
+        ddl.mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(tmp_path))
+    )
+    monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
+    monkeypatch.setattr(
+        quality, 'recovered_pack_member', lambda *args, **kwargs: None
+    )
+    postprocess_queue = queue.Queue()
+
+    recovered = ddl.recover_persisted_downloads(
+        queue.Queue(), postprocess_queue
+    )
+
+    assert recovered == {'downloads': 0, 'postprocessing': 2}
+    payloads = [postprocess_queue.get_nowait() for _ in range(2)]
+    assert [payload['nzb_name'] for payload in payloads] == [
+        first.name, second.name,
+    ]
+    assert all(payload['nzb_folder'] == str(nested) for payload in payloads)
+
+
 def test_startup_quality_pack_mismatch_never_traverses_full_archive(
     monkeypatch, tmp_path
 ):

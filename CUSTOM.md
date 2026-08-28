@@ -418,6 +418,14 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   immediate redownload loop. Legacy path rows created before section IDs also
   inherit the mismatch when their advertised byte size matches; differently
   sized legacy packs and distinct modern sections remain eligible.
+- Normal Wanted searches consult retained pack manifests before making another
+  provider request. An exact tracked member is atomically claimed, validated by
+  the ordinary post-processor, and recorded as a cached-pack acquisition;
+  filesystem-safe `0-1` and Unicode fraction spellings are normalized for
+  issues such as `#-1` and `#½`. Multiple exact members from one extraction
+  survive a restart as independent work instead of being collapsed by their
+  shared directory. Failed cached members remain exhausted so provider search
+  can rotate normally.
 - Candidate paths retain their exact release-section identity and resolve each
   button's size from its nearest metadata block, including malformed nested
   GetComics markup. If one split-pack section is exhausted, an untried mirror
@@ -526,7 +534,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   repeated large downloads without feeding an issue the wrong disjoint archive.
   The drain removes that exact scoped cache directory once no eligible or
   active upgrade still references its candidate URL, but only after any
-  unmatched unique content has been verified in `Pack Extras`.
+  unmatched unique content has been verified in `Pack Extras`. Members whose
+  page fingerprint is already present in the scanned library are not copied a
+  second time; distinct alternates and untracked extras are preserved before
+  the cache is deleted.
 - TeraBox paths become native only when the pinned official TeraBox CLI and its
   persisted, unexpired local authorization are present. A config whose
   `expires_at` is already past is treated as external until it is refreshed,

@@ -1193,6 +1193,120 @@ def test_pack_content_identity_changes_when_same_named_payload_changes(
     assert first_key != second_key
 
 
+def test_pack_filename_identity_normalizes_negative_and_fractional_extras():
+    assert quality._pack_filename_identity(
+        'Wolverine v2 0-1.cbr'
+    ) == {
+        'series': 'Wolverine', 'issue_number': '-1', 'year': '',
+    }
+    assert quality._pack_filename_identity(
+        'Wolverine v2 0½.cbr'
+    ) == {
+        'series': 'Wolverine', 'issue_number': '0.5', 'year': '',
+    }
+
+
+def test_wanted_issue_reuses_filesystem_safe_negative_pack_member(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action('ALTER TABLE issues ADD COLUMN Issue_Number TEXT')
+    database.action('ALTER TABLE issues ADD COLUMN IssueDate TEXT')
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT UNIQUE,series TEXT,year TEXT,'
+        'filename TEXT,tmp_filename TEXT,size TEXT,issueid TEXT,comicid TEXT,'
+        'link TEXT,status TEXT,remote_filesize TEXT,updated_date TEXT,'
+        'mainlink TEXT,issues TEXT,site TEXT,submit_date TEXT,pack INTEGER,'
+        'link_type TEXT,contained_item TEXT)'
+    )
+    database.action(
+        'CREATE TABLE snatched(IssueID TEXT,ComicName TEXT,ComicID TEXT,'
+        'Issue_Number TEXT,DateAdded TEXT,Status TEXT,Provider TEXT)'
+    )
+    cache = tmp_path / 'cache'
+    pack = cache / 'Wolverine Vol. 2 (001 - 189 + extras)[__51228__]'
+    member_dir = pack / 'Wolverine Vol. 2 (001 - 189 + extras)'
+    member_dir.mkdir(parents=True)
+    member = member_dir / 'Wolverine v2 0-1.cbr'
+    image = tmp_path / 'page.jpg'
+    Image.new('RGB', (1000, 1500), 'white').save(image)
+    with zipfile.ZipFile(member, 'w') as archive:
+        for index in range(5):
+            archive.write(image, '%03d.jpg' % index)
+    image.unlink()
+    database.action(
+        "INSERT INTO comics VALUES('4250',?,'Wolverine','1988','Print')",
+        [str(tmp_path / 'library')],
+    )
+    database.action(
+        'INSERT INTO issues(IssueID,ComicID,Location,Status,Issue_Number,'
+        "IssueDate) VALUES('51183','4250',NULL,'Wanted','-1','1997-07-31')"
+    )
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(cache))
+    )
+    queued = []
+
+    claimed = quality.queue_cached_wanted_member(
+        '51183', '4250', database, SimpleNamespace(put=queued.append)
+    )
+
+    assert claimed['path'] == str(member)
+    assert database.selectone(
+        "SELECT Status FROM issues WHERE IssueID='51183'"
+    ).fetchone()['Status'] == 'Snatched'
+    ddl = database.selectone(
+        'SELECT status,link_type,contained_item FROM ddl_info'
+    ).fetchone()
+    assert ddl['status'] == 'Completed'
+    assert ddl['link_type'] == 'GC-CachedPack'
+    assert ddl['contained_item'].endswith('Wolverine v2 0-1.cbr')
+    assert queued[0]['nzb_name'] == member.name
+    assert queued[0]['download_info']['id'] == claimed['download_id']
+
+
+def test_pack_salvage_skips_content_already_in_scanned_library(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    library = tmp_path / 'library'
+    library.mkdir()
+    canonical = library / 'Example 001.cbz'
+    make_cbz(canonical)
+    audit = quality.audit_archive(canonical)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'ComicID': '10', 'present': 1,
+            'content_fingerprint': audit['content_fingerprint'],
+        },
+        {'path': str(canonical)},
+    )
+    extraction = tmp_path / 'cache' / 'Example Extras[__1__]'
+    extraction.mkdir(parents=True)
+    duplicate = extraction / 'Example 001 duplicate.cbz'
+    duplicate.write_bytes(canonical.read_bytes())
+    (extraction / 'notes.txt').write_text('unique notes')
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(
+            DDL_LOCATION=str(extraction.parent),
+            DESTINATION_DIR=str(library),
+        ),
+    )
+    manifest = quality._pack_manifest(extraction, database)
+
+    salvaged = quality._salvage_pack_leftovers(
+        extraction, manifest, database
+    )
+
+    target = library / 'Pack Extras' / 'Example Extras'
+    assert salvaged['represented'] == 1
+    assert not (target / duplicate.name).exists()
+    assert (target / 'notes.txt').read_text() == 'unique notes'
+
+
 def test_startup_pack_recovery_resolves_one_exact_issue_member(tmp_path):
     database = Database()
     quality.ensure_schema(database)

@@ -327,9 +327,11 @@ def recover_persisted_downloads(queue, pp_queue):
                 )
             path = extracted
             break
-        if path is None or path in seen_paths:
+        contained_item = _row_value(item, 'contained_item')
+        path_key = (path, str(contained_item or ''))
+        if path is None or path_key in seen_paths:
             continue
-        seen_paths.add(path)
+        seen_paths.add(path_key)
         filename = os.path.basename(path)
         quality_recovery = None
         if os.path.isdir(path):
@@ -359,7 +361,6 @@ def recover_persisted_downloads(queue, pp_queue):
                 pack_path=path,
             )
             continue
-        contained_item = _row_value(item, 'contained_item')
         if quality_recovery and quality_recovery['matched']:
             filename = quality_recovery['nzb_name']
             path = quality_recovery['nzb_folder']
@@ -370,6 +371,42 @@ def recover_persisted_downloads(queue, pp_queue):
             )
             logger.info(
                 '[DDL-STARTUP-RECOVERY] Resolved exact quality pack member: %s',
+                contained_item,
+            )
+        elif contained_item and os.path.isdir(path):
+            pack_root = os.path.realpath(path)
+            exact_member = os.path.realpath(os.path.join(
+                pack_root, str(contained_item)
+            ))
+            try:
+                safely_contained = (
+                    os.path.commonpath([pack_root, exact_member]) == pack_root
+                )
+            except ValueError:
+                safely_contained = False
+            if not safely_contained or not os.path.isfile(exact_member):
+                logger.warn(
+                    '[DDL-STARTUP-RECOVERY] Refusing missing or escaped cached '
+                    'pack member for IssueID %s: %s',
+                    item['issueid'], contained_item,
+                )
+                myDB.upsert(
+                    'ddl_info', {'status': 'Failed'}, {'ID': item['id']}
+                )
+                for table in ('issues', 'annuals'):
+                    try:
+                        myDB.action(
+                            "UPDATE %s SET Status='Wanted' WHERE IssueID=? "
+                            "AND Status='Snatched'" % table,
+                            [str(item['issueid'])],
+                        )
+                    except Exception:
+                        pass
+                continue
+            filename = os.path.basename(exact_member)
+            path = os.path.dirname(exact_member)
+            logger.info(
+                '[DDL-STARTUP-RECOVERY] Resolved exact cached pack member: %s',
                 contained_item,
             )
         pp_queue.put({

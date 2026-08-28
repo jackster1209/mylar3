@@ -1050,6 +1050,7 @@ def _row_value(row, key, default=None):
 PACK_ARCHIVE_EXTENSIONS = ('.cbr', '.cbz', '.cb7', '.pdf')
 PACK_CACHE_PATTERN = re.compile(r'^.+\[__[^/]+__\]$')
 PACK_CACHE_NUMERIC_PATTERN = re.compile(r'^.+\[__\d+__\]$')
+PACK_MANIFEST_VERSION = 2
 
 
 def _edge_content_digest(path):
@@ -1075,7 +1076,9 @@ def _pack_filename_identity(filename):
     cleaned = re.sub(r'[_]+', ' ', stem)
     cleaned = re.sub(r'\s+', ' ', cleaned).strip()
     match = re.match(
-        r'^(?P<series>.+?)\s+#?(?P<issue>-?\d{1,4}(?:\.\d+)?)'
+        r'^(?P<series>.+?)\s+#?(?P<issue>'
+        r'0+-0*1|-?\d{1,4}(?:\.\d+)?[\u00bc\u00bd\u00be]?|'
+        r'[\u00bc\u00bd\u00be])'
         r'(?=\s|\(|\[|$)',
         cleaned,
     )
@@ -1083,9 +1086,17 @@ def _pack_filename_identity(filename):
         return {'series': '', 'issue_number': '', 'year': ''}
     series = re.sub(r'\s+v\d+$', '', match.group('series'), flags=re.I)
     year = re.search(r'(?<!\d)((?:19|20)\d{2})(?!\d)', cleaned)
+    issue_number = match.group('issue')
+    if re.fullmatch(r'0+-0*1', issue_number):
+        # A common filesystem-safe spelling for issue #-1 inside complete
+        # run archives. Final acquisition validation still checks the member
+        # against the tracked identity before publication.
+        issue_number = '-1'
+    else:
+        issue_number = normalize_issue(issue_number)
     return {
         'series': series.strip(' .-_'),
-        'issue_number': match.group('issue'),
+        'issue_number': issue_number,
         'year': year.group(1) if year else '',
     }
 
@@ -1098,6 +1109,7 @@ def _pack_member_record(root, path):
         'relative_path': relative,
         'bytes': path.stat().st_size,
         'payload_key': None,
+        'content_fingerprint': None,
         'is_archive': path.suffix.casefold() in PACK_ARCHIVE_EXTENSIONS,
         'issueid': None,
         'series': '',
@@ -1116,6 +1128,11 @@ def _pack_member_record(root, path):
                         int(getattr(info, 'CRC', 0) or 0),
                     )).encode('utf-8', 'surrogateescape'))
                 record['payload_key'] = payload.hexdigest()
+                pages = [info for info in infos if _archive_page_image(info)]
+                if pages:
+                    record['content_fingerprint'] = (
+                        archive_content_fingerprint(pages)
+                    )
                 metadata = [
                     info for info in infos
                     if Path(str(info.filename)).name.casefold() == 'comicinfo.xml'
@@ -1178,14 +1195,16 @@ def _pack_manifest(extraction, database=None):
             'content: %s', root,
         )
         return None
-    source_signature = hashlib.sha256('\n'.join(
-        '%s\0%d\0%d' % (
+    source_signature = hashlib.sha256(('manifest-v%s\n%s' % (
+        PACK_MANIFEST_VERSION,
+        '\n'.join('%s\0%d\0%d' % (
             path.relative_to(root).as_posix(),
             path.stat().st_size,
             path.stat().st_mtime_ns,
         )
         for path in files
-    ).encode('utf-8', 'surrogateescape')).hexdigest()
+        ),
+    )).encode('utf-8', 'surrogateescape')).hexdigest()
     if database is not None:
         try:
             cached = database.selectone(
@@ -1208,6 +1227,7 @@ def _pack_manifest(extraction, database=None):
             member['relative_path'], member['bytes'], member['payload_key'],
         )).encode('utf-8', 'surrogateescape'))
     manifest = {
+        'version': PACK_MANIFEST_VERSION,
         'path': str(root),
         'content_key': content.hexdigest(),
         'source_signature': source_signature,
@@ -1516,18 +1536,38 @@ def _pack_extras_destination(extraction):
     return Path(destination).resolve() / 'Pack Extras' / name
 
 
-def _salvage_pack_leftovers(extraction, manifest):
-    """Copy every remaining unique pack file into the library before prune."""
+def _salvage_pack_leftovers(extraction, manifest, database=None):
+    """Preserve content not already represented in the scanned library."""
     source_root = Path(extraction).resolve()
     target_root = _pack_extras_destination(source_root)
     if target_root is None or source_root == target_root or source_root in target_root.parents:
         return None
+    known_fingerprints = set()
+    if database is not None:
+        try:
+            known_fingerprints = {
+                str(row['content_fingerprint'])
+                for row in database.select(
+                    'SELECT DISTINCT content_fingerprint FROM library_quality '
+                    'WHERE present=1 AND content_fingerprint IS NOT NULL'
+                )
+                if row['content_fingerprint']
+            }
+        except Exception:
+            known_fingerprints = set()
     copied = 0
     reused = 0
+    represented = 0
     for member in manifest['members']:
         source = (source_root / member['relative_path']).resolve()
         if source_root not in source.parents or not source.is_file():
             return None
+        if (
+            member.get('content_fingerprint')
+            and member['content_fingerprint'] in known_fingerprints
+        ):
+            represented += 1
+            continue
         target = target_root / member['relative_path']
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.is_symlink() or target_root not in target.resolve().parents:
@@ -1574,10 +1614,14 @@ def _salvage_pack_leftovers(extraction, manifest):
             return None
         copied += 1
     logger.info(
-        '[QUALITY-UPGRADE] Preserved %s new and %s existing pack file(s) in %s',
-        copied, reused, target_root,
+        '[QUALITY-UPGRADE] Preserved %s new and %s existing pack file(s) in '
+        '%s; skipped %s content-identical library member(s).',
+        copied, reused, target_root, represented,
     )
-    return {'copied': copied, 'existing': reused, 'path': str(target_root)}
+    return {
+        'copied': copied, 'existing': reused, 'represented': represented,
+        'path': str(target_root),
+    }
 
 
 def _completed_pack_references(database, cache_root):
@@ -1619,6 +1663,185 @@ def _discover_pack_manifests(database, cache_root):
         if manifest:
             manifests.append(manifest)
     return manifests
+
+
+def queue_cached_wanted_member(
+    issueid, comicid, database=None, pp_queue=None
+):
+    """Claim one exact cached pack member before another provider download.
+
+    The cache is only an acquisition source here. The ordinary post-processor
+    still performs archive, metadata, series, and issue validation before the
+    member can enter the canonical library.
+    """
+    database = ensure_schema(database)
+    issue = database.selectone(
+        'SELECT i.IssueID,i.ComicID,i.Issue_Number,i.IssueDate,i.Status,'
+        'c.ComicName,c.ComicYear FROM issues i JOIN comics c '
+        'ON c.ComicID=i.ComicID WHERE i.IssueID=? AND i.ComicID=? '
+        "AND i.Status='Wanted' LIMIT 1",
+        [str(issueid), str(comicid)],
+    ).fetchone()
+    cache_location = getattr(mylar.CONFIG, 'DDL_LOCATION', None)
+    if issue is None or not cache_location or not os.path.isdir(cache_location):
+        return None
+
+    issue_year = str(issue['IssueDate'] or '')[:4]
+    if not re.fullmatch(r'(?:19|20)\d{2}', issue_year):
+        issue_year = issue['ComicYear']
+    target = {
+        'IssueID': str(issue['IssueID']),
+        'ComicID': str(issue['ComicID']),
+        'issue_number': issue['Issue_Number'],
+        'ComicName': issue['ComicName'],
+        'ComicYear': issue['ComicYear'],
+        'year': issue_year,
+    }
+    cache_root = Path(cache_location).resolve()
+    choices = []
+    for manifest in _discover_pack_manifests(database, cache_root):
+        member = _cached_pack_member(manifest, target)
+        if member is None:
+            continue
+        root = Path(manifest['path']).resolve()
+        member_path = (root / member['relative_path']).resolve()
+        if root not in member_path.parents or not member_path.is_file():
+            continue
+        download_id = 'pack-cache-%s-%s' % (
+            manifest['content_key'][:24], str(issueid),
+        )
+        try:
+            prior = database.selectone(
+                'SELECT status FROM ddl_info WHERE ID=?', [download_id]
+            ).fetchone()
+        except Exception:
+            prior = None
+        if prior and prior['status'] == 'Failed':
+            continue
+        choices.append((
+            int(bool(member.get('issueid'))),
+            int(member.get('bytes') or 0),
+            manifest,
+            member,
+            member_path,
+            download_id,
+        ))
+    if not choices:
+        return None
+
+    _identity, _size, manifest, member, member_path, download_id = max(
+        choices, key=lambda item: item[:2]
+    )
+    from mylar import helpers
+    condition = helpers.check_file_condition(member_path)
+    if not condition['status']:
+        logger.warn(
+            '[PACK-CACHE-INGEST] Ignoring invalid cached member %s: %s',
+            member_path, condition['quality'],
+        )
+        return None
+
+    columns = {
+        row['name'] if hasattr(row, 'keys') else row[1]
+        for row in database.select('PRAGMA table_info(ddl_info)')
+    }
+    if 'ID' not in columns and 'id' not in columns:
+        return None
+    now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
+    values = {
+        'series': '%s #%s' % (issue['ComicName'], issue['Issue_Number']),
+        'year': issue_year,
+        'filename': Path(manifest['path']).name,
+        'tmp_filename': Path(manifest['path']).name,
+        'size': '%s B' % int(member.get('bytes') or 0),
+        'issueid': str(issueid),
+        'comicid': str(comicid),
+        'link': None,
+        'status': 'Completed',
+        'remote_filesize': str(int(member.get('bytes') or 0)),
+        'updated_date': now,
+        'mainlink': 'cached-pack:%s' % manifest['content_key'],
+        'issues': str(issue['Issue_Number']),
+        'site': 'DDL(GetComics)',
+        'submit_date': now,
+        'pack': 0,
+        'link_type': 'GC-CachedPack',
+        'contained_item': member['relative_path'],
+    }
+    database.upsert(
+        'ddl_info',
+        {key: value for key, value in values.items() if key in columns},
+        {'id': download_id},
+    )
+    transitioned = database.action(
+        "UPDATE issues SET Status='Snatched' WHERE IssueID=? AND ComicID=? "
+        "AND Status='Wanted'",
+        [str(issueid), str(comicid)],
+    )
+    if int(getattr(transitioned, 'rowcount', 0)) != 1:
+        database.action(
+            "UPDATE ddl_info SET status='Failed' WHERE ID=?", [download_id]
+        )
+        return None
+    try:
+        snatched_columns = {
+            row['name'] if hasattr(row, 'keys') else row[1]
+            for row in database.select('PRAGMA table_info(snatched)')
+        }
+        history = {
+            'ComicName': issue['ComicName'],
+            'ComicID': str(comicid),
+            'Issue_Number': issue['Issue_Number'],
+            'DateAdded': helpers.now(),
+            'Status': 'Snatched',
+            'Provider': 'DDL(Pack Cache)',
+        }
+        controls = {
+            key: history[key]
+            for key in ('IssueID', 'Status', 'Provider')
+            if key in history and key in snatched_columns
+        }
+        if 'IssueID' in snatched_columns:
+            controls['IssueID'] = str(issueid)
+        if controls:
+            database.upsert(
+                'snatched',
+                {
+                    key: value for key, value in history.items()
+                    if key in snatched_columns and key not in controls
+                },
+                controls,
+            )
+    except Exception as error:
+        logger.warn(
+            '[PACK-CACHE-INGEST] Could not record Snatched history for '
+            'IssueID %s: %s', issueid, error,
+        )
+
+    (pp_queue or mylar.PP_QUEUE).put({
+        'nzb_name': member_path.name,
+        'nzb_folder': str(member_path.parent),
+        'failed': False,
+        'issueid': str(issueid),
+        'comicid': str(comicid),
+        'apicall': True,
+        'ddl': True,
+        'download_info': {
+            'provider': 'DDL',
+            'id': download_id,
+            'series': issue['ComicName'],
+            'contained_item': member['relative_path'],
+        },
+    })
+    logger.info(
+        '[PACK-CACHE-INGEST] Reusing verified cached member for %s #%s: %s',
+        issue['ComicName'], issue['Issue_Number'], member_path,
+    )
+    return {
+        'download_id': download_id,
+        'path': str(member_path),
+        'contained_item': member['relative_path'],
+    }
 
 
 def prune_cached_pack_extractions(database=None, keep_urls=None):
@@ -1695,7 +1918,7 @@ def prune_cached_pack_extractions(database=None, keep_urls=None):
             or now - path.stat().st_mtime < 6 * 60 * 60
         ):
             continue
-        salvaged = _salvage_pack_leftovers(path, manifest)
+        salvaged = _salvage_pack_leftovers(path, manifest, database)
         if salvaged is None:
             continue
         shutil.rmtree(path)
@@ -1725,7 +1948,8 @@ def prune_cached_pack_extractions(database=None, keep_urls=None):
                 continue
             manifest = _pack_manifest(path, database)
             salvaged = (
-                _salvage_pack_leftovers(path, manifest) if manifest else None
+                _salvage_pack_leftovers(path, manifest, database)
+                if manifest else None
             )
             if salvaged is None:
                 continue
