@@ -36,6 +36,8 @@ def _parse(value):
 
 
 def ensure_schema(database):
+    if getattr(database, '_quality_discovery_schema_ready', False):
+        return database
     database.action(
         'CREATE TABLE IF NOT EXISTS quality_discovery_state('
         'id INTEGER PRIMARY KEY CHECK(id=1), '
@@ -50,6 +52,7 @@ def ensure_schema(database):
         "VALUES(1,1,0,'initial discovery',?)",
         [_isoformat(_utcnow())],
     )
+    database._quality_discovery_schema_ready = True
     return database
 
 

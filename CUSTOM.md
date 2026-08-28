@@ -464,7 +464,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   event arriving mid-run is not lost. Unchanged one-minute drains skip the
   catalog and pack-cache scans in constant time; pack maintenance still runs
   after discovery or candidate waves and during the daily monitor, with the
-  retry boundary as a fallback.
+  retry boundary as a fallback. Idempotent quality-schema setup is cached after
+  its first successful process-level check, so hot drain helpers do not repeat
+  dozens of `CREATE`, `PRAGMA`, and index commits against an unchanged database.
 - Automatic upgrading is a continuous bounded drain rather than a daily quota.
   A one-minute scheduler keeps up to 48 upgrades in flight by default and
   refills open slots until no eligible candidate remains. Cached packs fill a

@@ -50,6 +50,25 @@ class Database:
         )
 
 
+def test_quality_schema_setup_is_cached_on_hot_path():
+    database = Database()
+    actions = []
+    original_action = database.action
+
+    def counted_action(query, args=None):
+        actions.append(query)
+        return original_action(query, args)
+
+    database.action = counted_action
+    quality.ensure_schema(database)
+    first_count = len(actions)
+    quality.ensure_schema(database)
+    quality_discovery.snapshot(database)
+
+    assert first_count > 10
+    assert len(actions) == first_count
+
+
 def test_discovery_generation_preserves_mid_run_invalidation():
     database = Database()
     quality.ensure_schema(database)

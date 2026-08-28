@@ -38,6 +38,7 @@ from mylar.release_identity import normalize_issue, normalize_series, normalize_
 IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.tif', '.tiff'}
 TIERS = {'very_low': 0, 'low': 1, 'standard': 2, 'high': 3, 'very_high': 4, 'unknown': -1}
 _DRAIN_LOCK = threading.Lock()
+_SCHEMA_READY_FILES = set()
 ACTIONS = {
     'very_low': 'upgrade_first', 'low': 'upgrade_likely',
     'standard': 'compare_release', 'high': 'probably_keep',
@@ -67,8 +68,25 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
+def _schema_cache_key(database):
+    filename = getattr(database, 'filename', None)
+    if not filename:
+        return None
+    try:
+        return os.path.realpath(db.dbFilename(filename))
+    except Exception:
+        return str(filename)
+
+
 def ensure_schema(database=None):
     database = database or db.DBConnection()
+    if getattr(database, '_quality_schema_ready', False):
+        return database
+    schema_key = _schema_cache_key(database)
+    if schema_key and schema_key in _SCHEMA_READY_FILES:
+        database._quality_schema_ready = True
+        database._quality_discovery_schema_ready = True
+        return database
     database.action(
         'CREATE TABLE IF NOT EXISTS library_quality('
         'path TEXT PRIMARY KEY, IssueID TEXT, ComicID TEXT, series TEXT, '
@@ -206,6 +224,10 @@ def ensure_schema(database=None):
         'CREATE INDEX IF NOT EXISTS quality_pack_source_candidate '
         'ON quality_pack_sources(candidate_url,content_key)'
     )
+    if schema_key:
+        _SCHEMA_READY_FILES.add(schema_key)
+    database._quality_schema_ready = True
+    database._quality_discovery_schema_ready = True
     return database
 
 
