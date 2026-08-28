@@ -236,7 +236,7 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 
 ## Collection quality and upgrades
 
-- The **Quality** page inventories every CBZ using representative interior-page
+- The **Quality** page inventories every CBZ and CBR using representative interior-page
   dimensions, exposes the current quality distribution, and separates urgent,
   likely, and compare-if-available upgrade candidates. Archive size and
   compression density are shown as context but do not determine the tier.
@@ -260,7 +260,7 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   comparisons for manual review. Healthy untracked collected editions and
   StoryArc-only identities are identity-review items, not corrupt-file repairs.
   The guarded cleanup fully
-  decodes the canonical CBZ, rechecks ComicVine identity and page safety, makes
+  decodes the canonical archive, rechecks ComicVine identity and page safety, makes
   and checksum-verifies a path-preserving backup, and removes only proven exact
   or lower-quality alternates inside the configured comics root. StoryArcs and
   ambiguous/equivalent copies are never cleanup candidates.
@@ -269,7 +269,7 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   If verified cleanup removes a comic after the scan's initial path snapshot,
   the vanished path is skipped as absent instead of aborting the inventory.
   Compare-release candidates are included by default, and automatic upgrades
-  are opt-in with a configurable concurrency limit (12 in this fork by default).
+  are opt-in with a configurable concurrency limit (48 in this fork by default).
   Candidate retry cooldown is a separate setting (24 hours by default), so
   failed mirrors can be reconsidered daily without rescanning ten thousand
   local archives. Existing databases add that setting before the startup
@@ -294,15 +294,22 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   honors the downloader's actual `tmp_filename`, ranks complete issue manifests
   ahead of explicit extras archives, and creates a dedicated durable cache row
   before the shared downloader row can be rebound to another issue. One cache
-  hit fans out across every open upgrade slot for safely covered sibling
+  hit indexes the pack once and sends each sibling post-processor only its one
+  unambiguous archive member, then fans out across every open upgrade slot for safely covered sibling
   IssueIDs; each sibling still gets its own checksum-verified rollback backup,
   ComicVine identity check, archive audit, page gate, and measured-resolution
-  decision. A terminal result cools down that exact immutable cache identity
+  decision. Cache identity includes the extracted content manifest, so a
+  replaced archive at the same provider URL does not inherit an older
+  rejection. A terminal result cools down that exact immutable cache identity
   before refill or sibling fan-out can select it again; a newly downloaded
   full manifest on the same release page remains independently eligible. A
   failed member match no longer deletes the pack immediately and
   forces the next issue to download the same multi-gigabyte archive again;
   normal drain pruning removes it after the release has no eligible work left.
+  Pruning first collapses byte-equivalent extraction directories while keeping
+  one complete manifest. Remaining unique files are checksum-verified into a
+  dedicated `Pack Extras` library folder before the final cache copy is
+  removed; explicit extras packs follow the same preserve-before-delete rule.
 - Startup post-processing recovery binds a completed DDL row to the active
   quality attempt's exact candidate page. An older completed download for the
   same IssueID can no longer race the interrupted active release, reject the
@@ -417,7 +424,7 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   candidate retry interval, while a recently checked TeraBox route is
   immediately rechecked once when persisted CLI authorization makes it native.
 - Automatic upgrading is a continuous bounded drain rather than a daily quota.
-  A one-minute scheduler keeps up to 12 upgrades in flight by default and
+  A one-minute scheduler keeps up to 48 upgrades in flight by default and
   refills open slots until no eligible candidate remains. Cached packs fill a
   whole open-slot wave at once instead of advancing one issue per scheduler
   pass. A terminal success,
@@ -509,7 +516,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   the same verified release page and advertised issue subrange, avoiding
   repeated large downloads without feeding an issue the wrong disjoint archive.
   The drain removes that exact scoped cache directory once no eligible or
-  active upgrade still references its candidate URL.
+  active upgrade still references its candidate URL, but only after any
+  unmatched unique content has been verified in `Pack Extras`.
 - TeraBox paths become native only when the pinned official TeraBox CLI and its
   persisted local authorization are present. CLI 1.1.0's advertised `--config`
   flag does not control its credential store, so Mylar isolates the vendor
@@ -818,6 +826,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   requeued and resumed instead of being converted into failures, while unknown
   legacy daemon jobs still fail closed because their Python callables cannot be
   reconstructed safely.
+- A queued series rescan whose comic was deleted or whose library location was
+  cleared before execution completes as a documented skip instead of crashing
+  the worker on a `None` path. The startup library-write probe uses a private
+  temporary directory and always removes it, avoiding the expected-missing
+  `.zzz_check` warning and residue.
 - Acquisition search reservations persist their complete queue payload before
   the in-memory handoff. Queued, dispatched, running, and delayed provider
   retries are rehydrated after restart; batch producers such as Pull List,

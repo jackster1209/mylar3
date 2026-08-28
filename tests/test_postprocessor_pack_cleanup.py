@@ -363,6 +363,56 @@ def test_notification_source_names_the_actual_getcomics_route(monkeypatch):
     assert processor._notification_source() == 'GetComics · PixelDrain'
 
 
+def test_notification_source_names_cached_pack_route(monkeypatch):
+    class Result:
+        @staticmethod
+        def fetchone():
+            return {'site': 'DDL(GetComics)', 'link_type': 'GC-CachedPack'}
+
+    class Database:
+        @staticmethod
+        def selectone(*args, **kwargs):
+            return Result()
+
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    processor.download_info = {'provider': 'DDL', 'id': 'quality-cache-1'}
+    monkeypatch.setattr(PostProcessor.db, 'DBConnection', lambda: Database())
+
+    assert processor._notification_source() == 'GetComics · cached pack'
+
+
+def test_normal_quality_rejection_is_not_counted_as_postprocess_failure():
+    class Database:
+        actions = []
+
+        @classmethod
+        def action(cls, query, args=None):
+            cls.actions.append((query, args))
+
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    processor.module = '[TEST]'
+    processor.log = ''
+    processor.failed_files = 0
+    processor.apicall = True
+    mylar.APILOCK = True
+    processor.valreturn = []
+    processor.queue = queue.Queue()
+    tidied = []
+    processor.tidyup = lambda *args, **kwargs: tidied.append((args, kwargs))
+
+    processor._reject_quality_upgrade(
+        Database(), '123', '10', '/cache/member',
+        'candidate is not measurably higher resolution',
+    )
+
+    result = processor.queue.get_nowait()[0]
+    assert processor.failed_files == 0
+    assert mylar.APILOCK is False
+    assert result['quality_rejected'] is True
+    assert result['issueid'] == '123'
+    assert tidied[0][0] == ('/cache/member', True)
+
+
 def test_empty_api_postprocess_releases_global_lock(monkeypatch):
     monkeypatch.setattr(mylar, 'APILOCK', False)
     processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)

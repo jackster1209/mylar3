@@ -44,6 +44,7 @@ import csv
 import platform
 import urllib.request, urllib.parse, urllib.error
 import shutil
+import tempfile
 import fnmatch
 import simplejson as simplejson
 from operator import itemgetter
@@ -88,6 +89,21 @@ from mylar import (
     workflow_jobs,
 )
 from mylar.queues import queue_info
+
+
+def _destination_write_check(destination):
+    """Prove a library root is writable without leaving startup artifacts."""
+    check_path = None
+    try:
+        check_path = tempfile.mkdtemp(
+            prefix='.mylar-write-check-', dir=destination
+        )
+        return True
+    except OSError:
+        return False
+    finally:
+        if check_path and os.path.isdir(check_path):
+            shutil.rmtree(check_path, ignore_errors=True)
 from mylar.queues.search import enqueue_search
 from mylar.auth import (
     AuthController,
@@ -496,16 +512,9 @@ class WebInterface(object):
             c_msg = ('<center>Comic Location cannot be accessed - the user running mylar needs full access to this directory.</br>'
                     )
         elif os.path.exists(mylar.CONFIG.DESTINATION_DIR):
-            test_file = os.path.join(mylar.CONFIG.CACHE_DIR, '.test_file')
-            test_path = os.path.join(mylar.CONFIG.DESTINATION_DIR, '.zzz_check')
-
-            if os.path.exists(test_path):
-                try:
-                    shutil.rmtree(test_path)
-                except Exception:
-                    return
-
-            dir_check = filechecker.validateAndCreateDirectory(test_path, True, dmode='test_check')
+            dir_check = _destination_write_check(
+                mylar.CONFIG.DESTINATION_DIR
+            )
             if not dir_check:
                 logger.warn('[COMIC-LOCATION-CHECK] Cannot create under %s. This is a critical error and is usually due to incorrect permissions whether owner/group or attributes.'
                             % (mylar.CONFIG.DESTINATION_DIR)

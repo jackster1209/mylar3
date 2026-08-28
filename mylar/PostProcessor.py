@@ -726,6 +726,27 @@ class PostProcessor(object):
         """Count a metadata failure separately from other processing errors."""
         self.metadata_failed_files += 1
 
+    def _reject_quality_upgrade(
+        self, database, issueid, comicid, source_location, reason
+    ):
+        """Finish a normal quality rejection without reporting a PP failure."""
+        logger.info(
+            '%s[QUALITY-UPGRADE] Rejected replacement for IssueID %s: %s',
+            self.module, issueid, reason,
+        )
+        self._log('Quality upgrade rejected: %s' % reason)
+        database.action('DELETE from nzblog WHERE issueid=?', [issueid])
+        self.tidyup(source_location, True, cacheonly=True)
+        self.valreturn.append({
+            'self.log': self.log,
+            'mode': 'stop',
+            'issueid': issueid,
+            'comicid': comicid,
+            'quality_rejected': True,
+        })
+        self._release_api_lock()
+        return self.queue.put(self.valreturn)
+
     def _remember_quality_notification(self, issueid, database):
         """Enrich Telegram best-effort without affecting a completed import."""
         try:
@@ -3642,15 +3663,10 @@ class PostProcessor(object):
 
                     upgrade_validation = quality.validate_replacement(issueid, grab_src, myDB)
                     if upgrade_validation.get('upgrade') and not upgrade_validation.get('accepted'):
-                        logger.warn(
-                            '%s[QUALITY-UPGRADE] Rejected replacement for IssueID %s: %s',
-                            module, issueid, upgrade_validation.get('reason')
+                        return self._reject_quality_upgrade(
+                            myDB, issueid, comicid, src_location,
+                            upgrade_validation.get('reason'),
                         )
-                        self._log('Quality upgrade rejected: %s' % upgrade_validation.get('reason'))
-                        myDB.action('DELETE from nzblog WHERE issueid=?', [issueid])
-                        self.tidyup(src_location, True, cacheonly=True)
-                        self.valreturn.append({'self.log': self.log, 'mode': 'stop'})
-                        return self.queue.put(self.valreturn)
 
                     try:
                         checkspace = helpers.get_free_space(grdst)
@@ -4218,21 +4234,10 @@ class PostProcessor(object):
 
             upgrade_validation = quality.validate_replacement(issueid, src, myDB)
             if upgrade_validation.get('upgrade') and not upgrade_validation.get('accepted'):
-                logger.warn(
-                    '%s[QUALITY-UPGRADE] Rejected replacement for IssueID %s: %s',
-                    module, issueid, upgrade_validation.get('reason')
+                return self._reject_quality_upgrade(
+                    myDB, issueid, comicid, odir,
+                    upgrade_validation.get('reason'),
                 )
-                self._log('Quality upgrade rejected: %s' % upgrade_validation.get('reason'))
-                myDB.action('DELETE from nzblog WHERE issueid=?', [issueid])
-                self.tidyup(odir, True, cacheonly=True)
-                self.failed_files += 1
-                self.valreturn.append({
-                    'self.log': self.log,
-                    'mode': 'stop',
-                    'issueid': issueid,
-                    'comicid': comicid,
-                })
-                return self.queue.put(self.valreturn)
 
             acquisition_validation = download_validation.validate_and_record(
                 src,

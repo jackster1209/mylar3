@@ -118,6 +118,10 @@ def test_startup_dbcheck_upgrades_existing_quality_settings(
     assert connection.execute(
         'SELECT candidate_retry_hours FROM quality_settings WHERE id=1'
     ).fetchone()[0] == 24
+    assert connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='quality_pack_cache'"
+    ).fetchone() == (1,)
 
 
 def make_cbz(
@@ -193,6 +197,31 @@ def test_scan_persists_tracked_quality_and_compare_candidate(tmp_path):
     assert row['upgrade_action'] == 'compare_release'
     assert discovery['available'] == 1
     assert database.selectone('SELECT available_count FROM library_quality').fetchone()[0] == 1
+
+
+def test_scan_includes_cbr_archives_in_quality_inventory(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    archive = tmp_path / 'Example 007.cbr'
+    # The reader intentionally detects the payload, not merely the extension;
+    # this ZIP-backed CBR fixture exercises the same unified archive adapter.
+    make_cbz(archive, dimensions=(1200, 1800))
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Example','2024','Print')",
+        [str(tmp_path)],
+    )
+    database.action(
+        "INSERT INTO issues VALUES('123','10',?,'Downloaded')",
+        [archive.name],
+    )
+
+    result = quality.scan_library(root=tmp_path, workers=1, database=database)
+    row = database.selectone(
+        'SELECT path,scan_status,IssueID FROM library_quality'
+    ).fetchone()
+
+    assert result['archives'] == 1
+    assert tuple(row) == (str(archive), 'ok', '123')
 
 
 def test_scan_maps_archived_and_classifies_exact_local_copy(tmp_path):
@@ -415,10 +444,10 @@ def test_candidate_retry_interval_is_independent_from_full_scan_interval():
     assert settings['candidate_retry_hours'] == 24
 
 
-def test_personal_fork_defaults_to_twelve_upgrade_slots():
+def test_personal_fork_defaults_to_forty_eight_upgrade_slots():
     database = Database()
 
-    assert quality.settings(database)['max_auto_upgrades'] == 12
+    assert quality.settings(database)['max_auto_upgrades'] == 48
 
 
 def test_pack_discovery_allows_volume_one_when_metadata_version_is_missing():
@@ -1057,7 +1086,13 @@ def test_queue_upgrade_reuses_safe_completed_pack_extraction(
 
     assert result['reused_pack'] is True
     assert queued[0]['nzb_folder'] == str(extraction)
+    assert queued[0]['nzb_name'] == 'Ultimate Fantastic Four 043.cbz'
     assert queued[0]['issueid'] == '124'
+    assert queued[0]['download_info']['provider'] == 'DDL'
+    assert queued[0]['download_info']['id'].startswith('quality-cache-')
+    assert queued[0]['download_info']['contained_item'] == (
+        'Ultimate Fantastic Four 043.cbz'
+    )
     attempt = database.selectone(
         "SELECT candidate_variant,candidate_bytes,candidate_options_json "
         "FROM quality_upgrade_attempts WHERE IssueID='124'"
@@ -1131,6 +1166,92 @@ def test_cached_pack_lookup_uses_tmp_filename_and_prefers_issue_manifest(
     assert cached['link'] == 'https://example/full'
 
 
+def test_pack_content_identity_changes_when_same_named_payload_changes(
+    tmp_path,
+):
+    database = Database()
+    quality.ensure_schema(database)
+    extraction = tmp_path / 'cache' / 'Example 01-02[__1__]'
+    extraction.mkdir(parents=True)
+    archive = extraction / 'Example 001.cbz'
+    archive.write_bytes(b'AAAA')
+
+    first = quality._pack_manifest(extraction, database)
+    first_key = quality._pack_cache_key(
+        'https://example/release', 'https://example/resolved',
+        extraction.name, first['content_key'],
+    )
+    archive.write_bytes(b'BBBB')
+    os.utime(archive, ns=(archive.stat().st_atime_ns, archive.stat().st_mtime_ns + 1))
+    second = quality._pack_manifest(extraction, database)
+    second_key = quality._pack_cache_key(
+        'https://example/release', 'https://example/resolved',
+        extraction.name, second['content_key'],
+    )
+
+    assert first['content_key'] != second['content_key']
+    assert first_key != second_key
+
+
+def test_pruner_deduplicates_regular_packs_without_losing_unique_manifest(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    cache = tmp_path / 'cache'
+    library = tmp_path / 'library'
+    cache.mkdir()
+    library.mkdir()
+    first = cache / 'Example 01-02[__1__]'
+    second = cache / 'Example 01-02[__2__]'
+    first.mkdir()
+    second.mkdir()
+    for extraction in (first, second):
+        (extraction / 'Example 001.cbz').write_bytes(b'same issue')
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(
+            DDL_LOCATION=str(cache), DESTINATION_DIR=str(library),
+        ),
+    )
+
+    assert quality.prune_cached_pack_extractions(database) == 1
+    assert sum(path.is_dir() for path in (first, second)) == 1
+    assert not (library / 'Pack Extras').exists()
+
+
+def test_pruner_preserves_explicit_extras_in_library_before_deleting_cache(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    cache = tmp_path / 'cache'
+    library = tmp_path / 'library'
+    cache.mkdir()
+    library.mkdir()
+    extractions = [
+        cache / 'Example - Extras[__1__]',
+        cache / 'Example - Extras[__2__]',
+    ]
+    for extraction in extractions:
+        extraction.mkdir()
+        (extraction / 'Example Sketchbook.cbz').write_bytes(b'unique extra')
+        old = datetime.datetime.now().timestamp() - 7 * 60 * 60
+        os.utime(extraction, (old, old))
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(
+            DDL_LOCATION=str(cache), DESTINATION_DIR=str(library),
+        ),
+    )
+
+    assert quality.prune_cached_pack_extractions(database) == 2
+    assert not any(path.exists() for path in extractions)
+    preserved = (
+        library / 'Pack Extras' / 'Example - Extras'
+        / 'Example Sketchbook.cbz'
+    )
+    assert preserved.read_bytes() == b'unique extra'
+
+
 def test_cached_pack_fans_out_without_requeueing_rejected_sibling(
     tmp_path, monkeypatch
 ):
@@ -1185,8 +1306,10 @@ def test_cached_pack_fans_out_without_requeueing_rejected_sibling(
             'DDL(GetComics)', 'GC-Pixel',
         ],
     )
+    manifest = quality._pack_manifest(extraction, database)
     cache_key = quality._pack_cache_key(
-        candidate_url, candidate_url.rstrip('/'), extraction.name
+        candidate_url, candidate_url.rstrip('/'), extraction.name,
+        manifest['content_key'],
     )
     database.action(
         "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
