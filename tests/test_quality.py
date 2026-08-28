@@ -1540,12 +1540,25 @@ def test_cached_pack_fans_out_without_requeueing_rejected_sibling(
         candidate_url, candidate_url.rstrip('/'), extraction.name,
         manifest['content_key'],
     )
+    rejected_member = quality._cached_pack_member(
+        {'members': manifest['members']},
+        {
+            'IssueID': '2', 'series': 'Example', 'issue_number': '2',
+            'year': '2024',
+        },
+    )
+    rejected_release_key = quality._cached_pack_release_key(
+        candidate_url, rejected_member, cache_key
+    )
     database.action(
         "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
         "candidate_release_key,baseline_path,reason,created_at,finished_at) "
         "VALUES('2','rejected',?,?,'/comics/example-2.cbz',"
         "'candidate is not measurably higher resolution',?,?)",
-        [candidate_url, cache_key, quality._now(), quality._now()],
+        [
+            candidate_url, rejected_release_key,
+            quality._now(), quality._now(),
+        ],
     )
     queued = []
     monkeypatch.setattr(quality.mylar, 'DATA_DIR', str(tmp_path))
@@ -2105,6 +2118,53 @@ def test_new_cached_manifest_bypasses_old_measured_rejection(monkeypatch):
     assert [row['IssueID'] for row in quality.automatic_candidates(
         database, 3
     )] == ['8']
+
+
+def test_mutated_pack_keeps_rejected_member_on_cooldown(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://getcomics.info/?p=49819'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '8', 'ComicID': '10', 'series': 'Example',
+            'issue_number': '8', 'year': '2024', 'present': 1,
+            'available_count': 1, 'automation_status': 'rejected',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+            'candidate_url': candidate_url,
+        },
+        {'path': '/comics/8.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        'candidate_release_key,candidate_json,baseline_path,reason,created_at,'
+        "finished_at) VALUES('8','rejected',?,?,?,'/comics/8.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [
+            candidate_url, 'old-full-pack-key',
+            json.dumps({'content_fingerprint': 'stable-pages'}),
+            quality._now(), quality._now(),
+        ],
+    )
+    member = {
+        'is_archive': True, 'series': 'Example', 'issue_number': '8',
+        'year': '2024', 'content_fingerprint': 'stable-pages',
+        'payload_key': 'stable-payload',
+    }
+    monkeypatch.setattr(
+        quality, '_cached_pack_extraction',
+        lambda *args: {
+            'path': '/cache/changed-pack', 'cache_key': 'new-full-pack-key',
+            'members': [member],
+        },
+    )
+
+    assert quality._cached_pack_release_key(
+        candidate_url, member, 'old-full-pack-key'
+    ) == quality._cached_pack_release_key(
+        candidate_url, member, 'new-full-pack-key'
+    )
+    assert quality.automatic_candidates(database, 3) == []
 
 
 def test_cached_pack_does_not_repeat_missing_member_failure(monkeypatch):

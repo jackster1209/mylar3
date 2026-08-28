@@ -446,7 +446,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   A one-minute scheduler keeps up to 48 upgrades in flight by default and
   refills open slots until no eligible candidate remains. Cached packs fill a
   whole open-slot wave at once instead of advancing one issue per scheduler
-  pass. A terminal success,
+  pass. Each selected cached member keeps a stable content identity, so
+  importing or removing unrelated siblings cannot make the same rejected
+  issue look like a new release on the next refill. A terminal success,
   rejection, or provider failure also requests an immediate durable refill;
   the minute schedule remains the missed-event fallback.
   Automatic refills yield while any primary issue or annual remains `Wanted`

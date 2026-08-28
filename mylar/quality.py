@@ -785,9 +785,10 @@ def _recent_cached_content_failure(
 
 
 def _recent_cached_release_attempt(
-    database, issueid, candidate_url, cache_key, cooldown_hours
+    database, issueid, candidate_url, cache_key, cooldown_hours,
+    content_fingerprint=None,
 ):
-    """Cool down only attempts against this immutable cached extraction."""
+    """Cool down only attempts against this immutable cached member."""
     if not cache_key:
         return False
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -796,18 +797,31 @@ def _recent_cached_release_attempt(
     )
     measured_rejection_cutoff = now - datetime.timedelta(days=30)
     rows = database.select(
-        "SELECT state,reason,finished_at FROM quality_upgrade_attempts WHERE "
+        "SELECT candidate_release_key,candidate_json,state,reason,finished_at "
+        "FROM quality_upgrade_attempts WHERE "
         "IssueID=? AND RTRIM(candidate_url,'/')=? "
-        "AND candidate_release_key=? AND state IN "
-        "('rejected','download_failed','not_available','completed',"
+        "AND state IN ('rejected','download_failed','not_available','completed',"
         "'rolled_back','available','live_unhandled','temporary',"
         "'paths_available','paths_advertised') ORDER BY id DESC",
         [
             str(issueid), str(candidate_url or '').rstrip('/'),
-            str(cache_key),
         ],
     )
     for attempt in rows:
+        same_release = (
+            str(attempt['candidate_release_key'] or '') == str(cache_key)
+        )
+        if not same_release and content_fingerprint:
+            try:
+                candidate = json.loads(attempt['candidate_json'] or '{}')
+            except (TypeError, ValueError):
+                candidate = {}
+            same_release = (
+                str(candidate.get('content_fingerprint') or '')
+                == str(content_fingerprint)
+            )
+        if not same_release:
+            continue
         cutoff = ordinary_cutoff
         if (
             attempt['state'] == 'rejected'
@@ -1278,6 +1292,19 @@ def _pack_cache_key(
     ).hexdigest()
 
 
+def _cached_pack_release_key(candidate_url, member, fallback=None):
+    """Return a stable release key for one member of a mutable pack."""
+    member = member or {}
+    identity = member.get('content_fingerprint') or member.get('payload_key')
+    if not identity:
+        return fallback
+    return hashlib.sha256(
+        ('pack-member-v1|%s|%s' % (
+            str(candidate_url or '').rstrip('/'), identity,
+        )).encode('utf-8')
+    ).hexdigest()
+
+
 def _cached_pack_member(cached_pack, row):
     """Select one unambiguous member for a tracked issue."""
     target_id = str(_row_value(row, 'IssueID', '') or '')
@@ -1378,10 +1405,18 @@ def recovered_pack_member(extraction, issueid, database=None):
             'archive_count': context['manifest']['archive_count'],
             'cache_key': context['cache_key'],
         }
+    member_key = _cached_pack_release_key(
+        context['attempt']['candidate_url'], member, context['cache_key']
+    )
+    database.action(
+        'UPDATE quality_upgrade_attempts SET candidate_release_key=? '
+        'WHERE id=?',
+        [member_key, context['attempt']['id']],
+    )
     return {
         'matched': True,
         'archive_count': context['manifest']['archive_count'],
-        'cache_key': context['cache_key'],
+        'cache_key': member_key,
         'contained_item': member['relative_path'],
         'nzb_name': member_path.name,
         'nzb_folder': str(member_path.parent),
@@ -2375,6 +2410,9 @@ def _queue_cached_pack_attempt(
     pack_path = Path(cached_pack['path']).resolve()
     if pack_path not in member_path.parents or not member_path.is_file():
         raise ValueError('cached pack member is no longer available')
+    release_key = _cached_pack_release_key(
+        row['candidate_url'], member, cached_pack['cache_key']
+    )
     database.action(
         'UPDATE quality_upgrade_attempts SET state=?,candidate_resolved_url=?,'
         'candidate_variant=?,candidate_bytes=?,candidate_release_key=?,'
@@ -2383,7 +2421,7 @@ def _queue_cached_pack_attempt(
             'snatched', cached_pack['resolved_url'],
             observed['candidate_variant'] if observed else None,
             observed['candidate_bytes'] if observed else None,
-            cached_pack['cache_key'],
+            release_key,
             observed['candidate_options_json'] if observed else None,
             attempt_id,
         ],
@@ -2523,18 +2561,23 @@ def queue_upgrade(issueid, database=None, batch_limit=None):
                 sibling, allow_ai_upscaled=bool(allow_ai_upscaled)
             ):
                 continue
+            sibling_member = _cached_pack_member(cached_pack, sibling)
+            if sibling_member is None:
+                continue
+            sibling_release_key = _cached_pack_release_key(
+                row['candidate_url'], sibling_member,
+                cached_pack['cache_key'],
+            )
             if _recent_cached_content_failure(
                 database, sibling_id, row['candidate_url'],
-                cached_pack['cache_key'],
+                sibling_release_key,
             ):
                 continue
             if _recent_cached_release_attempt(
                 database, sibling_id, row['candidate_url'],
-                cached_pack['cache_key'], config['candidate_retry_hours'],
+                sibling_release_key, config['candidate_retry_hours'],
+                sibling_member.get('content_fingerprint'),
             ):
-                continue
-            sibling_member = _cached_pack_member(cached_pack, sibling)
-            if sibling_member is None:
                 continue
             sibling_attempt = None
             sibling_backup = None
@@ -3854,8 +3897,9 @@ def monitor(force_scan=False, discover=True, auto=None, context=None, database=N
 def automatic_candidates(database=None, limit=3):
     database = ensure_schema(database)
     rows = database.select(
-        "SELECT q.IssueID,q.ComicID,q.issue_number,q.candidate_url,q.automation_status,"
-        "q.candidate_variant,q.candidate_options_json FROM library_quality q "
+        "SELECT q.IssueID,q.ComicID,q.series,q.issue_number,q.year,"
+        "q.candidate_url,q.automation_status,q.candidate_variant,"
+        "q.candidate_options_json FROM library_quality q "
         "WHERE q.present=1 AND (q.available_count>0 OR "
         "(q.candidate_url IS NULL AND q.automation_status='not_available')) "
         "AND q.upgrade_action IN ('upgrade_first','upgrade_likely','compare_release') "
@@ -3942,7 +3986,10 @@ def automatic_candidates(database=None, limit=3):
                 database, candidate_url, row['issue_number']
             )
             if cached_pack:
-                cache_key = cached_pack.get('cache_key')
+                member = _cached_pack_member(cached_pack, row)
+                cache_key = _cached_pack_release_key(
+                    candidate_url, member, cached_pack.get('cache_key')
+                )
                 if _recent_cached_content_failure(
                     database, row['IssueID'], candidate_url, cache_key,
                 ):
@@ -3950,6 +3997,7 @@ def automatic_candidates(database=None, limit=3):
                 if _recent_cached_release_attempt(
                     database, row['IssueID'], candidate_url, cache_key,
                     retry_hours,
+                    member.get('content_fingerprint') if member else None,
                 ):
                     continue
                 if not cache_key and _recent_measured_rejection(
