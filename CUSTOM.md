@@ -462,8 +462,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   catalog refreshes, quality-setting changes, and terminal attempts advance
   it; a discovery run records only the generation it actually observed, so an
   event arriving mid-run is not lost. Unchanged one-minute drains skip the
-  catalog scan in constant time, with the daily monitor and retry boundary as
-  fallbacks.
+  catalog and pack-cache scans in constant time; pack maintenance still runs
+  after discovery or candidate waves and during the daily monitor, with the
+  retry boundary as a fallback.
 - Automatic upgrading is a continuous bounded drain rather than a daily quota.
   A one-minute scheduler keeps up to 48 upgrades in flight by default and
   refills open slots until no eligible candidate remains. Cached packs fill a

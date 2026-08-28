@@ -4176,7 +4176,7 @@ def monitor(force_scan=False, discover=True, auto=None, context=None, database=N
     should_auto = config['auto_upgrade'] if auto is None else bool(auto)
     drain_result = {'active': 0, 'capacity': 0, 'queued': [], 'remaining': 0}
     if should_auto:
-        drain_result = drain(database)
+        drain_result = drain(database, maintenance=True)
     result['drain'] = drain_result
     result['queued'] = drain_result['queued']
     try:
@@ -4422,7 +4422,7 @@ def _primary_acquisition_backlog(database):
     return int(row['count'] if row and row['count'] is not None else 0)
 
 
-def drain(database=None):
+def drain(database=None, maintenance=False):
     """Continuously fill open upgrade slots without imposing a daily quota."""
     database = ensure_schema(database)
     _recover_shared_pack_attempts(database)
@@ -4505,11 +4505,15 @@ def drain(database=None):
             result['rediscovered'] = rediscovered
         elif active == 0 and not candidates:
             result['rediscovery'] = {'status': 'fresh'}
-        if active == 0:
+        if active == 0 and (
+            maintenance or rediscovered is not None or bool(candidates)
+        ):
             result['pack_cache_pruned'] = prune_cached_pack_extractions(
                 database,
                 keep_urls=[row['candidate_url'] for row in candidates],
             )
+        elif active == 0:
+            result['pack_cache_pruned'] = 0
         return result
 
 

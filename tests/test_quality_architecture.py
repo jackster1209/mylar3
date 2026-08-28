@@ -77,6 +77,7 @@ def test_empty_drain_discovers_once_until_inputs_change(monkeypatch):
         'UPDATE quality_settings SET auto_upgrade=1 WHERE id=1'
     )
     calls = []
+    prunes = []
 
     def discover(current_database):
         calls.append('discover')
@@ -92,7 +93,10 @@ def test_empty_drain_discovers_once_until_inputs_change(monkeypatch):
         return {'checked': 0, 'available': 0, 'include_compare': True}
 
     monkeypatch.setattr(quality, 'discover_candidates', discover)
-    monkeypatch.setattr(quality, 'prune_cached_pack_extractions', lambda *_a, **_k: 0)
+    monkeypatch.setattr(
+        quality, 'prune_cached_pack_extractions',
+        lambda *_a, **_k: prunes.append('prune') or 0,
+    )
 
     first = quality.drain(database)
     second = quality.drain(database)
@@ -100,9 +104,13 @@ def test_empty_drain_discovers_once_until_inputs_change(monkeypatch):
     third = quality.drain(database)
 
     assert calls == ['discover', 'discover']
+    assert prunes == ['prune', 'prune']
     assert 'rediscovered' in first
     assert second['rediscovery'] == {'status': 'fresh'}
     assert 'rediscovered' in third
+
+    quality.drain(database, maintenance=True)
+    assert prunes == ['prune', 'prune', 'prune']
 
 
 def test_guarded_attempt_transitions_reject_stale_and_illegal_moves():
