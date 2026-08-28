@@ -1050,7 +1050,7 @@ def _row_value(row, key, default=None):
 PACK_ARCHIVE_EXTENSIONS = ('.cbr', '.cbz', '.cb7', '.pdf')
 PACK_CACHE_PATTERN = re.compile(r'^.+\[__[^/]+__\]$')
 PACK_CACHE_NUMERIC_PATTERN = re.compile(r'^.+\[__\d+__\]$')
-PACK_MANIFEST_VERSION = 2
+PACK_MANIFEST_VERSION = 3
 
 
 def _edge_content_digest(path):
@@ -1171,9 +1171,20 @@ def _pack_member_record(root, path):
             record['year'] = record['year'] or parsed.get('issue_year') or ''
         fallback = _pack_filename_identity(path.name)
         record['series'] = record['series'] or fallback['series']
-        record['issue_number'] = (
-            record['issue_number'] or fallback['issue_number']
-        )
+        if re.search(
+            r'(?:0+-0*1|[\u00bc\u00bd\u00be])(?=\s|\(|\[|$)',
+            path.stem,
+        ):
+            # The legacy FileChecker tokenizes ``0-1`` as issue zero before
+            # the filename fallback sees the filesystem-safe negative issue.
+            # Explicit special-number spelling is more precise here.
+            record['issue_number'] = (
+                fallback['issue_number'] or record['issue_number']
+            )
+        else:
+            record['issue_number'] = (
+                record['issue_number'] or fallback['issue_number']
+            )
         record['year'] = record['year'] or fallback['year']
     return record
 

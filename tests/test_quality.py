@@ -1206,6 +1206,36 @@ def test_pack_filename_identity_normalizes_negative_and_fractional_extras():
     }
 
 
+def test_pack_member_negative_fallback_overrides_legacy_zero_parse(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / 'Wolverine Complete[__1__]'
+    root.mkdir()
+    member = root / 'Wolverine v2 0-1.cbr'
+    image = tmp_path / 'negative-page.jpg'
+    Image.new('RGB', (1000, 1500), 'white').save(image)
+    with zipfile.ZipFile(member, 'w') as archive:
+        for index in range(5):
+            archive.write(image, '%03d.jpg' % index)
+    image.unlink()
+
+    class LegacyParser:
+        def listFiles(self):
+            return {
+                'series_name': 'Wolverine', 'issue_number': '0',
+                'issue_year': '', 'issueid': None,
+            }
+
+    monkeypatch.setattr(
+        mylar.filechecker, 'FileChecker', lambda *args, **kwargs: LegacyParser()
+    )
+
+    record = quality._pack_member_record(root, member)
+
+    assert record['series'] == 'Wolverine'
+    assert record['issue_number'] == '-1'
+
+
 def test_wanted_issue_reuses_filesystem_safe_negative_pack_member(
     tmp_path, monkeypatch
 ):
