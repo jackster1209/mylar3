@@ -98,7 +98,12 @@ def test_shared_cache_root_is_never_treated_as_disposable(tmp_path):
     )
 
 
-def test_ddl_pack_cleanup_expects_pending_files_until_pack_finishes(tmp_path):
+def test_ddl_pack_cleanup_expects_pending_files_until_pack_finishes(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        mylar, 'CONFIG', type('Config', (), {'DDL_LOCATION': str(tmp_path)})()
+    )
     assert PostProcessor._is_ddl_pack_cleanup(True, None, '42488')
     assert not PostProcessor._is_ddl_pack_cleanup(True, '290431', '42488')
     assert not PostProcessor._is_ddl_pack_cleanup(False, None, '42488')
@@ -107,6 +112,11 @@ def test_ddl_pack_cleanup_expects_pending_files_until_pack_finishes(tmp_path):
     pack.mkdir()
     assert PostProcessor._is_ddl_pack_cleanup(
         True, '96121', '9723', str(pack)
+    )
+    nested = pack / 'provider folder'
+    nested.mkdir()
+    assert PostProcessor._is_ddl_pack_cleanup(
+        True, '96121', '9723', str(nested)
     )
 
 
@@ -228,6 +238,141 @@ def test_ddl_pack_notifications_are_collapsed_to_one_summary():
     assert len(sent) == 1
     assert sent[0][1]['summary'] == 'Fables #41-60 (3 issues)'
     assert processor.deferred_notifications == []
+
+
+def test_ddl_pack_notification_summarizes_shared_issue_metadata():
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    processor.deferred_notifications = [
+        {
+            'series': 'Fables',
+            'issue': '#41',
+            'issueid': '41',
+            'annchk': 'no',
+            'module': '[POST-PROCESSING]',
+            'issue_notification': {
+                'published_date': '2005-11-01',
+                'facts': {
+                    'Issue title': 'The Dark Ages',
+                    'Publisher': 'DC Comics · Vertigo',
+                    'Volume': '2002 series',
+                    'Published': 'Nov 1, 2005',
+                    'Format': 'Print',
+                },
+            },
+        },
+        {
+            'series': 'Fables',
+            'issue': '#42',
+            'issueid': '42',
+            'annchk': 'no',
+            'module': '[POST-PROCESSING]',
+            'issue_notification': {
+                'published_date': '2005-12-01',
+                'facts': {
+                    'Issue title': 'Arabian Nights',
+                    'Publisher': 'DC Comics · Vertigo',
+                    'Volume': '2002 series',
+                    'Published': 'Dec 1, 2005',
+                    'Format': 'Print',
+                },
+            },
+        },
+    ]
+    sent = []
+    processor.sendnotify = lambda *args, **kwargs: sent.append((args, kwargs))
+
+    processor._flush_deferred_notifications()
+
+    facts = sent[0][1]['notification_context']['facts']
+    assert facts == {
+        'Publisher': 'DC Comics · Vertigo',
+        'Volume': '2002 series',
+        'Format': 'Print',
+        'Published': 'Nov 1, 2005 → Dec 1, 2005',
+    }
+
+
+def test_quality_notification_enrichment_cannot_fail_a_completed_import(
+    monkeypatch,
+):
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    monkeypatch.setattr(
+        PostProcessor.quality,
+        'completed_upgrade_notification',
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('summary')),
+    )
+    monkeypatch.setattr(PostProcessor.logger, 'warn', lambda *args, **kwargs: None)
+
+    assert processor._remember_quality_notification('123', object()) is False
+    assert not hasattr(processor, 'quality_notifications')
+
+
+def test_notification_source_names_the_actual_getcomics_route(monkeypatch):
+    class Result:
+        @staticmethod
+        def fetchone():
+            return {'site': 'DDL(GetComics)', 'link_type': 'GC-Pixel'}
+
+    class Database:
+        @staticmethod
+        def selectone(*args, **kwargs):
+            return Result()
+
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    processor.download_info = {'provider': 'DDL', 'id': 'download-1'}
+    monkeypatch.setattr(PostProcessor.db, 'DBConnection', lambda: Database())
+
+    assert processor._notification_source() == 'GetComics · PixelDrain'
+
+
+def test_notification_source_names_cached_pack_route(monkeypatch):
+    class Result:
+        @staticmethod
+        def fetchone():
+            return {'site': 'DDL(GetComics)', 'link_type': 'GC-CachedPack'}
+
+    class Database:
+        @staticmethod
+        def selectone(*args, **kwargs):
+            return Result()
+
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    processor.download_info = {'provider': 'DDL', 'id': 'quality-cache-1'}
+    monkeypatch.setattr(PostProcessor.db, 'DBConnection', lambda: Database())
+
+    assert processor._notification_source() == 'GetComics · cached pack'
+
+
+def test_normal_quality_rejection_is_not_counted_as_postprocess_failure():
+    class Database:
+        actions = []
+
+        @classmethod
+        def action(cls, query, args=None):
+            cls.actions.append((query, args))
+
+    processor = PostProcessor.PostProcessor.__new__(PostProcessor.PostProcessor)
+    processor.module = '[TEST]'
+    processor.log = ''
+    processor.failed_files = 0
+    processor.apicall = True
+    mylar.APILOCK = True
+    processor.valreturn = []
+    processor.queue = queue.Queue()
+    tidied = []
+    processor.tidyup = lambda *args, **kwargs: tidied.append((args, kwargs))
+
+    processor._reject_quality_upgrade(
+        Database(), '123', '10', '/cache/member',
+        'candidate is not measurably higher resolution',
+    )
+
+    result = processor.queue.get_nowait()[0]
+    assert processor.failed_files == 0
+    assert mylar.APILOCK is False
+    assert result['quality_rejected'] is True
+    assert result['issueid'] == '123'
+    assert tidied[0][0] == ('/cache/member', True)
 
 
 def test_empty_api_postprocess_releases_global_lock(monkeypatch):

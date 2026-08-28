@@ -30,6 +30,11 @@ on:
           default: false
           required: false
           type: boolean
+        install_archive_tools:
+          description: 'Install unrar/rar for archive-specific tests'
+          default: true
+          required: false
+          type: boolean
         pytest_marks:
           description: 'A list of pytest marks switches for any testing'
           default: ''
@@ -42,31 +47,34 @@ env:
 jobs:
     build:
         runs-on: ${{ inputs.os }}
-        
+        timeout-minutes: 15
+
         steps:
           - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-          - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
           - name: Set up Python ${{ inputs.py }} on ${{ inputs.os }}
             uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
             with:
                 python-version: ${{ inputs.py }}
+                cache: pip
+                cache-dependency-path: |
+                  requirements.txt
+                  tests/requirements.txt
           - name: Install dependencies
             run: |
-              python -m pip install --upgrade pip
-              pip install -r requirements.txt              
+              python -m pip install -r requirements.txt
           - name: Install unrar (Windows)
-            run: choco install unrar
-            if: ${{ runner.os == 'Windows' }}
+            run: choco install unrar --no-progress -y
+            if: ${{ inputs.install_archive_tools && runner.os == 'Windows' }}
           - name: Install unrar (Linux)
             run: |
-              sudo apt-get update
-              sudo apt-get install unrar
-            if: ${{ runner.os == 'Linux' }}
+              sudo apt-get update -qq
+              sudo apt-get install -y unrar
+            if: ${{ inputs.install_archive_tools && runner.os == 'Linux' }}
           - name: Install unrar (macOS)
             run: |
               brew update
               brew install rar
-            if: ${{ runner.os == 'macOS' }}
+            if: ${{ inputs.install_archive_tools && runner.os == 'macOS' }}
           # Custom shell entries used to avoid fail-fast and test all URLs in smoke tests
           - name: Smoke test Mylar pages (Linux)
             # Initial connection test will retry for 120s, early exit if fails

@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 
 from bs4 import BeautifulSoup
 
-from mylar import db, logger
+from mylar import db, logger, quality_discovery
 
 
 GETCOMICS_PROVIDER = 'DDL(GetComics)'
@@ -429,8 +429,9 @@ def refresh_getcomics(
                 time.sleep(request_delay)
 
         recent_error = None
+        recent_written = 0
         try:
-            _refresh_recent_titles(
+            recent_written = _refresh_recent_titles(
                 session,
                 database,
                 base_url,
@@ -475,6 +476,18 @@ def refresh_getcomics(
             },
             {'provider': GETCOMICS_PROVIDER},
         )
+        if processed_sources or recent_written:
+            try:
+                quality_discovery.invalidate(
+                    database, 'GetComics provider catalog refreshed'
+                )
+            except Exception as error:
+                # Provider catalog adapters used by tests and maintenance
+                # tools can intentionally expose only provider tables.
+                logger.fdebug(
+                    '[DDL-PROVIDER-CATALOG] Quality discovery invalidation '
+                    'was unavailable: %s', error,
+                )
         logger.info(
             '[DDL-PROVIDER-CATALOG] Catalog %s: %s releases, processed %s '
             'changed shard(s), coverage %s/%s.',

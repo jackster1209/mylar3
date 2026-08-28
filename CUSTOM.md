@@ -124,6 +124,13 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Pack year validation uses the requested issue's own publication date rather
   than any issue in an overlapping-number series, preventing an archive ending
   in 2003 from matching a different Wolverine volume that began in 2003.
+  When a sitemap title omits years, two distinct completed exact members bind
+  that release page to its proven watched ComicID; explicit multi-volume pages
+  and pages with mixed ownership evidence remain unrestricted.
+  Expected non-overlapping search candidates are logged as informational
+  filtering rather than runtime warnings. Required GetComics request-throttle
+  waits are likewise informational because they indicate healthy rate limiting,
+  not provider failure.
 - PixelDrain files likewise use four bounded, verified byte ranges by default
   and preserve both valid sequential prefixes and partial range files across
   restart. Range state uses the stable queue ID, so changing the issue that
@@ -228,12 +235,15 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   title. GetComics matching accepts the narrowly bounded publisher form that
   places the exact release year immediately beside `Annual` and probes that
   predictable URL, while exact issue/year verification and collection
-  rejection remain mandatory.
+  rejection remain mandatory. A GetComics annual candidate must itself contain
+  an explicit `Annual` marker, preventing a newer four-digit regular issue such
+  as `#1112` from being reinterpreted as an unnumbered annual's publication
+  year.
 - The custom image is published only after the complete regression suite passes.
 
 ## Collection quality and upgrades
 
-- The **Quality** page inventories every CBZ using representative interior-page
+- The **Quality** page inventories every CBZ and CBR using representative interior-page
   dimensions, exposes the current quality distribution, and separates urgent,
   likely, and compare-if-available upgrade candidates. Archive size and
   compression density are shown as context but do not determine the tier.
@@ -246,7 +256,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   whose identity is not tracked remain visible as identity review but cannot
   abort or enter the automatic drain. Provider discovery and every attempt-state
   update apply only to the tracked primary copy, so an upgrade search cannot
-  relabel StoryArc or alternate copies as failed downloads.
+  relabel StoryArc or alternate copies as failed downloads. Upgrade attempts
+  use one guarded compare-and-set state machine for prepared, searching,
+  snatched, validating, and terminal outcomes; stale workers cannot overwrite
+  a newer result, and every terminal transition invalidates discovery once.
 - Local copies are compared with their canonical tracked archive by page
   payload identity, measured dimensions, and page count. The Quality page
   exposes exact duplicates, lower-quality copies, higher local alternatives,
@@ -257,7 +270,7 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   comparisons for manual review. Healthy untracked collected editions and
   StoryArc-only identities are identity-review items, not corrupt-file repairs.
   The guarded cleanup fully
-  decodes the canonical CBZ, rechecks ComicVine identity and page safety, makes
+  decodes the canonical archive, rechecks ComicVine identity and page safety, makes
   and checksum-verifies a path-preserving backup, and removes only proven exact
   or lower-quality alternates inside the configured comics root. StoryArcs and
   ambiguous/equivalent copies are never cleanup candidates.
@@ -266,11 +279,12 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   If verified cleanup removes a comic after the scan's initial path snapshot,
   the vanished path is skipped as absent instead of aborting the inventory.
   Compare-release candidates are included by default, and automatic upgrades
-  are opt-in with a configurable concurrency limit. Candidate retry cooldown is a
-  separate setting (24 hours by default), so failed mirrors can be reconsidered
-  daily without rescanning ten thousand local archives. Existing databases add
-  that setting before the startup default row is inserted, avoiding a partial
-  schema migration on first deployment.
+  are opt-in with a configurable concurrency limit (48 in this fork by default).
+  Candidate retry cooldown is a separate setting (24 hours by default), so
+  failed mirrors can be reconsidered daily without rescanning ten thousand
+  local archives. Existing databases add that setting before the startup
+  default row is inserted, avoiding a partial schema migration on first
+  deployment.
 - Every automatic upgrade checksum-verifies a private backup before search.
   Pack results are disabled unless discovery has validated the pack or a
   candidate-less deep provider search still needs to inspect legacy aggregate
@@ -286,22 +300,48 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   cover variants and scanner-credit pages; unknown extra pages still count, so
   the collected-edition safety bound remains intact.
 - Extracted multi-file quality packs remain cached while the automatic drain
-  advances through other eligible issues from the same release. A failed
-  member match no longer deletes the pack immediately and forces the next
-  issue to download the same multi-gigabyte archive again; normal drain
-  pruning removes it after the release has no eligible work left.
+  advances through other eligible issues from the same release. Cache lookup
+  honors the downloader's actual `tmp_filename`, ranks complete issue manifests
+  ahead of explicit extras archives, and creates a dedicated durable cache row
+  before the shared downloader row can be rebound to another issue. One cache
+  hit indexes the pack once and sends each sibling post-processor only its one
+  unambiguous archive member, then fans out across every open upgrade slot for safely covered sibling
+  IssueIDs; each sibling still gets its own checksum-verified rollback backup,
+  ComicVine identity check, archive audit, page gate, and measured-resolution
+  decision. Cache identity includes the extracted content manifest, so a
+  replaced archive at the same provider URL does not inherit an older
+  rejection. A separate content-to-source binding ties that immutable manifest
+  to its canonical provider and resolved URLs, so cache reuse and protection
+  survive the mutable per-issue suffix on an extraction directory. A terminal
+  result cools down that exact immutable cache identity
+  before refill or sibling fan-out can select it again; a newly downloaded
+  full manifest on the same release page remains independently eligible. A
+  failed member match no longer deletes the pack immediately and
+  forces the next issue to download the same multi-gigabyte archive again;
+  normal drain pruning removes it after the release has no eligible work left.
+  Pruning first collapses byte-equivalent extraction directories while keeping
+  one complete manifest. Remaining unique files are checksum-verified into a
+  dedicated `Pack Extras` library folder before the final cache copy is
+  removed; explicit extras packs follow the same preserve-before-delete rule.
 - Startup post-processing recovery binds a completed DDL row to the active
   quality attempt's exact candidate page. An older completed download for the
   same IssueID can no longer race the interrupted active release, reject the
   attempt, and leave its real download orphaned. It also ignores historical
   completed rows while another row for that IssueID is queued or downloading,
   so a resumable partial ZIP is never mistaken for a completed pack and
-  extracted before its downloader restarts.
+  extracted before its downloader restarts. A recovered multi-file quality
+  pack is indexed once and only its one unambiguous tracked member is sent to
+  post-processing. If the member is absent, recovery closes the attempt as a
+  content mismatch instead of traversing every archive in the pack.
 - Bounded direct downloads write 64 KiB chunks and reject a connection that
   transfers less than 1 MiB in a 30-second progress window. This detects
   provider slow-trickle responses that keep the socket alive indefinitely
   without advancing the on-disk partial; the normal resumable mirror retry
   preserves every verified byte already written.
+- The direct-download worker pool is bounded from one through four with
+  `MYLAR_DDL_WORKERS`; this fork's deployment uses four so independent release
+  downloads can progress together while per-host pacing and cooldowns remain
+  enforced.
 - Large resumable downloads from the GetComics `comicfiles.ru` CDN fetch eight
   bounded ranges concurrently by default, configurable from one through eight
   with `MYLAR_CDN_SEGMENTS`. Each range is verified in a private temporary file
@@ -379,10 +419,30 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   external route remains, and vanished page links are retired on recheck.
   Merely visible native buttons remain `advertised` until an actual selection
   or download proves them; they are not presented as verified availability.
-- A cached pack that post-processing proved does not contain the requested
-  issue observes the normal retry cooldown even when another mirror remains
-  merely advertised, temporarily unavailable, or otherwise unverified. The
-  quality drain cannot requeue the same known-missing cache every five seconds.
+  Candidate and route handoff uses immutable typed values backed by the shared
+  canonical `ReleaseIdentity`; attempts persist that release-identity key while
+  transport paths retain their backward-compatible exact wrapper identity.
+- A cached pack failure is scoped to that exact persisted manifest, so a later
+  complete pack can recover an issue that previously hit the page's extras
+  archive. Whenever post-processing finds no match for the requested tracked
+  issue, the downloaded manifest identity is attached to the terminal attempt
+  and its exact release section is marked `content_mismatch` for every sibling
+  IssueID. This also catches a provider button that downloads a different
+  series despite containing otherwise valid comics. All mirrors from that
+  proven wrong-content section are excluded while a distinct full-issue
+  section remains eligible, and the same cached bytes cannot trigger an
+  immediate redownload loop. Legacy path rows created before section IDs also
+  inherit the mismatch when their advertised byte size matches, including new
+  encrypted wrapper URLs that appear only after the first rejection;
+  differently sized legacy packs and distinct modern sections remain eligible.
+- Normal Wanted searches consult retained pack manifests before making another
+  provider request. An exact tracked member is atomically claimed, validated by
+  the ordinary post-processor, and recorded as a cached-pack acquisition;
+  filesystem-safe `0-1` and Unicode fraction spellings are normalized for
+  issues such as `#-1` and `#½`. Multiple exact members from one extraction
+  survive a restart as independent work instead of being collapsed by their
+  shared directory. Failed cached members remain exhausted so provider search
+  can rotate normally.
 - Candidate paths retain their exact release-section identity and resolve each
   button's size from its nearest metadata block, including malformed nested
   GetComics markup. If one split-pack section is exhausted, an untried mirror
@@ -392,15 +452,37 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   rechecks their route inventory without queueing downloads. The Quality page
   shows each path and its effective state, counts externally handled routes,
   filters them separately, and provides an issue-scoped **Check paths** action.
+  A scheduled monitor is coalesced when any monitor completed within the prior
+  hour, while explicit manual discovery and forced scans still run immediately.
   Automatic upgrades remain limited to native paths and the existing verified
   HD/identity/archive replacement gates. Route refresh uses the configured
   candidate retry interval, while a recently checked TeraBox route is
   immediately rechecked once when persisted CLI authorization makes it native.
+  Candidate discovery has a durable input generation. Library scans, provider
+  catalog refreshes, quality-setting changes, and terminal attempts advance
+  it; a discovery run records only the generation it actually observed, so an
+  event arriving mid-run is not lost. Unchanged one-minute drains skip the
+  catalog and pack-cache scans in constant time; pack maintenance still runs
+  after discovery or candidate waves and during the daily monitor, with the
+  retry boundary as a fallback. Idempotent quality-schema setup is cached after
+  its first successful process-level check, so hot drain helpers do not repeat
+  dozens of `CREATE`, `PRAGMA`, and index commits against an unchanged database.
+  An empty candidate evaluation also persists the discovery generation it
+  exhausted, preventing every minute from rewalking hundreds of cooling-down
+  rows and their attempt history. Any invalidation or elapsed retry deadline
+  makes that generation eligible for evaluation again.
 - Automatic upgrading is a continuous bounded drain rather than a daily quota.
-  A one-minute scheduler keeps the configured number of upgrades in flight and
-  refills open slots until no eligible candidate remains. A terminal success,
-  rejection, or provider failure also requests an immediate durable refill;
-  the minute schedule remains the missed-event fallback.
+  A one-minute scheduler keeps up to 48 upgrades in flight by default and
+  refills open slots until no eligible candidate remains. Cached packs fill a
+  whole open-slot wave at once instead of advancing one issue per scheduler
+  pass. Each selected cached member keeps a stable content identity, so
+  importing or removing unrelated siblings cannot make the same rejected
+  issue look like a new release on the next refill. A retained pack with no
+  unambiguous exact member is not new-release evidence and cannot bypass that
+  issue's measured-rejection cooldown. A terminal success,
+  rejection, or provider failure advances the discovery generation and also
+  requests an immediate durable refill; the minute schedule remains the
+  missed-event fallback.
   Automatic refills yield while any primary issue or annual remains `Wanted`
   or `Snatched`, keeping repair and back-catalog acquisition ahead of optional
   quality replacements without discarding discovered upgrade candidates.
@@ -419,17 +501,20 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Quality discovery also considers bounded issue-run packs when no exact issue
   page exists. It ignores TPBs, omnibuses, collections, books, ambiguous
   ranges, mismatched years, and mismatched volumes; shared packs are processed
-  one issue at a time. A full-series pack labeled only with the series' start
-  year may cover later publication years when the exact series, volume, and
-  requested issue range all agree; both discovery and final search filtering
-  preserve and apply that rule through final mirror selection. The pack path admits only the requested Downloaded issue
-  and retains the existing exact-member, watched-range, ComicVine identity,
-  page-count, and measured-resolution gates before replacement.
+  in bounded waves from one retained extraction. A full-series pack labeled
+  only with the series' start year may cover later publication years when the
+  exact series, volume, and requested issue range all agree; both discovery and
+  final search filtering preserve and apply that rule through final mirror
+  selection. Each issue-specific post-processing job admits only its requested
+  Downloaded issue and retains the existing exact-member, watched-range,
+  ComicVine identity, page-count, and measured-resolution gates before
+  replacement.
   Once every exact issue page is cooling down, discovery falls through to a
   matching bounded pack instead of allowing the exhausted exact page to hide
-  it. When an automatic drain wave reaches zero active candidates, it
-  immediately reruns catalog discovery and queues the next alternative release
-  wave rather than waiting for the next daily monitor.
+  it. When a terminal outcome leaves an automatic drain wave with zero active
+  candidates, that invalidation runs discovery once and queues the next
+  alternative release wave. Later idle minute drains remain cheap until an
+  input changes or the retry boundary expires.
   Popular-series searches inspect a deep bounded catalog window so older exact
   issues are not hidden behind hundreds of newer similarly named posts.
   Sitemap slugs preserve explicit volume numbers while restoring issue ranges,
@@ -467,7 +552,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   downloaded and definitively rejected by measured quality or identity gates
   remains suppressed for the normal monthly recheck window. The same applies
   when post-processing proves the cached extraction contains no matching
-  member, preventing that content failure from becoming a rapid retry loop.
+  member: its manifest identity prevents that content failure from becoming a
+  rapid retry loop while a genuinely different pack remains eligible.
 - Quality upgrade searches consume their already-validated GetComics candidate
   page before any year-scoped catalog lookup or provider search. This keeps
   later-published complete runs from being missed by the issue year and avoids
@@ -485,9 +571,19 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   the same verified release page and advertised issue subrange, avoiding
   repeated large downloads without feeding an issue the wrong disjoint archive.
   The drain removes that exact scoped cache directory once no eligible or
-  active upgrade still references its candidate URL.
+  active upgrade still references its candidate URL, but only after any
+  unmatched unique content has been verified in `Pack Extras`. Members whose
+  page fingerprint is already present in the scanned library are not copied a
+  second time; distinct alternates and untracked extras are preserved before
+  the cache is deleted. Once the final candidate set is empty, the same
+  content-verified cleanup retires six-hour-old orphan extractions whose mutable
+  issue suffix no longer matches their downloader record, plus aged empty
+  recovery directories; exact current references and recent paths remain.
 - TeraBox paths become native only when the pinned official TeraBox CLI and its
-  persisted local authorization are present. CLI 1.1.0's advertised `--config`
+  persisted, unexpired local authorization are present. A config whose
+  `expires_at` is already past is treated as external until it is refreshed,
+  preventing every upgrade from retrying a known-expired token before normal
+  mirrors. CLI 1.1.0's advertised `--config`
   flag does not control its credential store, so Mylar isolates the vendor
   `terabox/config.json` layout by setting a private `HOME` and
   `XDG_CONFIG_HOME` for every subprocess. Mylar resolves only allowlisted
@@ -565,14 +661,33 @@ Last reviewed against upstream `nightly`: **2026-08-07**
     library.
   - `PING ME` means automation needs intervention and includes the exact
     IssueID to provide to an agent.
+- Operational messages use consistent **Problem/Result**, **Next**, and **You**
+  fields, name the actual GetComics download route when known, and reserve
+  `PING ME` for work that really needs investigation. A final validation
+  failure that already queued another candidate is reported as `RETRYING`, not
+  as a contradictory intervention alert.
+- IssueID-backed alerts use the library database as the canonical identity:
+  series and issue number, volume year/version, issue title, publisher/imprint,
+  publication date, and print/digital or annual/special format. Multi-issue
+  completion batches keep titles and dates on each compact line, while pack
+  summaries retain their common publisher/volume/format and publication span.
+- Verified quality replacements use a distinct `UPGRADED` result with the
+  measured before/after tier and page dimensions, page-count comparison,
+  selected release variant, actual archive size, and rollback-retention state.
+  Routine automatic upgrade misses and measured rejections remain quiet.
 - A 15-minute watchdog sends one action alert for DDL jobs or currently
   `Snatched` issues/annuals that have made no progress for two hours. Historical
   snatch records for removed, Archived, Wanted, or Downloaded issues are never
   actionable and are ignored. Alerts are deduplicated within the running
   process.
 - Successful imports arriving within 45 seconds are summarized in one `READY`
-  message. Pack imports use the same batching path, so automatic recovery cannot
-  produce bursts of per-issue queue and completion notices.
+  message. Upgrade completions use the same batching path and mixed batches
+  identify imports versus replacements. Pack summaries retain their issue range
+  and count, so automatic recovery cannot produce bursts of per-issue queue and
+  completion notices.
+- Telegram requests have bounded connection/read timeouts, never include the bot
+  token in HTTP failure logs, and prefer the complete text over a cover image
+  when Telegram's shorter caption limit would hide useful details.
 
 ## Post-processing and metadata
 
@@ -775,6 +890,11 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   requeued and resumed instead of being converted into failures, while unknown
   legacy daemon jobs still fail closed because their Python callables cannot be
   reconstructed safely.
+- A queued series rescan whose comic was deleted or whose library location was
+  cleared before execution completes as a documented skip instead of crashing
+  the worker on a `None` path. The startup library-write probe uses a private
+  temporary directory and always removes it, avoiding the expected-missing
+  `.zzz_check` warning and residue.
 - Acquisition search reservations persist their complete queue payload before
   the in-memory handoff. Queued, dispatched, running, and delayed provider
   retries are rehydrated after restart; batch producers such as Pull List,
@@ -842,6 +962,15 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   ephemeral retention, and consistent online-backup snapshots. Maintenance can
   checkpoint and compact reclaimable pages during an operator-chosen quiet
   window.
+- Fork-owned schema changes use a contiguous, checksum-verified migration
+  ledger. A pending migration runs once inside `BEGIN IMMEDIATE`, records its
+  version in the same transaction, and must pass `PRAGMA quick_check` before it
+  commits. Existing databases receive a verified pre-migration SQLite backup
+  when a backup location is configured. Unknown versions, ledger gaps, edited
+  migration history, backup failures, and migration exceptions fail startup
+  closed instead of leaving the service on a partially understood schema.
+  Migration 1 adopts the existing fork runtime tables; future migrations must
+  be appended rather than changing an applied migration.
 - Bounded in-memory route and normalized SQL telemetry identifies slow paths
   without persisting request parameters. A daily leased maintenance job flushes
   aggregates, prunes expired cache/telemetry, performs `quick_check`, recovers
@@ -850,9 +979,15 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   library instead of repeating the same newest files. It also
   analyzes/checkpoints the database and creates a verified rotating SQLite
   backup.
-- End-to-end acquisition fixtures and route performance budgets cover numbered
-  annuals, stable job ownership, provider outcomes, final validation, cached
-  Pull List rendering, and asynchronous Search behavior.
+- A deterministic acquisition harness runs the real durable search queue,
+  provider handoff, range-capable remote-ZIP downloader, post-processing, final
+  validation, and library publication without public network traffic. It covers
+  an ordinary Wanted issue, an accepted resolution upgrade with a verified
+  rollback copy, a wrong-identity replacement rejected before publication, and
+  cached-pack fan-out that imports every tracked member in one batch. Additional
+  end-to-end fixtures and route performance budgets cover numbered annuals,
+  stable job ownership, provider outcomes, cached Pull List rendering, and
+  asynchronous Search behavior.
 - Fault-injection coverage exercises stale and delayed leases, orphaned DDL
   snatches, active/completed-download safety boundaries, expired provider
   cooldowns, real HTTP 429 responses, clean-session recovery, and host-isolated
@@ -879,16 +1014,24 @@ docker build -f Dockerfile.local -t mylar3-custom:local .
 ```
 
 The fork also carries a pinned local Dockerfile and a custom image workflow that
-publishes `ghcr.io/feedthejim/mylar3:custom`. The image overlays the complete
-`mylar/` package and default interface directory so backend and frontend changes
-ship together. Live deployment is validated separately from committing and
-pushing source changes.
+publishes `ghcr.io/feedthejim/mylar3:custom` plus an immutable
+`sha-<git-commit>` tag. A `custom` push runs the complete regression suite once,
+reuses pip and Docker build caches, builds the native ARM64 image, and starts the
+built image for an HTTP health smoke test before either tag is published. The
+four-lane Windows/Linux and minimum/maximum-Python smoke matrix runs weekly,
+manually, and on non-main feature branches instead of blocking every personal
+deployment. The image overlays the complete `mylar/` package and default
+interface directory so backend and frontend changes ship together. Live
+deployment is validated separately from committing and pushing source changes.
 
 ## Maintenance and repair tooling
 
 The `utilities/` directory contains personal, backup-first tools that are not
 part of upstream Mylar:
 
+- print one compact, read-only live snapshot that separates primary Wanted and
+  Snatched work, DDL activity, background jobs, quality upgrades, health
+  signals, the running image revision, and SQLite integrity;
 - audit library metadata, page/archive integrity, and Codex extras;
 - build a read-only, sortable CBZ quality inventory from interior-page image
   resolution, with separate upgrade and repair priorities;
@@ -902,7 +1045,15 @@ Repair reports committed as JSON document specific completed maintenance runs;
 they do not contain the live Mylar database, credentials, or private runtime
 configuration.
 
+Run `python3 utilities/mylar_state.py` from the Docker host for the compact live
+snapshot. Use `--no-docker --url <mylar-url>` when only the read-only HTTP view
+is available.
+
 ## Verification
+
+The concise acquisition state map, ownership boundaries, invariants, and
+module-to-focused-test routing live in
+[`docs/acquisition-architecture.md`](docs/acquisition-architecture.md).
 
 GetComics regression cases are prioritized from issues currently marked Wanted
 or Missing in the deployed Mylar database. Keep representative coverage for
@@ -914,6 +1065,12 @@ Run the focused regression suite with:
 
 ```bash
 .venv/bin/python -m pytest -q tests/test_provider_catalog.py tests/test_getcomics_pack.py tests/test_search_filer.py
+```
+
+Run the acquisition and schema safety gates directly with:
+
+```bash
+PYTHONPATH=lib .venv/bin/python -m pytest -q tests/test_acquisition_e2e.py tests/test_schema_migrations.py
 ```
 
 The fork adds focused regression coverage for DDL hosts and queues, pack

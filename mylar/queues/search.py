@@ -191,6 +191,10 @@ def _notify_action_needed(item, detail):
         issue=item.get('issuenumber'),
         issueid=issueid,
         detail=detail,
+        next_step=(
+            'The issue remains Wanted while Mylar continues with other work; '
+            'inspect its current provider routes.'
+        ),
     )
 
 
@@ -478,7 +482,33 @@ def search_queue(queue):
                             logger.warn(f"CRC Check: File {fullpath} failed condition check ({filecondition['quality']}).  Ignoring.")
                             local_check['status'] = False
 
-                    if local_check['status'] is True:
+                    cached_member = None
+                    if (
+                        local_check['status'] is not True
+                        and not item.get('upgrade_search')
+                    ):
+                        try:
+                            from mylar import quality
+                            cached_member = quality.queue_cached_wanted_member(
+                                item['issueid'], item['comicid']
+                            )
+                        except Exception:
+                            logger.exception(
+                                '[PACK-CACHE-INGEST] Cache lookup failed for '
+                                'IssueID %s; continuing to provider search.',
+                                item['issueid'],
+                            )
+
+                    if cached_member is not None:
+                        _release_backfill_series(item)
+                        _finish_search_job(
+                            item,
+                            {
+                                'status': 'cached-pack-member-queued',
+                                'download_id': cached_member['download_id'],
+                            },
+                        )
+                    elif local_check['status'] is True:
                         mylar.PP_QUEUE.put({
                             'nzb_name':     local_check['filename'],
                             'nzb_folder':   local_check['filepath'],

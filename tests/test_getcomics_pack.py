@@ -10,6 +10,7 @@ import mylar
 from mylar import getcomics
 from mylar import helpers
 from mylar import provider_catalog
+from mylar import quality
 from mylar import search_filer
 
 
@@ -421,6 +422,22 @@ def test_quality_upgrade_does_not_fall_through_to_unrelated_page_section():
 
     assert variant == 'normal'
     assert selected == verified_issue
+
+
+@pytest.mark.unit
+def test_quality_upgrade_filters_proven_wrong_content_paths(monkeypatch):
+    downloads = [
+        {'links': 'https://example/extras', 'site': 'pixeldrain'},
+        {'links': 'https://example/full', 'site': 'pixeldrain'},
+    ]
+    monkeypatch.setattr(
+        quality, 'candidate_path_rejected',
+        lambda candidate_url, wrapper_url: wrapper_url.endswith('/extras'),
+    )
+
+    assert getcomics._without_rejected_quality_paths(
+        downloads, 'https://getcomics.org/example/'
+    ) == [downloads[1]]
 
 
 @pytest.mark.unit
@@ -941,6 +958,48 @@ def test_catalog_result_handles_provider_year_inside_annual_title(monkeypatch):
     assert results[0]['link'].endswith(
         '/superman-2026-annual-year-one-thousand-1-2026/'
     )
+
+
+@pytest.mark.unit
+def test_catalog_annual_skips_newer_ordinary_series_issue(monkeypatch):
+    annual_url = (
+        'https://getcomics.org/dc/'
+        'detective-comics-2026-annual-1-2026/'
+    )
+    monkeypatch.setattr(
+        provider_catalog,
+        'get_getcomics_candidates',
+        lambda year: [
+            {
+                'source_url': (
+                    'https://getcomics.org/dc/detective-comics-1112-2026/'
+                ),
+                'title': 'Detective Comics #1112 (2026)',
+                'published_date': '2026-08-26',
+                'category': 'dc',
+            },
+            {
+                'source_url': annual_url,
+                'title': 'Detective Comics 2026 Annual #1 (2026)',
+                'published_date': '2026-07-31',
+                'category': 'dc',
+            },
+        ],
+    )
+    client = object.__new__(getcomics.GC)
+    client.url = 'https://getcomics.org'
+    client.query = {
+        'comicname': 'Detective Comics 2026 Annual',
+        'issue': '1',
+        'year': '2026',
+    }
+    client.oneoff = False
+    client.title_oneoff = False
+    client.pack_receipts = []
+
+    results = list(client.catalog_results({'booktype': 'Print'}))
+
+    assert [result['link'] for result in results] == [annual_url]
 
 
 @pytest.mark.unit

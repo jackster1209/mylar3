@@ -10,6 +10,8 @@ def test_normalizes_series_punctuation_and_unicode():
 def test_normalizes_special_and_decimal_issue_numbers():
     assert normalize_issue("#001.50") == "1.5"
     assert normalize_issue("½") == "0.5"
+    assert normalize_issue("0½") == "0.5"
+    assert normalize_issue("1½") == "1.5"
     assert normalize_issue("Director's Cut") == "director'scut"
 
 

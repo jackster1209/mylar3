@@ -1039,7 +1039,7 @@ def _transition_to_snatched(myDB, table, issueid):
     return cursor.rowcount == 1
 
 
-def foundsearch(ComicID, IssueID, mode=None, down=None, provider=None, SARC=None, IssueArcID=None, module=None, hash=None, crc=None, comicname=None, issuenumber=None, pullinfo=None):
+def foundsearch(ComicID, IssueID, mode=None, down=None, provider=None, SARC=None, IssueArcID=None, module=None, hash=None, crc=None, comicname=None, issuenumber=None, pullinfo=None, quality_upgrade=False):
     # When doing a Force Search (Wanted tab), the resulting search calls this to update.
 
     # this is all redudant code that forceRescan already does.
@@ -1051,6 +1051,13 @@ def foundsearch(ComicID, IssueID, mode=None, down=None, provider=None, SARC=None
         module = ''
     module += '[UPDATER]'
 
+    if quality_upgrade:
+        logger.info(
+            '[QUALITY-UPGRADE] Keeping IssueID %s in its current library '
+            'state while the replacement is validated.',
+            IssueID,
+        )
+        return True
     myDB = db.DBConnection()
     modcomicname = False
 
@@ -1285,6 +1292,34 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
     myDB = db.DBConnection()
     # file check to see if issue exists
     rescan = myDB.selectone('SELECT * FROM comics WHERE ComicID=?', [ComicID]).fetchone()
+    if rescan is None:
+        logger.warn(
+            '%s Skipping rescan because ComicID %s no longer exists.',
+            module, ComicID,
+        )
+        return {
+            'status': 'skipped', 'reason': 'series no longer exists',
+            'comicid': str(ComicID),
+        }
+    comic_location = str(rescan['ComicLocation'] or '').strip()
+    if not comic_location or comic_location.casefold() == 'none':
+        logger.warn(
+            '%s Skipping rescan for ComicID %s because its library location '
+            'is not configured.', module, ComicID,
+        )
+        return {
+            'status': 'skipped', 'reason': 'series location is not configured',
+            'comicid': str(ComicID),
+        }
+    if archive is None and not os.path.isdir(comic_location):
+        logger.warn(
+            '%s Skipping rescan for ComicID %s because its library location '
+            'is unavailable: %s', module, ComicID, comic_location,
+        )
+        return {
+            'status': 'skipped', 'reason': 'series location is unavailable',
+            'comicid': str(ComicID),
+        }
     if rescan['AlternateSearch'] is not None:
         altnames = rescan['AlternateSearch'] + '##'
     else:
@@ -1313,10 +1348,15 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
     else:
         for ascan in annscan:
             #logger.info('ReleaseComicName: ' + ascan['ReleaseComicName'])
-            if ascan['ReleaseComicName'] not in altnames:
-                altnames += ascan['ReleaseComicName'] + '!!' + ascan['ReleaseComicID'] + '##'
+            release_name = str(ascan['ReleaseComicName'] or '').strip()
+            release_id = str(ascan['ReleaseComicID'] or '').strip()
+            if release_name and release_name not in altnames:
+                altnames += release_name + '!!' + release_id + '##'
         altnames = altnames[:-2]
-    logger.info(module + ' Now checking files for ' + rescan['ComicName'] + ' (' + str(rescan['ComicYear']) + ') in ' + rescan['ComicLocation'])
+    logger.info(
+        '%s Now checking files for %s (%s) in %s',
+        module, rescan['ComicName'], rescan['ComicYear'], comic_location,
+    )
     fca = []
     if archive is None:
         tval = filechecker.FileChecker(dir=rescan['ComicLocation'], watchcomic=rescan['ComicName'], Publisher=rescan['ComicPublisher'], AlternateSearch=altnames)

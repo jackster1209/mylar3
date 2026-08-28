@@ -40,7 +40,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 import cherrypy
 
-from mylar import logger, versioncheckit, rsscheckit, searchit, weeklypullit, PostProcessor, updater, helpers, sabnzbd, db_maintenance, job_manager, queue_recovery
+from mylar import logger, versioncheckit, rsscheckit, searchit, weeklypullit, PostProcessor, updater, helpers, sabnzbd, db_maintenance, job_manager, queue_recovery, schema_migrations
 from mylar.queues import (
     audit_stuck_downloads,
     ddl_downloader,
@@ -320,6 +320,12 @@ def initialize(config_file):
         logger.info('Checking to see if the database has all tables....')
         try:
             dbcheck()
+        except schema_migrations.MigrationError:
+            logger.exception(
+                'A database migration failed; refusing to start against an '
+                'unknown or partially upgraded schema.'
+            )
+            raise
         except Exception as e:
             logger.error('Cannot connect to the database: %s' % e)
         else:
@@ -1037,38 +1043,6 @@ def _reconcile_completed_snatched_history(cursor):
     return reconciled, cursor.rowcount
 
 
-def _backfill_quality_candidate_urls(cursor):
-    """Separate legacy provider redirects from their catalog identities."""
-    updated = 0
-    for (
-        attempt_id,
-        candidate_url,
-        candidate_resolved_url,
-        baseline_json,
-    ) in cursor.execute(
-        'SELECT id,candidate_url,candidate_resolved_url,baseline_json '
-        'FROM quality_upgrade_attempts WHERE baseline_json IS NOT NULL'
-    ).fetchall():
-        try:
-            original_candidate_url = json.loads(baseline_json).get('candidate_url')
-        except (AttributeError, TypeError, ValueError):
-            continue
-        if (
-            original_candidate_url
-            and candidate_url
-            and str(original_candidate_url).rstrip('/')
-            != str(candidate_url).rstrip('/')
-            and not candidate_resolved_url
-        ):
-            cursor.execute(
-                'UPDATE quality_upgrade_attempts '
-                'SET candidate_url=?,candidate_resolved_url=? WHERE id=?',
-                (original_candidate_url, candidate_url, attempt_id),
-            )
-            updated += cursor.rowcount
-    return updated
-
-
 def dbcheck():
     conn = sql_db()
     c_error = 'sqlite3.OperationalError'
@@ -1106,88 +1080,24 @@ def dbcheck():
     c.execute('CREATE TABLE IF NOT EXISTS tmp_searches (query_id INTEGER, comicid INTEGER, comicname TEXT, publisher TEXT, publisherimprint TEXT, comicyear TEXT, issues TEXT, volume TEXT, deck TEXT, url TEXT, type TEXT, cvarcid TEXT, arclist TEXT, description TEXT, haveit TEXT, mode TEXT, searchtype TEXT, comicimage TEXT, thumbimage TEXT, created_at TEXT, expires_at TEXT, PRIMARY KEY (query_id, comicid))')
     c.execute('CREATE TABLE IF NOT EXISTS notifs(session_id INT, date TEXT, event TEXT, comicid TEXT, comicname TEXT, issuenumber TEXT, seriesyear TEXT, status TEXT, message TEXT, PRIMARY KEY (session_id, date))')
     c.execute('CREATE TABLE IF NOT EXISTS provider_searches(id INTEGER UNIQUE, provider TEXT UNIQUE, type TEXT, lastrun INTEGER, active TEXT, hits INTEGER DEFAULT 0)')
-    c.execute('CREATE TABLE IF NOT EXISTS background_jobs(job_key TEXT PRIMARY KEY, job_type TEXT NOT NULL, state TEXT NOT NULL, requested_at TEXT NOT NULL, started_at TEXT, heartbeat_at TEXT, finished_at TEXT, owner TEXT, payload TEXT, progress INTEGER DEFAULT 0, result TEXT, error TEXT)')
-    background_job_columns = {row[1] for row in c.execute('PRAGMA table_info(background_jobs)')}
-    background_job_upgrades = {
-        'available_at': 'TEXT',
-        'attempts': 'INTEGER DEFAULT 0',
-        'max_attempts': 'INTEGER DEFAULT 1',
-        'priority': 'INTEGER DEFAULT 0',
-        'lease_seconds': 'INTEGER DEFAULT 900',
-    }
-    for column, definition in background_job_upgrades.items():
-        if column not in background_job_columns:
-            c.execute('ALTER TABLE background_jobs ADD COLUMN %s %s' % (column, definition))
-    c.execute('CREATE TABLE IF NOT EXISTS job_events(id INTEGER PRIMARY KEY AUTOINCREMENT, job_key TEXT NOT NULL, job_type TEXT, from_state TEXT, to_state TEXT NOT NULL, occurred_at TEXT NOT NULL, owner TEXT, detail TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS provider_outcomes(IssueID TEXT NOT NULL, release_key TEXT NOT NULL, provider TEXT NOT NULL, source_key TEXT NOT NULL DEFAULT "", outcome TEXT NOT NULL, reason TEXT, attempted_at TEXT NOT NULL, next_eligible_at TEXT, PRIMARY KEY (IssueID, release_key, provider, source_key))')
-    c.execute('CREATE TABLE IF NOT EXISTS provider_catalog(provider TEXT NOT NULL, source_url TEXT NOT NULL, title TEXT NOT NULL, normalized_title TEXT NOT NULL, published_date TEXT, category TEXT, refreshed_at TEXT NOT NULL, source_sitemap TEXT, title_source TEXT NOT NULL DEFAULT \'html\', PRIMARY KEY (provider, source_url))')
-    c.execute('CREATE TABLE IF NOT EXISTS provider_catalog_state(provider TEXT PRIMARY KEY, last_attempt TEXT, last_success TEXT, last_full_success TEXT, entry_count INTEGER DEFAULT 0, source_count INTEGER DEFAULT 0, completed_sources INTEGER DEFAULT 0, status TEXT NOT NULL, error TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS provider_catalog_sources(provider TEXT NOT NULL, source_url TEXT NOT NULL, last_modified TEXT, refreshed_at TEXT, entry_count INTEGER DEFAULT 0, status TEXT NOT NULL, error TEXT, PRIMARY KEY (provider, source_url))')
-    provider_catalog_columns = {row[1] for row in c.execute('PRAGMA table_info(provider_catalog)')}
-    if 'source_sitemap' not in provider_catalog_columns:
-        c.execute('ALTER TABLE provider_catalog ADD COLUMN source_sitemap TEXT')
-    if 'title_source' not in provider_catalog_columns:
-        c.execute("ALTER TABLE provider_catalog ADD COLUMN title_source TEXT NOT NULL DEFAULT 'html'")
-    provider_catalog_state_columns = {row[1] for row in c.execute('PRAGMA table_info(provider_catalog_state)')}
-    if 'last_full_success' not in provider_catalog_state_columns:
-        c.execute('ALTER TABLE provider_catalog_state ADD COLUMN last_full_success TEXT')
-    if 'source_count' not in provider_catalog_state_columns:
-        c.execute('ALTER TABLE provider_catalog_state ADD COLUMN source_count INTEGER DEFAULT 0')
-    if 'completed_sources' not in provider_catalog_state_columns:
-        c.execute('ALTER TABLE provider_catalog_state ADD COLUMN completed_sources INTEGER DEFAULT 0')
-    c.execute('CREATE TABLE IF NOT EXISTS search_cache(cache_key TEXT PRIMARY KEY, query TEXT NOT NULL, search_type TEXT NOT NULL, mode TEXT NOT NULL, page INTEGER NOT NULL, page_size INTEGER NOT NULL, total INTEGER, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, result_json TEXT NOT NULL)')
-    c.execute('CREATE TABLE IF NOT EXISTS search_requests(query_id TEXT PRIMARY KEY, query TEXT NOT NULL, normalized_query TEXT NOT NULL, search_type TEXT NOT NULL, mode TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)')
-    c.execute('CREATE TABLE IF NOT EXISTS acquisition_validation(IssueID TEXT PRIMARY KEY, ComicID TEXT, path TEXT, archive_ok INTEGER NOT NULL, metadata_ok INTEGER, page_count INTEGER, status TEXT NOT NULL, reason TEXT, validated_at TEXT NOT NULL)')
-    c.execute('CREATE TABLE IF NOT EXISTS acquisition_decisions(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, release_key TEXT, provider TEXT, stage TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT, candidate TEXT, created_at TEXT NOT NULL)')
-    c.execute('CREATE TABLE IF NOT EXISTS library_quality(path TEXT PRIMARY KEY, IssueID TEXT, ComicID TEXT, series TEXT, issue_number TEXT, year TEXT, publisher TEXT, archive_bytes INTEGER, page_count INTEGER, sample_count INTEGER, median_short_edge INTEGER, median_long_edge INTEGER, minimum_short_edge INTEGER, minimum_long_edge INTEGER, median_megapixels REAL, density REAL, dominant_format TEXT, comicinfo_status TEXT, content_fingerprint TEXT, scan_status TEXT, error TEXT, quality_tier TEXT, upgrade_action TEXT, present INTEGER DEFAULT 1, scanned_at TEXT, last_checked_at TEXT, available_count INTEGER DEFAULT 0, candidate_title TEXT, candidate_url TEXT, candidate_provider TEXT, candidate_variant TEXT, candidate_bytes INTEGER, candidate_options_json TEXT, automation_status TEXT, last_attempt_at TEXT, last_upgraded_at TEXT, ownership_status TEXT, canonical_path TEXT, local_comparison TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS quality_scan_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL, archive_count INTEGER DEFAULT 0, candidate_count INTEGER DEFAULT 0, error TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS quality_upgrade_attempts(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, state TEXT NOT NULL, candidate_provider TEXT, candidate_url TEXT, candidate_title TEXT, candidate_resolved_url TEXT, candidate_variant TEXT, candidate_bytes INTEGER, candidate_release_key TEXT, candidate_options_json TEXT, baseline_path TEXT NOT NULL, backup_path TEXT, baseline_json TEXT, candidate_json TEXT, reason TEXT, allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, finished_at TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS quality_candidate_paths(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, attempt_id INTEGER, candidate_url TEXT NOT NULL, wrapper_key TEXT NOT NULL, variant TEXT, advertised_size TEXT, candidate_bytes INTEGER, release_section TEXT, host TEXT, link_type TEXT, wrapper_url TEXT, target_url TEXT, target_host TEXT, native_supported INTEGER NOT NULL DEFAULT 0, availability_state TEXT NOT NULL DEFAULT \'advertised\', download_state TEXT NOT NULL DEFAULT \'untried\', reason TEXT, discovered_at TEXT NOT NULL, checked_at TEXT, attempted_at TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS quality_settings(id INTEGER PRIMARY KEY CHECK(id=1), monitor_enabled INTEGER NOT NULL DEFAULT 1, auto_upgrade INTEGER NOT NULL DEFAULT 0, include_compare INTEGER NOT NULL DEFAULT 1, allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, scan_interval_hours INTEGER NOT NULL DEFAULT 168, candidate_retry_hours INTEGER NOT NULL DEFAULT 24, max_auto_upgrades INTEGER NOT NULL DEFAULT 3, backup_retention_days INTEGER NOT NULL DEFAULT 30)')
-    for quality_table, quality_columns in (
-        ('library_quality', (
-            ('candidate_variant', 'TEXT'),
-            ('candidate_bytes', 'INTEGER'),
-            ('candidate_options_json', 'TEXT'),
-            ('content_fingerprint', 'TEXT'),
-        )),
-        ('quality_upgrade_attempts', (
-            ('candidate_resolved_url', 'TEXT'),
-            ('candidate_variant', 'TEXT'),
-            ('candidate_bytes', 'INTEGER'),
-            ('candidate_release_key', 'TEXT'),
-            ('candidate_options_json', 'TEXT'),
-            ('allow_ai_upscaled', 'INTEGER NOT NULL DEFAULT 0'),
-        )),
-        ('quality_candidate_paths', (
-            ('release_section', 'TEXT'),
-        )),
-        ('quality_settings', (
-            ('candidate_retry_hours', 'INTEGER NOT NULL DEFAULT 24'),
-            ('allow_ai_upscaled', 'INTEGER NOT NULL DEFAULT 0'),
-        )),
-    ):
-        existing_quality_columns = {
-            row[1] for row in c.execute(
-                'PRAGMA table_info(%s)' % quality_table
-            )
-        }
-        for quality_column, quality_type in quality_columns:
-            if quality_column not in existing_quality_columns:
-                c.execute(
-                    'ALTER TABLE %s ADD COLUMN %s %s'
-                    % (quality_table, quality_column, quality_type)
-                )
-    c.execute('INSERT OR IGNORE INTO quality_settings(id,monitor_enabled,auto_upgrade,include_compare,allow_ai_upscaled,scan_interval_hours,candidate_retry_hours,max_auto_upgrades,backup_retention_days) VALUES(1,1,0,1,0,168,24,3,30)')
-    _backfill_quality_candidate_urls(c)
-    c.execute('CREATE TABLE IF NOT EXISTS route_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, route TEXT NOT NULL, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL, errors INTEGER DEFAULT 0)')
-    c.execute('CREATE TABLE IF NOT EXISTS sql_performance(id INTEGER PRIMARY KEY AUTOINCREMENT, query_key TEXT NOT NULL, query_sample TEXT, recorded_at TEXT NOT NULL, count INTEGER NOT NULL, avg_ms REAL NOT NULL, max_ms REAL NOT NULL, p50_ms REAL, p95_ms REAL, p99_ms REAL)')
-    c.execute('CREATE TABLE IF NOT EXISTS maintenance_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL, result TEXT, error TEXT)')
-    for performance_table in ('route_performance', 'sql_performance'):
-        performance_columns = {row[1] for row in c.execute('PRAGMA table_info(%s)' % performance_table)}
-        for percentile_column in ('p50_ms', 'p95_ms', 'p99_ms'):
-            if percentile_column not in performance_columns:
-                c.execute('ALTER TABLE %s ADD COLUMN %s REAL' % (performance_table, percentile_column))
+    # Fork-owned schema changes are ordered, backed up, integrity checked, and
+    # recorded exactly once. The legacy upstream compatibility probes below
+    # remain until upstream itself adopts a comparable migration ledger.
+    conn.commit()
+    migration_result = schema_migrations.run(
+        conn,
+        database_path=DB_FILE,
+        backup_dir=getattr(CONFIG, 'BACKUP_LOCATION', None),
+    )
+    if migration_result['applied']:
+        logger.info(
+            '[DATABASE] Applied schema migration(s): %s%s',
+            ', '.join(str(version) for version in migration_result['applied']),
+            (
+                ' (backup: %s)' % migration_result['backup_path']
+                if migration_result['backup_path'] else ''
+            ),
+        )
     restartable_job_types = sorted(job_manager.DEFAULT_HANDLERS) + ['acquisition_search']
     restartable_marks = ','.join('?' for _ in restartable_job_types)
     c.execute(
@@ -1238,28 +1148,6 @@ def dbcheck():
     c.execute('CREATE INDEX IF NOT EXISTS futureupcoming_status_issue on futureupcoming(Status, IssueNumber)')
     c.execute('CREATE INDEX IF NOT EXISTS snatched_issue_status on snatched(IssueID, Status)')
     c.execute('CREATE INDEX IF NOT EXISTS ddl_info_issue_status on ddl_info(issueid, status)')
-    c.execute('CREATE INDEX IF NOT EXISTS provider_outcomes_retry on provider_outcomes(provider, next_eligible_at)')
-    c.execute('CREATE INDEX IF NOT EXISTS provider_catalog_title on provider_catalog(provider, normalized_title)')
-    c.execute('CREATE INDEX IF NOT EXISTS provider_catalog_date on provider_catalog(provider, published_date DESC)')
-    c.execute('CREATE INDEX IF NOT EXISTS provider_catalog_source on provider_catalog(provider, source_sitemap)')
-    c.execute('CREATE INDEX IF NOT EXISTS provider_catalog_sources_status on provider_catalog_sources(provider, status, last_modified)')
-    c.execute('CREATE INDEX IF NOT EXISTS background_jobs_state_heartbeat on background_jobs(state, heartbeat_at)')
-    c.execute('CREATE INDEX IF NOT EXISTS background_jobs_due on background_jobs(state, available_at, priority DESC, requested_at)')
-    c.execute('CREATE INDEX IF NOT EXISTS job_events_job_date on job_events(job_key, occurred_at DESC)')
-    c.execute('CREATE INDEX IF NOT EXISTS search_cache_expiry on search_cache(expires_at)')
-    c.execute('CREATE INDEX IF NOT EXISTS search_requests_expiry on search_requests(expires_at)')
-    c.execute('CREATE INDEX IF NOT EXISTS acquisition_validation_status on acquisition_validation(status, validated_at)')
-    c.execute('CREATE INDEX IF NOT EXISTS acquisition_decisions_issue_date on acquisition_decisions(IssueID, created_at DESC)')
-    c.execute('CREATE INDEX IF NOT EXISTS library_quality_action on library_quality(present, upgrade_action, available_count)')
-    c.execute('CREATE INDEX IF NOT EXISTS library_quality_issue on library_quality(IssueID)')
-    c.execute('CREATE INDEX IF NOT EXISTS library_quality_fingerprint on library_quality(content_fingerprint, present)')
-    c.execute('CREATE INDEX IF NOT EXISTS quality_attempt_issue_state on quality_upgrade_attempts(IssueID, state)')
-    c.execute('CREATE UNIQUE INDEX IF NOT EXISTS quality_candidate_path_identity on quality_candidate_paths(IssueID, candidate_url, wrapper_key)')
-    c.execute('CREATE INDEX IF NOT EXISTS quality_candidate_path_state on quality_candidate_paths(IssueID, availability_state, download_state)')
-    c.execute('CREATE INDEX IF NOT EXISTS route_performance_date on route_performance(recorded_at DESC)')
-    c.execute('CREATE INDEX IF NOT EXISTS sql_performance_date on sql_performance(recorded_at DESC)')
-    c.execute('CREATE INDEX IF NOT EXISTS ddl_info_updated_status on ddl_info(updated_date DESC, status)')
-    c.execute('CREATE INDEX IF NOT EXISTS snatched_date_status on snatched(DateAdded DESC, Status)')
 
     #might enable these at a later date.
     #c.execute('''PRAGMA synchronous = EXTRA''')

@@ -18,13 +18,27 @@ from xml.etree import ElementTree as ET
 
 from PIL import Image, ImageFile
 
+import rarfile
+if not hasattr(rarfile, 'RarFile'):
+    # The bundled dependency can shadow the installed module with an empty
+    # package initializer.
+    from rarfile import rarfile as rarfile
+
 import mylar
-from mylar import db, job_manager, logger
+from mylar import db, job_manager, logger, quality_attempts, quality_discovery
+from mylar.acquisition_models import (
+    AcquisitionCandidate,
+    DownloadRoute,
+    PackSourceIdentity,
+    canonical_url,
+)
+from mylar.release_identity import normalize_issue, normalize_series, normalize_year
 
 
 IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.tif', '.tiff'}
 TIERS = {'very_low': 0, 'low': 1, 'standard': 2, 'high': 3, 'very_high': 4, 'unknown': -1}
 _DRAIN_LOCK = threading.Lock()
+_SCHEMA_READY_FILES = set()
 ACTIONS = {
     'very_low': 'upgrade_first', 'low': 'upgrade_likely',
     'standard': 'compare_release', 'high': 'probably_keep',
@@ -44,7 +58,7 @@ DEFAULT_SETTINGS = {
     'allow_ai_upscaled': 0,
     'scan_interval_hours': 168,
     'candidate_retry_hours': 24,
-    'max_auto_upgrades': 3,
+    'max_auto_upgrades': 48,
     'backup_retention_days': 30,
 }
 ImageFile.LOAD_TRUNCATED_IMAGES = False
@@ -54,8 +68,25 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
+def _schema_cache_key(database):
+    filename = getattr(database, 'filename', None)
+    if not filename:
+        return None
+    try:
+        return os.path.realpath(db.dbFilename(filename))
+    except Exception:
+        return str(filename)
+
+
 def ensure_schema(database=None):
     database = database or db.DBConnection()
+    if getattr(database, '_quality_schema_ready', False):
+        return database
+    schema_key = _schema_cache_key(database)
+    if schema_key and schema_key in _SCHEMA_READY_FILES:
+        database._quality_schema_ready = True
+        database._quality_discovery_schema_ready = True
+        return database
     database.action(
         'CREATE TABLE IF NOT EXISTS library_quality('
         'path TEXT PRIMARY KEY, IssueID TEXT, ComicID TEXT, series TEXT, '
@@ -85,7 +116,8 @@ def ensure_schema(database=None):
         'candidate_provider TEXT, candidate_url TEXT, candidate_title TEXT, '
         'candidate_resolved_url TEXT, '
         'candidate_variant TEXT, candidate_bytes INTEGER, '
-        'candidate_release_key TEXT, candidate_options_json TEXT, '
+        'candidate_identity_key TEXT, candidate_release_key TEXT, '
+        'candidate_options_json TEXT, '
         'baseline_path TEXT NOT NULL, backup_path TEXT, baseline_json TEXT, '
         'candidate_json TEXT, reason TEXT, allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, '
         'created_at TEXT NOT NULL, finished_at TEXT)'
@@ -109,9 +141,25 @@ def ensure_schema(database=None):
         'allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, '
         'scan_interval_hours INTEGER NOT NULL DEFAULT 168, '
         'candidate_retry_hours INTEGER NOT NULL DEFAULT 24, '
-        'max_auto_upgrades INTEGER NOT NULL DEFAULT 3, '
+        'max_auto_upgrades INTEGER NOT NULL DEFAULT 48, '
         'backup_retention_days INTEGER NOT NULL DEFAULT 30)'
     )
+    database.action(
+        'CREATE TABLE IF NOT EXISTS quality_pack_cache('
+        'path TEXT PRIMARY KEY, cache_key TEXT NOT NULL, '
+        'source_signature TEXT NOT NULL, manifest_json TEXT NOT NULL, '
+        'archive_count INTEGER NOT NULL DEFAULT 0, '
+        'total_bytes INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, '
+        'canonical_path TEXT, indexed_at TEXT NOT NULL, last_used_at TEXT)'
+    )
+    database.action(
+        'CREATE TABLE IF NOT EXISTS quality_pack_sources('
+        'content_key TEXT NOT NULL, candidate_url TEXT NOT NULL, '
+        "resolved_url TEXT NOT NULL DEFAULT '', release_key TEXT, "
+        'bound_at TEXT NOT NULL, '
+        'PRIMARY KEY(content_key,candidate_url,resolved_url))'
+    )
+    quality_discovery.ensure_schema(database)
     for table, columns in (
         ('library_quality', (
             ('candidate_variant', 'TEXT'),
@@ -126,6 +174,7 @@ def ensure_schema(database=None):
             ('candidate_resolved_url', 'TEXT'),
             ('candidate_variant', 'TEXT'),
             ('candidate_bytes', 'INTEGER'),
+            ('candidate_identity_key', 'TEXT'),
             ('candidate_release_key', 'TEXT'),
             ('candidate_options_json', 'TEXT'),
             ('allow_ai_upscaled', 'INTEGER NOT NULL DEFAULT 0'),
@@ -153,7 +202,7 @@ def ensure_schema(database=None):
         'id,monitor_enabled,auto_upgrade,include_compare,allow_ai_upscaled,'
         'scan_interval_hours,'
         'candidate_retry_hours,max_auto_upgrades,backup_retention_days) '
-        'VALUES(1,1,0,1,0,168,24,3,30)'
+        'VALUES(1,1,0,1,0,168,24,48,30)'
     )
     database.action('CREATE INDEX IF NOT EXISTS library_quality_action ON library_quality(present,upgrade_action,available_count)')
     database.action('CREATE INDEX IF NOT EXISTS library_quality_issue ON library_quality(IssueID)')
@@ -167,6 +216,18 @@ def ensure_schema(database=None):
         'CREATE INDEX IF NOT EXISTS quality_candidate_path_state '
         'ON quality_candidate_paths(IssueID,availability_state,download_state)'
     )
+    database.action(
+        'CREATE INDEX IF NOT EXISTS quality_pack_cache_identity '
+        'ON quality_pack_cache(cache_key,state)'
+    )
+    database.action(
+        'CREATE INDEX IF NOT EXISTS quality_pack_source_candidate '
+        'ON quality_pack_sources(candidate_url,content_key)'
+    )
+    if schema_key:
+        _SCHEMA_READY_FILES.add(schema_key)
+    database._quality_schema_ready = True
+    database._quality_discovery_schema_ready = True
     return database
 
 
@@ -188,13 +249,14 @@ def update_settings(values, database=None):
     for key, minimum, maximum in (
         ('scan_interval_hours', 24, 720),
         ('candidate_retry_hours', 24, 168),
-        ('max_auto_upgrades', 1, 20),
+        ('max_auto_upgrades', 1, 100),
         ('backup_retention_days', 1, 365),
     ):
         if key in values:
             clean[key] = max(minimum, min(maximum, int(values[key])))
     if clean:
         database.upsert('quality_settings', clean, {'id': 1})
+        quality_discovery.invalidate(database, 'quality settings changed')
     return settings(database)
 
 
@@ -219,7 +281,9 @@ def _sample_indexes(count):
 
 
 def _issueid_from_web(web):
-    match = re.search(r'(?:4000-|issue:)(\d+)', web or '', re.I)
+    match = re.search(
+        r'(?:4000-|issue:|Issue ID\s*)(\d+)', web or '', re.I
+    )
     return match.group(1) if match else None
 
 
@@ -231,6 +295,13 @@ def _archive_page_image(info):
     if path.name.startswith('._'):
         return False
     return path.suffix.lower() in IMAGE_EXTENSIONS
+
+
+def _open_comic_archive(path):
+    """Open ZIP- or RAR-backed comics through one read-only interface."""
+    if zipfile.is_zipfile(path):
+        return zipfile.ZipFile(path)
+    return rarfile.RarFile(path, mode='r')
 
 
 def _obvious_extra_page(info):
@@ -248,12 +319,12 @@ def _obvious_extra_page(info):
 def _archive_obvious_extra_pages(path):
     """Count only filename-explicit extras; unknown pages stay protected."""
     try:
-        with zipfile.ZipFile(path) as archive:
+        with _open_comic_archive(path) as archive:
             return sum(
                 1 for info in archive.infolist()
                 if not info.is_dir() and _obvious_extra_page(info)
             )
-    except (OSError, zipfile.BadZipFile):
+    except Exception:
         return 0
 
 
@@ -270,7 +341,9 @@ def archive_content_fingerprint(infos):
         return None
     digest = hashlib.sha256()
     for info in pages:
-        digest.update(('%08x:%d\n' % (info.CRC, info.file_size)).encode('ascii'))
+        digest.update(('%08x:%d\n' % (
+            int(getattr(info, 'CRC', 0) or 0), info.file_size,
+        )).encode('ascii'))
     return digest.hexdigest()
 
 
@@ -287,7 +360,7 @@ def audit_archive(path, root=None):
     }
     try:
         result['archive_bytes'] = path.stat().st_size
-        with zipfile.ZipFile(path) as archive:
+        with _open_comic_archive(path) as archive:
             infos = [i for i in archive.infolist() if not i.is_dir()]
             metadata_files = [i for i in infos if Path(i.filename).name.lower() == 'comicinfo.xml']
             if len(metadata_files) == 1:
@@ -392,16 +465,16 @@ def _quality_dimensions(row):
 
 
 def _archive_page_signature(path):
-    """Return an order-independent identity for the page payloads in a CBZ."""
+    """Return an order-independent identity for ZIP- or RAR-backed pages."""
     try:
-        with zipfile.ZipFile(path) as archive:
+        with _open_comic_archive(path) as archive:
             pages = [
-                (item.CRC, item.file_size)
+                (int(getattr(item, 'CRC', 0) or 0), item.file_size)
                 for item in archive.infolist()
                 if not item.is_dir() and _archive_page_image(item)
             ]
         return tuple(sorted(pages))
-    except (OSError, zipfile.BadZipFile):
+    except Exception:
         return ()
 
 
@@ -502,7 +575,13 @@ def scan_library(root=None, workers=6, context=None, database=None):
     started = _now()
     cursor = database.action("INSERT INTO quality_scan_runs(started_at,status) VALUES(?,'running')", [started])
     run_id = cursor.lastrowid
-    paths = sorted((p for p in root.rglob('*') if p.suffix.lower() == '.cbz'), key=lambda p: str(p).lower())
+    paths = sorted(
+        (
+            p for p in root.rglob('*')
+            if p.suffix.lower() in ('.cbz', '.cbr')
+        ),
+        key=lambda p: str(p).lower(),
+    )
     path_map, identity_map = _issue_inventory(database)
     database.action('UPDATE library_quality SET present=0')
     candidates = 0
@@ -610,6 +689,7 @@ def scan_library(root=None, workers=6, context=None, database=None):
                     context.heartbeat(progress=min(90, int(index * 90 / max(1, len(paths)))), result={'scanned': index, 'total': len(paths)})
         _classify_local_copies(database)
         database.action("UPDATE quality_scan_runs SET finished_at=?,status='completed',archive_count=?,candidate_count=? WHERE id=?", [_now(), len(paths), candidates, run_id])
+        quality_discovery.invalidate(database, 'library quality scan completed')
         return {'run_id': run_id, 'archives': len(paths), 'candidates': candidates}
     except Exception as error:
         database.action("UPDATE quality_scan_runs SET finished_at=?,status='failed',error=? WHERE id=?", [_now(), str(error), run_id])
@@ -643,7 +723,7 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
     measured_rejection_cutoff = now - datetime.timedelta(days=30)
     rows = database.select(
         "SELECT candidate_url,candidate_variant,candidate_options_json,"
-        "state,reason,finished_at "
+        "candidate_release_key,state,reason,finished_at "
         "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
         "('rejected','download_failed','not_available','completed','rolled_back',"
         "'available','live_unhandled','temporary','paths_available',"
@@ -671,6 +751,7 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
         if (
             not attempt['candidate_variant']
             and not attempt['candidate_options_json']
+            and not attempt['candidate_release_key']
             and candidate_url not in observed_release_urls
         ):
             pre_variant_counts[candidate_url] = (
@@ -716,8 +797,12 @@ def _recent_measured_rejection(database, issueid, candidate_url):
     return False
 
 
-def _recent_cached_content_failure(database, issueid, candidate_url):
-    """Return whether this release's cached content lacked the target issue."""
+def _recent_cached_content_failure(
+    database, issueid, candidate_url, cache_key=None
+):
+    """Return whether this exact cached manifest lacked the target issue."""
+    if not cache_key:
+        return False
     cutoff = datetime.datetime.now(
         datetime.timezone.utc
     ) - datetime.timedelta(days=30)
@@ -725,14 +810,71 @@ def _recent_cached_content_failure(database, issueid, candidate_url):
         "SELECT reason,finished_at FROM quality_upgrade_attempts WHERE "
         "IssueID=? AND state IN ('download_failed','paths_advertised',"
         "'paths_available','live_unhandled','temporary') AND "
-        "RTRIM(candidate_url,'/')=? ORDER BY id DESC",
-        [str(issueid), str(candidate_url or '').rstrip('/')],
+        "RTRIM(candidate_url,'/')=? AND candidate_release_key=? "
+        'ORDER BY id DESC',
+        [
+            str(issueid), str(candidate_url or '').rstrip('/'),
+            str(cache_key),
+        ],
     )
     for attempt in rows:
         if 'post-processing found no matching issue' not in str(
             attempt['reason'] or ''
         ):
             continue
+        finished = _parse_timestamp(attempt['finished_at'])
+        if finished is None or finished >= cutoff:
+            return True
+    return False
+
+
+def _recent_cached_release_attempt(
+    database, issueid, candidate_url, cache_key, cooldown_hours,
+    content_fingerprint=None,
+):
+    """Cool down only attempts against this immutable cached member."""
+    if not cache_key:
+        return False
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ordinary_cutoff = now - datetime.timedelta(
+        hours=max(24, int(cooldown_hours))
+    )
+    measured_rejection_cutoff = now - datetime.timedelta(days=30)
+    rows = database.select(
+        "SELECT candidate_release_key,candidate_json,state,reason,finished_at "
+        "FROM quality_upgrade_attempts WHERE "
+        "IssueID=? AND RTRIM(candidate_url,'/')=? "
+        "AND state IN ('rejected','download_failed','not_available','completed',"
+        "'rolled_back','available','live_unhandled','temporary',"
+        "'paths_available','paths_advertised') ORDER BY id DESC",
+        [
+            str(issueid), str(candidate_url or '').rstrip('/'),
+        ],
+    )
+    for attempt in rows:
+        same_release = (
+            str(attempt['candidate_release_key'] or '') == str(cache_key)
+        )
+        if not same_release and content_fingerprint:
+            try:
+                candidate = json.loads(attempt['candidate_json'] or '{}')
+            except (TypeError, ValueError):
+                candidate = {}
+            same_release = (
+                str(candidate.get('content_fingerprint') or '')
+                == str(content_fingerprint)
+            )
+        if not same_release:
+            continue
+        cutoff = ordinary_cutoff
+        if (
+            attempt['state'] == 'rejected'
+            and any(
+                marker in str(attempt['reason'] or '')
+                for marker in MEASURED_REJECTION_MARKERS
+            )
+        ):
+            cutoff = measured_rejection_cutoff
         finished = _parse_timestamp(attempt['finished_at'])
         if finished is None or finished >= cutoff:
             return True
@@ -932,6 +1074,53 @@ def _comic_year(database, comicid):
     return row['ComicYear'] if row else None
 
 
+def _trusted_release_page_owners(database):
+    """Map proven exact-member pages to their single watched ComicID.
+
+    Sitemap titles can omit a pack's publication years, making identically
+    named volumes look interchangeable. Two distinct completed exact-member
+    acquisitions are durable evidence for one watched run. Mixed-owner pages
+    remain unrestricted because crossover and multi-volume packs are valid.
+    """
+    try:
+        rows = database.select(
+            "SELECT RTRIM(mainlink,'/') source_url,comicid,"
+            'COUNT(DISTINCT issueid) evidence FROM ddl_info WHERE '
+            "status='Completed' AND mainlink IS NOT NULL AND comicid IS NOT "
+            "NULL AND TRIM(comicid)<>'' AND issueid IS NOT NULL AND "
+            "TRIM(issueid)<>'' AND link_type IN "
+            "('GC-RemoteZip','GC-CachedPack') GROUP BY "
+            "RTRIM(mainlink,'/'),comicid"
+        )
+    except Exception:
+        return {}
+    owners = {}
+    for row in rows:
+        source_url = str(row['source_url'] or '').rstrip('/')
+        if not source_url:
+            continue
+        owners.setdefault(source_url, {})[str(row['comicid'])] = int(
+            row['evidence'] or 0
+        )
+    return {
+        source_url: next(iter(evidence))
+        for source_url, evidence in owners.items()
+        if len(evidence) == 1 and next(iter(evidence.values())) >= 2
+    }
+
+
+def _release_page_spans_multiple_volumes(title, source_url):
+    labels = ' '.join(_pack_title_labels(title, source_url))
+    volumes = {
+        match.group(1)
+        for match in re.finditer(
+            r'\b(?:vol(?:ume)?|v)[\s-]*([0-9]+)\b', labels,
+            re.IGNORECASE,
+        )
+    }
+    return len(volumes) > 1
+
+
 def _issue_match_years(database, issueid, fallback=None):
     """Return authoritative cover and release years for one tracked issue."""
     years = {str(fallback or '')[:4]}
@@ -955,36 +1144,508 @@ def _issue_match_years(database, issueid, fallback=None):
     }
 
 
-def _cached_pack_extraction(database, candidate_url, issue_number=None):
-    """Return a safe completed extraction previously fetched for this page."""
-    if not candidate_url or not getattr(mylar.CONFIG, 'DDL_LOCATION', None):
+def _row_value(row, key, default=None):
+    try:
+        value = row[key]
+    except (KeyError, TypeError, IndexError):
+        return default
+    return default if value is None else value
+
+
+PACK_ARCHIVE_EXTENSIONS = ('.cbr', '.cbz', '.cb7', '.pdf')
+PACK_CACHE_PATTERN = re.compile(r'^.+\[__[^/]+__\]$')
+PACK_CACHE_NUMERIC_PATTERN = re.compile(r'^.+\[__\d+__\]$')
+PACK_MANIFEST_VERSION = 3
+
+
+def _edge_content_digest(path):
+    """Hash a bounded file sample when no archive manifest is available."""
+    path = Path(path)
+    size = path.stat().st_size
+    digest = hashlib.sha256()
+    digest.update(str(size).encode('ascii'))
+    with path.open('rb') as source:
+        if size <= 16 * 1024 * 1024:
+            for block in iter(lambda: source.read(1024 * 1024), b''):
+                digest.update(block)
+        else:
+            digest.update(source.read(128 * 1024))
+            source.seek(max(0, size - 128 * 1024))
+            digest.update(source.read(128 * 1024))
+    return digest.hexdigest()
+
+
+def _pack_filename_identity(filename):
+    """Conservative fallback for the common Series 001 (Year) pack form."""
+    stem = Path(str(filename)).stem
+    cleaned = re.sub(r'[_]+', ' ', stem)
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+    match = re.match(
+        r'^(?P<series>.+?)\s+#?(?P<issue>'
+        r'0+-0*1|-?\d{1,4}(?:\.\d+)?[\u00bc\u00bd\u00be]?|'
+        r'[\u00bc\u00bd\u00be])'
+        r'(?=\s|\(|\[|$)',
+        cleaned,
+    )
+    if not match:
+        return {'series': '', 'issue_number': '', 'year': ''}
+    series = re.sub(r'\s+v\d+$', '', match.group('series'), flags=re.I)
+    year = re.search(r'(?<!\d)((?:19|20)\d{2})(?!\d)', cleaned)
+    issue_number = match.group('issue')
+    if re.fullmatch(r'0+-0*1', issue_number):
+        # A common filesystem-safe spelling for issue #-1 inside complete
+        # run archives. Final acquisition validation still checks the member
+        # against the tracked identity before publication.
+        issue_number = '-1'
+    else:
+        issue_number = normalize_issue(issue_number)
+    return {
+        'series': series.strip(' .-_'),
+        'issue_number': issue_number,
+        'year': year.group(1) if year else '',
+    }
+
+
+def _pack_member_record(root, path):
+    """Return stable payload and parsed identity for one extracted pack file."""
+    path = Path(path)
+    relative = path.relative_to(root).as_posix()
+    record = {
+        'relative_path': relative,
+        'bytes': path.stat().st_size,
+        'payload_key': None,
+        'content_fingerprint': None,
+        'is_archive': path.suffix.casefold() in PACK_ARCHIVE_EXTENSIONS,
+        'issueid': None,
+        'series': '',
+        'issue_number': '',
+        'year': '',
+    }
+    if record['is_archive'] and path.suffix.casefold() != '.pdf':
+        try:
+            with _open_comic_archive(path) as archive:
+                infos = [info for info in archive.infolist() if not info.is_dir()]
+                payload = hashlib.sha256()
+                for info in infos:
+                    payload.update(('%s\0%d\0%08x\n' % (
+                        str(info.filename).replace('\\', '/'),
+                        int(info.file_size),
+                        int(getattr(info, 'CRC', 0) or 0),
+                    )).encode('utf-8', 'surrogateescape'))
+                record['payload_key'] = payload.hexdigest()
+                pages = [info for info in infos if _archive_page_image(info)]
+                if pages:
+                    record['content_fingerprint'] = (
+                        archive_content_fingerprint(pages)
+                    )
+                metadata = [
+                    info for info in infos
+                    if Path(str(info.filename)).name.casefold() == 'comicinfo.xml'
+                ]
+                if len(metadata) == 1:
+                    xml = ET.fromstring(archive.read(metadata[0]))
+                    record.update({
+                        'series': (xml.findtext('Series') or '').strip(),
+                        'issue_number': (xml.findtext('Number') or '').strip(),
+                        'year': (xml.findtext('Year') or '').strip(),
+                        'issueid': _issueid_from_web(' '.join((
+                            xml.findtext('Web') or '',
+                            xml.findtext('Notes') or '',
+                        ))),
+                    })
+        except Exception:
+            # Filename identity remains useful for malformed or test fixtures;
+            # validation still fails closed before library publication.
+            pass
+    if record['payload_key'] is None:
+        record['payload_key'] = _edge_content_digest(path)
+    if record['is_archive']:
+        try:
+            from mylar import filechecker
+            parsed = filechecker.FileChecker(
+                str(path.parent), file=path.name, pp_mode=True
+            ).listFiles()
+        except Exception:
+            parsed = None
+        if parsed:
+            record['issueid'] = record['issueid'] or parsed.get('issueid')
+            record['series'] = record['series'] or parsed.get('series_name') or ''
+            record['issue_number'] = (
+                record['issue_number'] or parsed.get('issue_number') or ''
+            )
+            record['year'] = record['year'] or parsed.get('issue_year') or ''
+        fallback = _pack_filename_identity(path.name)
+        record['series'] = record['series'] or fallback['series']
+        if re.search(
+            r'(?:0+-0*1|[\u00bc\u00bd\u00be])(?=\s|\(|\[|$)',
+            path.stem,
+        ):
+            # The legacy FileChecker tokenizes ``0-1`` as issue zero before
+            # the filename fallback sees the filesystem-safe negative issue.
+            # Explicit special-number spelling is more precise here.
+            record['issue_number'] = (
+                fallback['issue_number'] or record['issue_number']
+            )
+        else:
+            record['issue_number'] = (
+                record['issue_number'] or fallback['issue_number']
+            )
+        record['year'] = record['year'] or fallback['year']
+    return record
+
+
+def _pack_manifest(extraction, database=None):
+    """Index a pack once and give identical extractions one content identity."""
+    root = Path(extraction).resolve()
+    if not root.is_dir() or not PACK_CACHE_PATTERN.fullmatch(root.name):
+        return None
+    files = sorted(
+        (path for path in root.rglob('*') if path.is_file()),
+        key=lambda path: path.relative_to(root).as_posix().casefold(),
+    )
+    if not files:
+        return None
+    if any(path.is_symlink() or root not in path.resolve().parents for path in files):
+        logger.warn(
+            '[QUALITY-UPGRADE] Refusing pack manifest with linked or escaped '
+            'content: %s', root,
+        )
+        return None
+    source_signature = hashlib.sha256(('manifest-v%s\n%s' % (
+        PACK_MANIFEST_VERSION,
+        '\n'.join('%s\0%d\0%d' % (
+            path.relative_to(root).as_posix(),
+            path.stat().st_size,
+            path.stat().st_mtime_ns,
+        )
+        for path in files
+        ),
+    )).encode('utf-8', 'surrogateescape')).hexdigest()
+    if database is not None:
+        try:
+            cached = database.selectone(
+                'SELECT manifest_json FROM quality_pack_cache '
+                'WHERE path=? AND source_signature=?',
+                [str(root), source_signature],
+            ).fetchone()
+        except Exception:
+            cached = None
+        if cached:
+            database.action(
+                'UPDATE quality_pack_cache SET last_used_at=? WHERE path=?',
+                [_now(), str(root)],
+            )
+            return json.loads(cached['manifest_json'])
+    members = [_pack_member_record(root, path) for path in files]
+    content = hashlib.sha256()
+    for member in members:
+        content.update(('%s\0%d\0%s\n' % (
+            member['relative_path'], member['bytes'], member['payload_key'],
+        )).encode('utf-8', 'surrogateescape'))
+    manifest = {
+        'version': PACK_MANIFEST_VERSION,
+        'path': str(root),
+        'content_key': content.hexdigest(),
+        'source_signature': source_signature,
+        'archive_count': sum(item['is_archive'] for item in members),
+        'total_bytes': sum(item['bytes'] for item in members),
+        'members': members,
+    }
+    if database is not None:
+        database.upsert(
+            'quality_pack_cache',
+            {
+                'cache_key': manifest['content_key'],
+                'source_signature': source_signature,
+                'manifest_json': json.dumps(manifest, sort_keys=True),
+                'archive_count': manifest['archive_count'],
+                'total_bytes': manifest['total_bytes'],
+                'state': 'indexed',
+                'canonical_path': None,
+                'indexed_at': _now(),
+                'last_used_at': _now(),
+            },
+            {'path': str(root)},
+        )
+    return manifest
+
+
+def _pack_cache_key(
+    candidate_url, resolved_url, extraction_name, content_key=None
+):
+    identity = str(content_key or extraction_name or '')
+    return hashlib.sha256(
+        ('%s|%s|%s' % (
+            str(candidate_url or '').rstrip('/'),
+            str(resolved_url or '').rstrip('/'),
+            identity,
+        )).encode('utf-8')
+    ).hexdigest()
+
+
+def _bind_pack_source(
+    database, content_key, candidate_url, resolved_url=None, release_key=None
+):
+    """Bind immutable pack content to the provider route that supplied it."""
+    identity = PackSourceIdentity.create(
+        content_key, candidate_url, resolved_url, release_key
+    )
+    if not identity.content_key or not identity.candidate_url:
+        return False
+    database.upsert(
+        'quality_pack_sources',
+        {'release_key': identity.release_key or None, 'bound_at': _now()},
+        {
+            'content_key': identity.content_key,
+            'candidate_url': identity.candidate_url,
+            'resolved_url': identity.resolved_url,
+        },
+    )
+    return True
+
+
+def _cached_pack_release_key(candidate_url, member, fallback=None):
+    """Return a stable release key for one member of a mutable pack."""
+    member = member or {}
+    identity = member.get('content_fingerprint') or member.get('payload_key')
+    if not identity:
+        return fallback
+    return hashlib.sha256(
+        ('pack-member-v1|%s|%s' % (
+            str(candidate_url or '').rstrip('/'), identity,
+        )).encode('utf-8')
+    ).hexdigest()
+
+
+def _cached_pack_member(cached_pack, row):
+    """Select one unambiguous member for a tracked issue."""
+    target_id = str(_row_value(row, 'IssueID', '') or '')
+    target_issue = normalize_issue(_row_value(row, 'issue_number', ''))
+    target_series = normalize_series(
+        _row_value(row, 'ComicName', '') or _row_value(row, 'series', '')
+    )
+    target_year = normalize_year(
+        _row_value(row, 'year', '') or _row_value(row, 'ComicYear', '')
+    )
+    members = [
+        item for item in cached_pack.get('members', [])
+        if item.get('is_archive')
+    ]
+    exact = [
+        item for item in members
+        if item.get('issueid') and str(item['issueid']) == target_id
+    ]
+    if len(exact) == 1:
+        return exact[0]
+    matches = [
+        item for item in members
+        if normalize_issue(item.get('issue_number')) == target_issue
+        and normalize_series(item.get('series')) == target_series
+    ]
+    explicit_year = [
+        item for item in matches
+        if target_year and normalize_year(item.get('year')) == target_year
+    ]
+    if len(explicit_year) == 1:
+        return explicit_year[0]
+    without_year = [item for item in matches if not normalize_year(item.get('year'))]
+    if len(matches) == 1:
+        return matches[0]
+    if len(without_year) == 1 and not explicit_year:
+        return without_year[0]
+    return None
+
+
+def _active_pack_context(issueid, extraction, database):
+    """Index one active upgrade pack and bind the attempt to its contents."""
+    attempt = active_upgrade(issueid, database)
+    if not attempt:
         return None
     try:
+        manifest = _pack_manifest(extraction, database)
+    except (OSError, ValueError):
+        return None
+    if not manifest or not manifest['archive_count']:
+        return None
+    cache_key = _pack_cache_key(
+        attempt['candidate_url'], attempt['candidate_resolved_url'],
+        Path(extraction).name, manifest['content_key'],
+    )
+    _bind_pack_source(
+        database, manifest['content_key'], attempt['candidate_url'],
+        attempt['candidate_resolved_url'], attempt['candidate_identity_key'],
+    )
+    database.action(
+        'UPDATE quality_upgrade_attempts SET candidate_release_key=? '
+        'WHERE id=?',
+        [cache_key, attempt['id']],
+    )
+    return {
+        'attempt': attempt,
+        'cache_key': cache_key,
+        'manifest': manifest,
+        'path': str(Path(extraction).resolve()),
+    }
+
+
+def recovered_pack_member(extraction, issueid, database=None):
+    """Resolve exactly one member before startup recovery scans a large pack.
+
+    ``None`` means the path is not an applicable active quality pack. A result
+    with ``matched=False`` is a proven content mismatch and must not fall back
+    to traversing the entire extraction.
+    """
+    database = ensure_schema(database)
+    context = _active_pack_context(issueid, extraction, database)
+    if context is None:
+        return None
+    row = _quality_issue_row(database, issueid)
+    if row is None:
+        return None
+    cached_pack = {
+        'path': context['path'],
+        'members': context['manifest']['members'],
+    }
+    member = _cached_pack_member(cached_pack, row)
+    if member is None:
+        return {
+            'matched': False,
+            'archive_count': context['manifest']['archive_count'],
+            'cache_key': context['cache_key'],
+        }
+    member_path = Path(context['path'], member['relative_path']).resolve()
+    pack_path = Path(context['path']).resolve()
+    if pack_path not in member_path.parents or not member_path.is_file():
+        return {
+            'matched': False,
+            'archive_count': context['manifest']['archive_count'],
+            'cache_key': context['cache_key'],
+        }
+    member_key = _cached_pack_release_key(
+        context['attempt']['candidate_url'], member, context['cache_key']
+    )
+    database.action(
+        'UPDATE quality_upgrade_attempts SET candidate_release_key=? '
+        'WHERE id=?',
+        [member_key, context['attempt']['id']],
+    )
+    return {
+        'matched': True,
+        'archive_count': context['manifest']['archive_count'],
+        'cache_key': member_key,
+        'contained_item': member['relative_path'],
+        'nzb_name': member_path.name,
+        'nzb_folder': str(member_path.parent),
+    }
+
+
+def _cached_pack_extractions(database, candidate_url, issue_number=None):
+    """Return safe completed extractions previously fetched for this page."""
+    if not candidate_url or not getattr(mylar.CONFIG, 'DDL_LOCATION', None):
+        return []
+    candidate_identity = canonical_url(candidate_url)
+    try:
         attempts = database.select(
-            'SELECT candidate_resolved_url FROM quality_upgrade_attempts '
+            'SELECT candidate_resolved_url,candidate_identity_key '
+            'FROM quality_upgrade_attempts '
             'WHERE RTRIM(candidate_url,\'/\')=? '
             'AND candidate_resolved_url IS NOT NULL '
             'ORDER BY id DESC',
-            [str(candidate_url).rstrip('/')],
+            [candidate_identity],
         )
     except Exception:
-        return None
+        return []
     cache_root = os.path.realpath(mylar.CONFIG.DDL_LOCATION)
-    seen = set()
+    seen_resolved = set()
+    seen_paths = set()
+    caches = []
+    try:
+        bound_rows = database.select(
+            'SELECT s.content_key,s.resolved_url,s.release_key,c.path,'
+            'c.manifest_json,c.last_used_at FROM quality_pack_sources s '
+            'JOIN quality_pack_cache c ON c.cache_key=s.content_key '
+            "WHERE s.candidate_url=? AND c.state='indexed' "
+            'ORDER BY c.last_used_at DESC',
+            [candidate_identity],
+        )
+    except Exception:
+        bound_rows = []
+    for bound in bound_rows:
+        extraction = os.path.realpath(bound['path'])
+        if (
+            os.path.dirname(extraction) != cache_root
+            or not os.path.isdir(extraction)
+            or extraction in seen_paths
+        ):
+            continue
+        try:
+            manifest = _pack_manifest(extraction, database)
+        except (OSError, ValueError):
+            continue
+        if not manifest or not manifest['archive_count']:
+            continue
+        requested = normalize_issue(issue_number) if issue_number is not None else ''
+        member_numbers = {
+            normalize_issue(member.get('issue_number'))
+            for member in manifest['members']
+            if member.get('is_archive') and member.get('issue_number')
+        }
+        if requested and member_numbers and requested not in member_numbers:
+            continue
+        resolved = str(bound['resolved_url'] or '').rstrip('/')
+        metadata = None
+        if resolved:
+            try:
+                metadata = database.selectone(
+                    'SELECT * FROM ddl_info WHERE RTRIM(mainlink,\'/\')=? '
+                    "AND pack=1 AND status='Completed' "
+                    'ORDER BY updated_date DESC LIMIT 1',
+                    [resolved],
+                ).fetchone()
+            except Exception:
+                metadata = None
+        extraction_name = os.path.basename(extraction)
+        seen_paths.add(extraction)
+        caches.append({
+            'path': extraction,
+            'name': extraction_name,
+            'ddl_id': _row_value(metadata, 'ID'),
+            'resolved_url': resolved,
+            'issues': _row_value(metadata, 'issues'),
+            'link': _row_value(metadata, 'link'),
+            'issueid': _row_value(metadata, 'issueid'),
+            'comicid': _row_value(metadata, 'comicid'),
+            'series': _row_value(metadata, 'series'),
+            'year': _row_value(metadata, 'year'),
+            'archive_count': manifest['archive_count'],
+            'archive_bytes': manifest['total_bytes'],
+            'content_key': manifest['content_key'],
+            'release_identity_key': bound['release_key'],
+            'members': manifest['members'],
+            'updated_date': str(_row_value(metadata, 'updated_date', '')),
+            'explicit_extra': bool(re.search(
+                r'\b(?:extras?|covers?|sketchbook|scripts?)\b',
+                extraction_name, re.I,
+            )),
+            'cache_key': _pack_cache_key(
+                candidate_identity, resolved, extraction_name,
+                manifest['content_key'],
+            ),
+        })
     for attempt in attempts:
         resolved = str(attempt['candidate_resolved_url'] or '').rstrip('/')
-        if not resolved or resolved in seen:
+        if not resolved or resolved in seen_resolved:
             continue
-        seen.add(resolved)
+        seen_resolved.add(resolved)
         try:
             rows = database.select(
-                'SELECT ID,filename,issues FROM ddl_info WHERE '
+                'SELECT * FROM ddl_info WHERE '
                 "RTRIM(mainlink,'/')=? AND pack=1 AND status='Completed' "
                 'ORDER BY updated_date DESC',
                 [resolved],
             )
         except Exception:
-            return None
+            continue
         for row in rows:
             if issue_number is not None:
                 requested = str(issue_number).strip()
@@ -994,66 +1655,644 @@ def _cached_pack_extraction(database, candidate_url, issue_number=None):
                 ranges = getcomics._issue_ranges_from_release(row['issues'])
                 if not any(int(requested) in issue_range for issue_range in ranges):
                     continue
-            filename = os.path.basename(str(row['filename'] or ''))
-            extraction = os.path.realpath(os.path.join(
-                cache_root, os.path.splitext(filename)[0]
-            ))
-            try:
-                direct_child = os.path.dirname(extraction) == cache_root
-            except ValueError:
-                direct_child = False
-            if (
-                direct_child
-                and '[__' in os.path.basename(extraction)
-                and os.path.isdir(extraction)
-                and any(
-                    path.suffix.lower() in ('.cbr', '.cbz', '.cb7', '.pdf')
-                    for path in Path(extraction).rglob('*')
-                    if path.is_file()
-                )
-            ):
-                return {
+            filenames = []
+            for key in ('tmp_filename', 'filename'):
+                filename = os.path.basename(str(_row_value(row, key, '') or ''))
+                if filename and filename not in filenames:
+                    filenames.append(filename)
+            for filename in filenames:
+                extraction = os.path.realpath(os.path.join(
+                    cache_root, os.path.splitext(filename)[0]
+                ))
+                try:
+                    direct_child = os.path.dirname(extraction) == cache_root
+                except ValueError:
+                    direct_child = False
+                if (
+                    not direct_child
+                    or '[__' not in os.path.basename(extraction)
+                    or not os.path.isdir(extraction)
+                    or extraction in seen_paths
+                ):
+                    continue
+                manifest = _pack_manifest(extraction, database)
+                if not manifest or not manifest['archive_count']:
+                    continue
+                seen_paths.add(extraction)
+                extraction_name = os.path.basename(extraction)
+                caches.append({
                     'path': extraction,
-                    'name': os.path.basename(extraction),
+                    'name': extraction_name,
                     'ddl_id': row['ID'],
                     'resolved_url': resolved,
-                }
-    return None
+                    'issues': _row_value(row, 'issues'),
+                    'link': _row_value(row, 'link'),
+                    'issueid': _row_value(row, 'issueid'),
+                    'comicid': _row_value(row, 'comicid'),
+                    'series': _row_value(row, 'series'),
+                    'year': _row_value(row, 'year'),
+                    'archive_count': manifest['archive_count'],
+                    'archive_bytes': manifest['total_bytes'],
+                    'content_key': manifest['content_key'],
+                    'release_identity_key': attempt['candidate_identity_key'],
+                    'members': manifest['members'],
+                    'updated_date': str(_row_value(row, 'updated_date', '')),
+                    'explicit_extra': bool(re.search(
+                        r'\b(?:extras?|covers?|sketchbook|scripts?)\b',
+                        extraction_name,
+                        re.I,
+                    )),
+                    'cache_key': _pack_cache_key(
+                        candidate_url, resolved, extraction_name,
+                        manifest['content_key'],
+                    ),
+                })
+                _bind_pack_source(
+                    database, manifest['content_key'], candidate_url, resolved,
+                    attempt['candidate_identity_key'],
+                )
+    # A release page can expose both its actual issue run and a newer extras
+    # archive. Prefer real issue packs first, then the most complete manifest.
+    caches.sort(
+        key=lambda item: (
+            not item['explicit_extra'],
+            item['archive_count'],
+            item['updated_date'],
+        ),
+        reverse=True,
+    )
+    return caches
+
+
+def _cached_pack_extraction(database, candidate_url, issue_number=None):
+    caches = _cached_pack_extractions(database, candidate_url, issue_number)
+    return caches[0] if caches else None
+
+
+def _persist_pack_cache_identity(database, candidate_url, cached_pack):
+    """Anchor a cache to an immutable row before its downloader row is reused."""
+    cache_id = 'quality-pack-cache-%s' % cached_pack['cache_key'][:24]
+    _bind_pack_source(
+        database, cached_pack.get('content_key'), candidate_url,
+        cached_pack.get('resolved_url'),
+        cached_pack.get('release_identity_key'),
+    )
+    try:
+        columns = {
+            row['name'] if hasattr(row, 'keys') else row[1]
+            for row in database.select('PRAGMA table_info(ddl_info)')
+        }
+        values = {
+            'series': cached_pack.get('series'),
+            'year': cached_pack.get('year'),
+            'filename': cached_pack['name'],
+            'tmp_filename': cached_pack['name'],
+            'issueid': cached_pack.get('issueid'),
+            'comicid': cached_pack.get('comicid'),
+            'link': cached_pack.get('link'),
+            'status': 'Completed',
+            'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
+            'mainlink': cached_pack['resolved_url'],
+            'issues': cached_pack.get('issues'),
+            'site': 'DDL(GetComics)',
+            'pack': 1,
+            'link_type': 'GC-QualityPackCache',
+        }
+        database.upsert(
+            'ddl_info',
+            {key: value for key, value in values.items() if key in columns},
+            {'id': cache_id},
+        )
+    except Exception as error:
+        logger.warn(
+            '[QUALITY-UPGRADE] Could not persist pack cache identity %s: %s',
+            cache_id, error,
+        )
+        return None
+    return cache_id
+
+
+def _pack_extras_destination(extraction):
+    destination = getattr(mylar.CONFIG, 'DESTINATION_DIR', None)
+    if not destination:
+        return None
+    name = re.sub(r'\[__[^/]+__\]$', '', Path(extraction).name).strip()
+    name = re.sub(r'[\\/:*?"<>|]+', '-', name).strip(' .')[:160]
+    if not name:
+        name = 'Recovered pack'
+    return Path(destination).resolve() / 'Pack Extras' / name
+
+
+def _salvage_pack_leftovers(extraction, manifest, database=None):
+    """Preserve content not already represented in the scanned library."""
+    source_root = Path(extraction).resolve()
+    target_root = _pack_extras_destination(source_root)
+    if target_root is None or source_root == target_root or source_root in target_root.parents:
+        return None
+    known_fingerprints = set()
+    if database is not None:
+        try:
+            known_fingerprints = {
+                str(row['content_fingerprint'])
+                for row in database.select(
+                    'SELECT DISTINCT content_fingerprint FROM library_quality '
+                    'WHERE present=1 AND content_fingerprint IS NOT NULL'
+                )
+                if row['content_fingerprint']
+            }
+        except Exception:
+            known_fingerprints = set()
+    copied = 0
+    reused = 0
+    represented = 0
+    for member in manifest['members']:
+        source = (source_root / member['relative_path']).resolve()
+        if source_root not in source.parents or not source.is_file():
+            return None
+        if (
+            member.get('content_fingerprint')
+            and member['content_fingerprint'] in known_fingerprints
+        ):
+            represented += 1
+            continue
+        target = target_root / member['relative_path']
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_symlink() or target_root not in target.resolve().parents:
+            return None
+        if target.is_file():
+            existing = _pack_member_record(target_root, target)
+            if existing['payload_key'] == member['payload_key']:
+                reused += 1
+                continue
+            target = target.with_name(
+                '%s [%s]%s' % (
+                    target.stem, member['payload_key'][:10], target.suffix,
+                )
+            )
+            if target.is_file():
+                existing = _pack_member_record(target_root, target)
+                if existing['payload_key'] == member['payload_key']:
+                    reused += 1
+                    continue
+                return None
+        temporary = target.with_name(
+            '.%s.mylar-copying%s' % (target.stem, target.suffix)
+        )
+        if temporary.exists():
+            temporary.unlink()
+        try:
+            shutil.copy2(source, temporary)
+            copied_record = _pack_member_record(target_root, temporary)
+            if (
+                copied_record['bytes'] != member['bytes']
+                or copied_record['payload_key'] != member['payload_key']
+            ):
+                raise OSError('copied pack member did not verify')
+            os.replace(temporary, target)
+        except Exception as error:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+            logger.warn(
+                '[QUALITY-UPGRADE] Could not preserve pack member %s: %s',
+                source, error,
+            )
+            return None
+        copied += 1
+    logger.info(
+        '[QUALITY-UPGRADE] Preserved %s new and %s existing pack file(s) in '
+        '%s; skipped %s content-identical library member(s).',
+        copied, reused, target_root, represented,
+    )
+    return {
+        'copied': copied, 'existing': reused, 'represented': represented,
+        'path': str(target_root),
+    }
+
+
+def _completed_pack_references(database, cache_root):
+    references = set()
+    try:
+        rows = database.select(
+            "SELECT filename,tmp_filename FROM ddl_info WHERE pack=1 "
+            "AND status='Completed'"
+        )
+    except Exception:
+        return references
+    for row in rows:
+        for key in ('filename', 'tmp_filename'):
+            filename = os.path.basename(str(_row_value(row, key, '') or ''))
+            if filename:
+                references.add(str(Path(
+                    cache_root, os.path.splitext(filename)[0]
+                ).resolve()))
+    return references
+
+
+def _discover_pack_manifests(database, cache_root):
+    manifests = []
+    for path in sorted(Path(cache_root).iterdir(), key=lambda item: item.name.casefold()):
+        if (
+            not path.is_dir()
+            or path.is_symlink()
+            or not PACK_CACHE_PATTERN.fullmatch(path.name)
+        ):
+            continue
+        try:
+            manifest = _pack_manifest(path, database)
+        except (OSError, ValueError) as error:
+            logger.warn(
+                '[QUALITY-UPGRADE] Could not index pack cache %s: %s',
+                path, error,
+            )
+            continue
+        if manifest:
+            manifests.append(manifest)
+    return manifests
+
+
+def queue_cached_wanted_member(
+    issueid, comicid, database=None, pp_queue=None
+):
+    """Claim one exact cached pack member before another provider download.
+
+    The cache is only an acquisition source here. The ordinary post-processor
+    still performs archive, metadata, series, and issue validation before the
+    member can enter the canonical library.
+    """
+    database = ensure_schema(database)
+    issue = database.selectone(
+        'SELECT i.IssueID,i.ComicID,i.Issue_Number,i.IssueDate,i.Status,'
+        'c.ComicName,c.ComicYear FROM issues i JOIN comics c '
+        'ON c.ComicID=i.ComicID WHERE i.IssueID=? AND i.ComicID=? '
+        "AND i.Status='Wanted' LIMIT 1",
+        [str(issueid), str(comicid)],
+    ).fetchone()
+    cache_location = getattr(mylar.CONFIG, 'DDL_LOCATION', None)
+    if issue is None or not cache_location or not os.path.isdir(cache_location):
+        return None
+
+    issue_year = str(issue['IssueDate'] or '')[:4]
+    if not re.fullmatch(r'(?:19|20)\d{2}', issue_year):
+        issue_year = issue['ComicYear']
+    target = {
+        'IssueID': str(issue['IssueID']),
+        'ComicID': str(issue['ComicID']),
+        'issue_number': issue['Issue_Number'],
+        'ComicName': issue['ComicName'],
+        'ComicYear': issue['ComicYear'],
+        'year': issue_year,
+    }
+    cache_root = Path(cache_location).resolve()
+    choices = []
+    for manifest in _discover_pack_manifests(database, cache_root):
+        member = _cached_pack_member(manifest, target)
+        if member is None:
+            continue
+        root = Path(manifest['path']).resolve()
+        member_path = (root / member['relative_path']).resolve()
+        if root not in member_path.parents or not member_path.is_file():
+            continue
+        download_id = 'pack-cache-%s-%s' % (
+            manifest['content_key'][:24], str(issueid),
+        )
+        try:
+            prior = database.selectone(
+                'SELECT status FROM ddl_info WHERE ID=?', [download_id]
+            ).fetchone()
+        except Exception:
+            prior = None
+        if prior and prior['status'] == 'Failed':
+            continue
+        choices.append((
+            int(bool(member.get('issueid'))),
+            int(member.get('bytes') or 0),
+            manifest,
+            member,
+            member_path,
+            download_id,
+        ))
+    if not choices:
+        return None
+
+    _identity, _size, manifest, member, member_path, download_id = max(
+        choices, key=lambda item: item[:2]
+    )
+    from mylar import helpers
+    condition = helpers.check_file_condition(member_path)
+    if not condition['status']:
+        logger.warn(
+            '[PACK-CACHE-INGEST] Ignoring invalid cached member %s: %s',
+            member_path, condition['quality'],
+        )
+        return None
+
+    columns = {
+        row['name'] if hasattr(row, 'keys') else row[1]
+        for row in database.select('PRAGMA table_info(ddl_info)')
+    }
+    if 'ID' not in columns and 'id' not in columns:
+        return None
+    now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
+    values = {
+        'series': '%s #%s' % (issue['ComicName'], issue['Issue_Number']),
+        'year': issue_year,
+        'filename': Path(manifest['path']).name,
+        'tmp_filename': Path(manifest['path']).name,
+        'size': '%s B' % int(member.get('bytes') or 0),
+        'issueid': str(issueid),
+        'comicid': str(comicid),
+        'link': None,
+        'status': 'Completed',
+        'remote_filesize': str(int(member.get('bytes') or 0)),
+        'updated_date': now,
+        'mainlink': 'cached-pack:%s' % manifest['content_key'],
+        'issues': str(issue['Issue_Number']),
+        'site': 'DDL(GetComics)',
+        'submit_date': now,
+        'pack': 0,
+        'link_type': 'GC-CachedPack',
+        'contained_item': member['relative_path'],
+    }
+    database.upsert(
+        'ddl_info',
+        {key: value for key, value in values.items() if key in columns},
+        {'id': download_id},
+    )
+    transitioned = database.action(
+        "UPDATE issues SET Status='Snatched' WHERE IssueID=? AND ComicID=? "
+        "AND Status='Wanted'",
+        [str(issueid), str(comicid)],
+    )
+    if int(getattr(transitioned, 'rowcount', 0)) != 1:
+        database.action(
+            "UPDATE ddl_info SET status='Failed' WHERE ID=?", [download_id]
+        )
+        return None
+    try:
+        snatched_columns = {
+            row['name'] if hasattr(row, 'keys') else row[1]
+            for row in database.select('PRAGMA table_info(snatched)')
+        }
+        history = {
+            'ComicName': issue['ComicName'],
+            'ComicID': str(comicid),
+            'Issue_Number': issue['Issue_Number'],
+            'DateAdded': helpers.now(),
+            'Status': 'Snatched',
+            'Provider': 'DDL(Pack Cache)',
+        }
+        controls = {
+            key: history[key]
+            for key in ('IssueID', 'Status', 'Provider')
+            if key in history and key in snatched_columns
+        }
+        if 'IssueID' in snatched_columns:
+            controls['IssueID'] = str(issueid)
+        if controls:
+            database.upsert(
+                'snatched',
+                {
+                    key: value for key, value in history.items()
+                    if key in snatched_columns and key not in controls
+                },
+                controls,
+            )
+    except Exception as error:
+        logger.warn(
+            '[PACK-CACHE-INGEST] Could not record Snatched history for '
+            'IssueID %s: %s', issueid, error,
+        )
+
+    (pp_queue or mylar.PP_QUEUE).put({
+        'nzb_name': member_path.name,
+        'nzb_folder': str(member_path.parent),
+        'failed': False,
+        'issueid': str(issueid),
+        'comicid': str(comicid),
+        'apicall': True,
+        'ddl': True,
+        'download_info': {
+            'provider': 'DDL',
+            'id': download_id,
+            'series': issue['ComicName'],
+            'contained_item': member['relative_path'],
+        },
+    })
+    logger.info(
+        '[PACK-CACHE-INGEST] Reusing verified cached member for %s #%s: %s',
+        issue['ComicName'], issue['Issue_Number'], member_path,
+    )
+    return {
+        'download_id': download_id,
+        'path': str(member_path),
+        'contained_item': member['relative_path'],
+    }
 
 
 def prune_cached_pack_extractions(database=None, keep_urls=None):
-    """Remove quality pack extractions once no eligible issue needs them."""
+    """Deduplicate packs, salvage leftovers, then remove only proven caches."""
     database = ensure_schema(database)
-    keep = {str(url).rstrip('/') for url in (keep_urls or []) if url}
-    keep.update(
-        str(row['candidate_url']).rstrip('/')
-        for row in database.select(
-            'SELECT candidate_url FROM quality_upgrade_attempts WHERE state IN '
-            "('prepared','searching','snatched','validating') "
-            'AND candidate_url IS NOT NULL'
-        )
-    )
+    active = database.selectone(
+        "SELECT COUNT(*) count FROM quality_upgrade_attempts WHERE state IN "
+        "('prepared','searching','snatched','validating')"
+    ).fetchone()
+    if active and int(active['count'] or 0):
+        return 0
+    try:
+        active_ddl = database.selectone(
+            "SELECT COUNT(*) count FROM ddl_info WHERE status IN "
+            "('Queued','Downloading','Processing')"
+        ).fetchone()
+    except Exception:
+        active_ddl = None
+    if active_ddl and int(active_ddl['count'] or 0):
+        return 0
+    cache_location = getattr(mylar.CONFIG, 'DDL_LOCATION', None)
+    if not cache_location or not os.path.isdir(cache_location):
+        return 0
+    cache_root = Path(cache_location).resolve()
+    keep = {canonical_url(url) for url in (keep_urls or []) if url}
+    protected_content = set()
+    if keep:
+        marks = ','.join('?' for _ in keep)
+        protected_content = {
+            row['content_key'] for row in database.select(
+                'SELECT DISTINCT content_key FROM quality_pack_sources '
+                'WHERE candidate_url IN (%s)' % marks,
+                sorted(keep),
+            )
+        }
     removed = set()
+    manifests = _discover_pack_manifests(database, cache_root)
+    references = _completed_pack_references(database, cache_root)
+    by_content = {}
+    for manifest in manifests:
+        by_content.setdefault(manifest['content_key'], []).append(manifest)
+    for duplicates in by_content.values():
+        if len(duplicates) < 2:
+            continue
+        duplicates.sort(key=lambda item: (
+            item['path'] in references,
+            os.path.getmtime(item['path']),
+        ), reverse=True)
+        keeper = duplicates[0]
+        for duplicate in duplicates[1:]:
+            path = Path(duplicate['path']).resolve()
+            if (
+                path.parent != cache_root
+                or not PACK_CACHE_NUMERIC_PATTERN.fullmatch(path.name)
+            ):
+                continue
+            shutil.rmtree(path)
+            removed.add(str(path))
+            database.action(
+                "UPDATE quality_pack_cache SET state='deduplicated',"
+                'canonical_path=? WHERE path=?',
+                [keeper['path'], str(path)],
+            )
+            logger.info(
+                '[QUALITY-UPGRADE] Removed byte-equivalent duplicate pack '
+                'extraction: %s (retained %s)', path, keeper['path'],
+            )
+
+    # Explicit extras are not issue upgrade sources. Preserve their unique
+    # contents in the library once, then retire the cache copy.
+    now = datetime.datetime.now().timestamp()
+    for manifest in manifests:
+        path = Path(manifest['path']).resolve()
+        if str(path) in removed or not path.exists():
+            continue
+        if not re.search(
+            r'\b(?:extras?|covers?|sketchbook|scripts?|screenplay)\b',
+            path.name, re.I,
+        ):
+            continue
+        if (
+            path.parent != cache_root
+            or not PACK_CACHE_NUMERIC_PATTERN.fullmatch(path.name)
+            or now - path.stat().st_mtime < 6 * 60 * 60
+        ):
+            continue
+        salvaged = _salvage_pack_leftovers(path, manifest, database)
+        if salvaged is None:
+            continue
+        shutil.rmtree(path)
+        removed.add(str(path))
+        database.action(
+            "UPDATE quality_pack_cache SET state='salvaged',canonical_path=? "
+            'WHERE path=?', [salvaged['path'], str(path)],
+        )
+        logger.info(
+            '[QUALITY-UPGRADE] Removed fully preserved extras cache: %s', path,
+        )
+
     for row in database.select(
         'SELECT DISTINCT candidate_url FROM quality_upgrade_attempts '
         'WHERE candidate_url IS NOT NULL AND candidate_resolved_url IS NOT NULL'
     ):
-        candidate_url = str(row['candidate_url']).rstrip('/')
+        candidate_url = canonical_url(row['candidate_url'])
         if candidate_url in keep:
             continue
         cached = _cached_pack_extraction(database, candidate_url)
         if cached and cached['path'] not in removed:
-            shutil.rmtree(cached['path'])
-            removed.add(cached['path'])
-            logger.info(
-                '[QUALITY-UPGRADE] Removed drained pack extraction: %s',
-                cached['path'],
+            if cached.get('content_key') in protected_content:
+                continue
+            path = Path(cached['path']).resolve()
+            if (
+                path.parent != cache_root
+                or not PACK_CACHE_NUMERIC_PATTERN.fullmatch(path.name)
+            ):
+                continue
+            manifest = _pack_manifest(path, database)
+            salvaged = (
+                _salvage_pack_leftovers(path, manifest, database)
+                if manifest else None
             )
+            if salvaged is None:
+                continue
+            shutil.rmtree(path)
+            removed.add(str(path))
+            database.action(
+                "UPDATE quality_pack_cache SET state='salvaged',"
+                'canonical_path=? WHERE path=?',
+                [salvaged['path'], str(path)],
+            )
+            logger.info(
+                '[QUALITY-UPGRADE] Removed drained pack extraction after '
+                'preserving remaining content: %s', path,
+            )
+
+    # Older builds renamed a retained extraction's ``[__issueid__]`` suffix
+    # as different members reused it. That can sever the filename link back to
+    # ddl_info and leave a fully drained manifest behind forever. Only retire
+    # these orphans after the drain has no candidate URL left to protect, the
+    # directory has been idle for six hours, and no completed downloader row
+    # still names the exact path. The same verified salvage used above remains
+    # mandatory before removing any content.
+    if not keep:
+        for manifest in manifests:
+            path = Path(manifest['path']).resolve()
+            if str(path) in removed or not path.exists():
+                continue
+            if (
+                path.parent != cache_root
+                or not PACK_CACHE_NUMERIC_PATTERN.fullmatch(path.name)
+                or str(path) in references
+                or now - path.stat().st_mtime < 6 * 60 * 60
+            ):
+                continue
+            cached = database.selectone(
+                'SELECT state FROM quality_pack_cache WHERE path=?',
+                [str(path)],
+            ).fetchone()
+            if cached and cached['state'] != 'indexed':
+                continue
+            salvaged = _salvage_pack_leftovers(path, manifest, database)
+            if salvaged is None:
+                continue
+            shutil.rmtree(path)
+            removed.add(str(path))
+            database.action(
+                "UPDATE quality_pack_cache SET state='salvaged',"
+                'canonical_path=? WHERE path=?',
+                [salvaged['path'], str(path)],
+            )
+            logger.info(
+                '[QUALITY-UPGRADE] Removed aged orphan pack extraction after '
+                'preserving remaining content: %s', path,
+            )
+
+        # Empty recovery directories have no manifest to salvage. Apply the
+        # identical age, reference, and direct-child gates before retiring
+        # them so interrupted fresh extractions are never mistaken for debris.
+        for path in cache_root.iterdir():
+            path = path.resolve()
+            if (
+                not path.is_dir()
+                or path.is_symlink()
+                or path.parent != cache_root
+                or not PACK_CACHE_NUMERIC_PATTERN.fullmatch(path.name)
+                or str(path) in references
+                or now - path.stat().st_mtime < 6 * 60 * 60
+            ):
+                continue
+            try:
+                next(path.iterdir())
+            except StopIteration:
+                path.rmdir()
+                removed.add(str(path))
+                logger.info(
+                    '[QUALITY-UPGRADE] Removed aged empty pack recovery '
+                    'directory: %s', path,
+                )
     return len(removed)
 
 
 def discover_candidates(database=None):
     database = ensure_schema(database)
+    discovery_generation = quality_discovery.current_generation(database)
     config = settings(database)
     actions = ['upgrade_first', 'upgrade_likely']
     if config['include_compare']:
@@ -1105,6 +2344,7 @@ def discover_candidates(database=None):
     )
     available = 0
     checked = _now()
+    trusted_page_owners = _trusted_release_page_owners(database)
     seen_issueids = set()
     checked_count = 0
     for row in rows:
@@ -1144,6 +2384,20 @@ def discover_candidates(database=None):
         if tokens:
             query = 'SELECT provider,source_url,title,published_date FROM provider_catalog WHERE ' + ' AND '.join('normalized_title LIKE ?' for _ in tokens) + ' ORDER BY published_date DESC LIMIT 1250'
             candidates = database.select(query, ['%%%s%%' % token for token in tokens])
+        owned_candidates = []
+        for item in candidates:
+            source_url = str(item['source_url'] or '').rstrip('/')
+            owner = trusted_page_owners.get(source_url)
+            if (
+                owner
+                and owner != str(row['ComicID'])
+                and not _release_page_spans_multiple_volumes(
+                    item['title'], source_url
+                )
+            ):
+                continue
+            owned_candidates.append(item)
+        candidates = owned_candidates
         match_years = _issue_match_years(database, issueid, row['year'])
         exact_matches = [
             item for item in candidates
@@ -1202,11 +2456,20 @@ def discover_candidates(database=None):
              status, issueid],
         )
         available += int(bool(eligible))
-    return {
+    result = {
         'checked': checked_count,
         'available': available,
         'include_compare': bool(config['include_compare']),
     }
+    quality_discovery.mark_completed(
+        database,
+        discovery_generation,
+        next_discovery_at=(
+            datetime.datetime.now(datetime.timezone.utc)
+            + datetime.timedelta(hours=config['candidate_retry_hours'])
+        ),
+    )
+    return result
 
 
 def refresh_candidate_paths(
@@ -1406,10 +2669,8 @@ def _rearm_exhausted_getcomics(issueid, candidate_url, database):
     return count
 
 
-def queue_upgrade(issueid, database=None):
-    from mylar.queues.search import enqueue_search
-    database = ensure_schema(database)
-    row = database.selectone(
+def _quality_issue_row(database, issueid):
+    return database.selectone(
         "SELECT q.*,c.ComicName,c.ComicYear,c.Type FROM library_quality q "
         "JOIN comics c ON c.ComicID=q.ComicID WHERE q.IssueID=? AND q.present=1 "
         "AND COALESCE(q.ownership_status,'tracked_primary')='tracked_primary' "
@@ -1418,6 +2679,137 @@ def queue_upgrade(issueid, database=None):
         "q.scanned_at DESC LIMIT 1",
         [str(issueid)],
     ).fetchone()
+
+
+def _create_upgrade_attempt(row, database, allow_ai_upscaled):
+    candidate = AcquisitionCandidate.from_mapping(row)
+    backup = _backup(row['path'], row['IssueID'])
+    cursor = database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_provider,"
+        'candidate_url,candidate_title,candidate_identity_key,baseline_path,'
+        'backup_path,baseline_json,allow_ai_upscaled,created_at) '
+        "VALUES(?,'prepared',?,?,?,?,?,?,?,?,?)",
+        [
+            str(row['IssueID']), candidate.provider,
+            candidate.candidate_url or None, candidate.title,
+            candidate.release_key, row['path'], backup,
+            json.dumps(dict(row), default=str), allow_ai_upscaled, _now(),
+        ],
+    )
+    return cursor.lastrowid, backup
+
+
+def _cached_pack_covers_issue(cached_pack, issue_number):
+    requested = str(issue_number or '').strip()
+    if not re.fullmatch(r'0*\d+', requested):
+        return False
+    from mylar import getcomics
+    ranges = getcomics._issue_ranges_from_release(cached_pack.get('issues'))
+    return any(int(requested) in issue_range for issue_range in ranges)
+
+
+def _queue_cached_pack_attempt(
+    row, attempt_id, cached_pack, member, observed, database
+):
+    member_path = Path(cached_pack['path'], member['relative_path']).resolve()
+    pack_path = Path(cached_pack['path']).resolve()
+    if pack_path not in member_path.parents or not member_path.is_file():
+        raise ValueError('cached pack member is no longer available')
+    release_key = _cached_pack_release_key(
+        row['candidate_url'], member, cached_pack['cache_key']
+    )
+    if not quality_attempts.transition(
+        database, attempt_id, 'snatched', expected='prepared', values={
+            'candidate_resolved_url': cached_pack['resolved_url'],
+            'candidate_variant': (
+                observed['candidate_variant'] if observed else None
+            ),
+            'candidate_bytes': observed['candidate_bytes'] if observed else None,
+            'candidate_release_key': release_key,
+            'candidate_options_json': (
+                observed['candidate_options_json'] if observed else None
+            ),
+        },
+    ):
+        raise RuntimeError('cached pack attempt is no longer prepared')
+    columns = {
+        item['name'] if hasattr(item, 'keys') else item[1]
+        for item in database.select('PRAGMA table_info(ddl_info)')
+    }
+    values = {
+        'series': row['ComicName'],
+        'year': row['year'],
+        'filename': cached_pack['name'],
+        'tmp_filename': cached_pack['name'],
+        'issueid': str(row['IssueID']),
+        'comicid': row['ComicID'],
+        'link': cached_pack.get('link'),
+        'status': 'Completed',
+        'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
+        'mainlink': cached_pack['resolved_url'],
+        'issues': cached_pack.get('issues'),
+        'site': 'DDL(GetComics)',
+        'pack': 1,
+        'link_type': 'GC-CachedPack',
+        'contained_item': member['relative_path'],
+    }
+    database.upsert(
+        'ddl_info',
+        {key: value for key, value in values.items() if key in columns},
+        {'id': 'quality-cache-%s' % attempt_id},
+    )
+    database.action(
+        "UPDATE library_quality SET automation_status='snatched',"
+        'last_attempt_at=? WHERE IssueID=? AND present=1 '
+        "AND COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
+        [_now(), str(row['IssueID'])],
+    )
+    download_id = 'quality-cache-%s' % attempt_id
+    mylar.PP_QUEUE.put({
+        'nzb_name': member_path.name,
+        'nzb_folder': str(member_path.parent),
+        'failed': False,
+        'issueid': str(row['IssueID']),
+        'comicid': row['ComicID'],
+        'apicall': True,
+        'ddl': True,
+        'download_info': {
+            'provider': 'DDL',
+            'id': download_id,
+            'series': row['ComicName'],
+            'contained_item': member['relative_path'],
+        },
+    })
+
+
+def _cached_pack_sibling_rows(database, row, cached_pack):
+    rows = database.select(
+        "SELECT q.*,c.ComicName,c.ComicYear,c.Type FROM library_quality q "
+        'JOIN comics c ON c.ComicID=q.ComicID WHERE q.present=1 AND '
+        "COALESCE(q.ownership_status,'tracked_primary')='tracked_primary' AND "
+        "q.path NOT LIKE '%/StoryArcs/%' AND q.upgrade_action IN "
+        "('upgrade_first','upgrade_likely','compare_release') AND "
+        "q.available_count>0 AND q.ComicID=? AND RTRIM(q.candidate_url,'/')=? "
+        'ORDER BY CASE q.upgrade_action WHEN \'upgrade_first\' THEN 0 '
+        "WHEN 'upgrade_likely' THEN 1 ELSE 2 END,q.median_short_edge ASC,"
+        'q.IssueID',
+        [str(row['ComicID']), str(row['candidate_url']).rstrip('/')],
+    )
+    seen = {str(row['IssueID'])}
+    for sibling in rows:
+        sibling_id = str(sibling['IssueID'])
+        if sibling_id in seen:
+            continue
+        seen.add(sibling_id)
+        if not _cached_pack_covers_issue(cached_pack, sibling['issue_number']):
+            continue
+        yield sibling
+
+
+def queue_upgrade(issueid, database=None, batch_limit=None):
+    from mylar.queues.search import enqueue_search
+    database = ensure_schema(database)
+    row = _quality_issue_row(database, issueid)
     if not row:
         raise ValueError('IssueID is not a scanned, tracked library issue')
     active = database.selectone("SELECT id FROM quality_upgrade_attempts WHERE IssueID=? AND state IN ('prepared','searching','snatched','validating')", [str(issueid)]).fetchone()
@@ -1425,13 +2817,11 @@ def queue_upgrade(issueid, database=None):
         return {'queued': False, 'reason': 'upgrade already active', 'attempt_id': active['id']}
     if row['candidate_url']:
         _rearm_exhausted_getcomics(issueid, row['candidate_url'], database)
-    backup = _backup(row['path'], issueid)
-    allow_ai_upscaled = int(bool(settings(database)['allow_ai_upscaled']))
-    cursor = database.action(
-        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_provider,candidate_url,candidate_title,baseline_path,backup_path,baseline_json,allow_ai_upscaled,created_at) VALUES(?,'prepared',?,?,?,?,?,?,?,?)",
-        [str(issueid), row['candidate_provider'], row['candidate_url'], row['candidate_title'], row['path'], backup, json.dumps(dict(row), default=str), allow_ai_upscaled, _now()],
+    config = settings(database)
+    allow_ai_upscaled = int(bool(config['allow_ai_upscaled']))
+    attempt_id, backup = _create_upgrade_attempt(
+        row, database, allow_ai_upscaled
     )
-    attempt_id = cursor.lastrowid
     allow_packs = not row['candidate_url'] or _pack_release_matches(
         row, row['candidate_title'], row['candidate_url'],
         _comic_version(database, row['ComicID']),
@@ -1444,6 +2834,11 @@ def queue_upgrade(issueid, database=None):
         if allow_packs else None
     )
     if cached_pack:
+        member = _cached_pack_member(cached_pack, row)
+        if member is None:
+            cached_pack = None
+    if cached_pack:
+        _persist_pack_cache_identity(database, row['candidate_url'], cached_pack)
         observed = database.selectone(
             'SELECT candidate_variant,candidate_bytes,candidate_options_json '
             'FROM quality_upgrade_attempts WHERE RTRIM(candidate_url,\'/\')=? '
@@ -1451,78 +2846,102 @@ def queue_upgrade(issueid, database=None):
             'OR candidate_options_json IS NOT NULL) ORDER BY id DESC LIMIT 1',
             [str(row['candidate_url']).rstrip('/')],
         ).fetchone()
-        database.action(
-            'UPDATE quality_upgrade_attempts SET state=?,candidate_resolved_url=?,'
-            'candidate_variant=?,candidate_bytes=?,candidate_options_json=? '
-            'WHERE id=?',
-            [
-                'snatched', cached_pack['resolved_url'],
-                observed['candidate_variant'] if observed else None,
-                observed['candidate_bytes'] if observed else None,
-                observed['candidate_options_json'] if observed else None,
-                attempt_id,
-            ],
+        _queue_cached_pack_attempt(
+            row, attempt_id, cached_pack, member, observed, database
         )
-        # Persist the issue-specific cache reuse before placing the in-memory
-        # post-processing job.  If Mylar stops after queueing it, startup
-        # recovery can reconstruct this exact issue from the shared pack.
-        database.upsert(
-            'ddl_info',
-            {
-                'series': row['ComicName'],
-                'year': row['year'],
-                'filename': cached_pack['name'],
-                'issueid': str(issueid),
-                'comicid': row['ComicID'],
-                'status': 'Completed',
-                'updated_date': datetime.datetime.now().strftime(
-                    '%Y-%m-%d %H:%M'
-                ),
-                'mainlink': cached_pack['resolved_url'],
-                'site': 'DDL(GetComics)',
-                'pack': 1,
-                'link_type': 'GC-CachedPack',
-            },
-            {'id': 'quality-cache-%s' % attempt_id},
-        )
-        database.action(
-            "UPDATE library_quality SET automation_status='snatched',"
-            'last_attempt_at=? WHERE IssueID=? AND present=1 '
-            "AND COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
-            [_now(), str(issueid)],
-        )
-        mylar.PP_QUEUE.put({
-            'nzb_name': cached_pack['name'],
-            'nzb_folder': cached_pack['path'],
-            'failed': False,
-            'issueid': str(issueid),
-            'comicid': row['ComicID'],
-            'apicall': True,
-            'ddl': True,
-            'download_info': None,
-        })
+        attempt_ids = [attempt_id]
+        limit = max(1, int(
+            config['max_auto_upgrades'] if batch_limit is None else batch_limit
+        ))
+        for sibling in _cached_pack_sibling_rows(database, row, cached_pack):
+            if len(attempt_ids) >= limit:
+                break
+            sibling_id = str(sibling['IssueID'])
+            if database.selectone(
+                'SELECT 1 FROM quality_upgrade_attempts WHERE IssueID=? AND '
+                "state IN ('prepared','searching','snatched','validating') LIMIT 1",
+                [sibling_id],
+            ).fetchone():
+                continue
+            if not _known_source_upgrade(
+                sibling, allow_ai_upscaled=bool(allow_ai_upscaled)
+            ):
+                continue
+            sibling_member = _cached_pack_member(cached_pack, sibling)
+            if sibling_member is None:
+                continue
+            sibling_release_key = _cached_pack_release_key(
+                row['candidate_url'], sibling_member,
+                cached_pack['cache_key'],
+            )
+            if _recent_cached_content_failure(
+                database, sibling_id, row['candidate_url'],
+                sibling_release_key,
+            ):
+                continue
+            if _recent_cached_release_attempt(
+                database, sibling_id, row['candidate_url'],
+                sibling_release_key, config['candidate_retry_hours'],
+                sibling_member.get('content_fingerprint'),
+            ):
+                continue
+            sibling_attempt = None
+            sibling_backup = None
+            try:
+                sibling_attempt, sibling_backup = _create_upgrade_attempt(
+                    sibling, database, allow_ai_upscaled
+                )
+                _queue_cached_pack_attempt(
+                    sibling, sibling_attempt, cached_pack, sibling_member,
+                    observed, database
+                )
+            except Exception as error:
+                logger.warn(
+                    '[QUALITY-UPGRADE] Could not fan out cached pack to '
+                    'IssueID %s: %s', sibling_id, error,
+                )
+                if sibling_attempt is not None:
+                    quality_attempts.transition(
+                        database, sibling_attempt, 'rejected',
+                        expected='prepared',
+                        reason='cached pack fan-out queue failed: %s' % error,
+                    )
+                    _discard_backup(sibling_backup)
+                continue
+            attempt_ids.append(sibling_attempt)
         logger.info(
-            '[QUALITY-UPGRADE] Reusing cached pack extraction for IssueID %s: %s',
-            issueid, cached_pack['path'],
+            '[QUALITY-UPGRADE] Reusing cached pack extraction for %s issue(s) '
+            'starting with IssueID %s: %s',
+            len(attempt_ids), issueid, cached_pack['path'],
         )
         return {
             'queued': True, 'attempt_id': attempt_id,
+            'attempt_ids': attempt_ids, 'queued_count': len(attempt_ids),
             'backup_path': backup, 'reused_pack': True,
         }
     item = {'comicname': row['ComicName'], 'seriesyear': row['ComicYear'], 'issuenumber': row['issue_number'], 'issueid': str(issueid), 'comicid': row['ComicID'], 'booktype': row['Type'], 'manual': False, 'upgrade_search': True, 'upgrade_attempt_id': attempt_id, 'allow_packs': allow_packs}
     if not enqueue_search(item):
-        database.action("UPDATE quality_upgrade_attempts SET state='rejected',reason=?,finished_at=? WHERE id=?", ['search already queued', _now(), attempt_id])
+        quality_attempts.transition(
+            database, attempt_id, 'rejected', expected='prepared',
+            reason='search already queued',
+        )
         _discard_backup(backup)
         _enqueue_drain_refill(database)
         return {'queued': False, 'reason': 'search already queued', 'attempt_id': attempt_id}
-    database.action("UPDATE quality_upgrade_attempts SET state='searching' WHERE id=?", [attempt_id])
+    if not quality_attempts.transition(
+        database, attempt_id, 'searching', expected='prepared'
+    ):
+        raise RuntimeError('quality attempt is no longer prepared')
     database.action(
         "UPDATE library_quality SET automation_status='searching',last_attempt_at=? "
         "WHERE IssueID=? AND present=1 AND "
         "COALESCE(ownership_status,'tracked_primary')='tracked_primary'",
         [_now(), str(issueid)],
     )
-    return {'queued': True, 'attempt_id': attempt_id, 'backup_path': backup}
+    return {
+        'queued': True, 'attempt_id': attempt_id, 'attempt_ids': [attempt_id],
+        'queued_count': 1, 'backup_path': backup,
+    }
 
 
 def search_finished(issueid, found, database=None):
@@ -1531,7 +2950,10 @@ def search_finished(issueid, found, database=None):
     if not attempt:
         return
     if found:
-        database.action("UPDATE quality_upgrade_attempts SET state='snatched' WHERE id=?", [attempt['id']])
+        if not quality_attempts.transition(
+            database, attempt['id'], 'snatched', expected='searching'
+        ):
+            return
         database.action(
             "UPDATE library_quality SET automation_status='snatched' "
             "WHERE IssueID=? AND present=1 AND "
@@ -1554,11 +2976,10 @@ def search_finished(issueid, found, database=None):
             else 'provider search exhausted but a GetComics path remains %s'
             % state.replace('_', ' ')
         )
-        database.action(
-            'UPDATE quality_upgrade_attempts SET state=?,reason=?,finished_at=? '
-            'WHERE id=?',
-            [state, reason, _now(), attempt['id']],
-        )
+        if not quality_attempts.transition(
+            database, attempt['id'], state, expected='searching', reason=reason
+        ):
+            return
         database.action(
             'UPDATE library_quality SET automation_status=? '
             "WHERE IssueID=? AND present=1 AND "
@@ -1594,7 +3015,39 @@ def _size_bytes(value):
 
 
 def _candidate_path_key(wrapper_url):
-    return hashlib.sha256(str(wrapper_url or '').encode('utf-8')).hexdigest()
+    return DownloadRoute.wrapper_key_for(wrapper_url)
+
+
+def _candidate_path_rejected(database, candidate_url, wrapper_url):
+    """Match a path to content already proven wrong for this release.
+
+    Modern rows carry a release-section identity. Older GetComics pages do
+    not, and their encrypted wrapper URLs can rotate while the advertised
+    archive and size remain unchanged. In that legacy case, inherit a prior
+    same-size content mismatch instead of downloading the same wrong pack
+    again under each new wrapper URL.
+    """
+    try:
+        return bool(database.selectone(
+            'SELECT 1 FROM quality_candidate_paths selected WHERE '
+            'selected.candidate_url=? AND selected.wrapper_key=? AND ('
+            "selected.download_state='content_mismatch' OR ("
+            'selected.release_section IS NOT NULL AND EXISTS ('
+            'SELECT 1 FROM quality_candidate_paths rejected WHERE '
+            'rejected.candidate_url=selected.candidate_url AND '
+            'rejected.release_section=selected.release_section AND '
+            "rejected.download_state='content_mismatch')) OR ("
+            'selected.release_section IS NULL AND '
+            'selected.candidate_bytes IS NOT NULL AND EXISTS ('
+            'SELECT 1 FROM quality_candidate_paths rejected WHERE '
+            'rejected.candidate_url=selected.candidate_url AND '
+            'rejected.release_section IS NULL AND '
+            'rejected.candidate_bytes=selected.candidate_bytes AND '
+            "rejected.download_state='content_mismatch'))) LIMIT 1",
+            [str(candidate_url).rstrip('/'), _candidate_path_key(wrapper_url)],
+        ).fetchone())
+    except Exception:
+        return False
 
 
 def record_candidate_paths(
@@ -1608,43 +3061,41 @@ def record_candidate_paths(
     recorded = 0
     now = _now()
     for path in paths or []:
-        wrapper_url = str(path.get('wrapper_url') or path.get('url') or '')
-        if not wrapper_url:
+        route = DownloadRoute.from_mapping(candidate_url, path)
+        if not route.wrapper_url:
             continue
-        candidate_identity = str(candidate_url or '').rstrip('/')
-        wrapper_key = _candidate_path_key(wrapper_url)
+        candidate_identity = route.candidate_url
+        wrapper_key = route.wrapper_key
         existing = database.selectone(
             'SELECT download_state,discovered_at FROM quality_candidate_paths '
             'WHERE IssueID=? AND candidate_url=? AND wrapper_key=?',
             [str(issueid), candidate_identity, wrapper_key],
         ).fetchone()
         values = {
-            'variant': str(path.get('variant') or 'normal'),
-            'advertised_size': str(path.get('size') or '').strip(),
-            'candidate_bytes': _size_bytes(path.get('size')),
-            'host': str(path.get('host') or '').strip().casefold(),
-            'link_type': path.get('link_type'),
-            'wrapper_url': wrapper_url,
-            'target_url': path.get('target_url'),
-            'target_host': path.get('target_host'),
-            'native_supported': int(bool(path.get('native_supported'))),
-            'availability_state': str(
-                path.get('availability_state') or 'advertised'
-            ),
+            'variant': route.variant,
+            'advertised_size': route.advertised_size,
+            'candidate_bytes': _size_bytes(route.advertised_size),
+            'host': route.host,
+            'link_type': route.link_type or None,
+            'wrapper_url': route.wrapper_url,
+            'target_url': route.target_url or None,
+            'target_host': route.target_host or None,
+            'native_supported': int(route.native_supported),
+            'availability_state': route.availability_state,
             'download_state': (
                 existing['download_state'] if existing else 'untried'
             ),
-            'reason': path.get('reason'),
+            'reason': route.reason or None,
             'discovered_at': existing['discovered_at'] if existing else now,
-            'checked_at': path.get('checked_at') or now,
+            'checked_at': route.checked_at or now,
         }
         # A GetComics page may contain multiple same-variant archives (split
         # packs, an SD/HD pair, or an issue beside an older collected run).
         # Keep the section identity learned by the page probe so a failed
         # selected archive cannot be reported as recoverable merely because a
         # different section still has an untried mirror.
-        if path.get('release_section'):
-            values['release_section'] = str(path['release_section'])
+        if route.release_section:
+            values['release_section'] = route.release_section
         if attempt_id is not None:
             values['attempt_id'] = attempt_id
         database.upsert(
@@ -1656,6 +3107,24 @@ def record_candidate_paths(
                 'wrapper_key': wrapper_key,
             },
         )
+        if (
+            values['download_state'] in (None, 'untried')
+            and _candidate_path_rejected(
+                database, candidate_identity, route.wrapper_url
+            )
+        ):
+            database.action(
+                "UPDATE quality_candidate_paths SET "
+                "download_state='content_mismatch',attempted_at=?,reason=? "
+                'WHERE IssueID=? AND candidate_url=? AND wrapper_key=? AND '
+                "COALESCE(download_state,'untried')='untried'",
+                [
+                    now,
+                    'same legacy release content was already proven not to '
+                    'contain the requested tracked issue',
+                    str(issueid), candidate_identity, wrapper_key,
+                ],
+            )
         recorded += 1
     return recorded
 
@@ -1683,6 +3152,96 @@ def record_candidate_path_outcome(
         ],
     )
     return bool(getattr(result, 'rowcount', 0))
+
+
+def candidate_path_rejected(candidate_url, wrapper_url, database=None):
+    """Return whether this exact path or its release section is wrong content."""
+    if not candidate_url or not wrapper_url:
+        return False
+    database = ensure_schema(database)
+    return _candidate_path_rejected(database, candidate_url, wrapper_url)
+
+
+def _reject_non_issue_pack_path(
+    issueid, attempt, database, download_id=None
+):
+    """Suppress a proven content mismatch for every sibling on the release."""
+    source = None
+    try:
+        if download_id:
+            source = database.selectone(
+                'SELECT link FROM ddl_info WHERE ID=? AND link IS NOT NULL LIMIT 1',
+                [str(download_id)],
+            ).fetchone()
+        if not source:
+            source = database.selectone(
+                'SELECT link FROM ddl_info WHERE ID=? AND link IS NOT NULL LIMIT 1',
+                ['quality-cache-%s' % attempt['id']],
+            ).fetchone()
+        if not source:
+            source = database.selectone(
+                'SELECT link FROM ddl_info WHERE issueid=? AND status=? '
+                'AND link IS NOT NULL AND (RTRIM(mainlink,\'/\')=? OR '
+                'RTRIM(mainlink,\'/\')=?) ORDER BY rowid DESC LIMIT 1',
+                [
+                    str(issueid), 'Completed',
+                    str(attempt['candidate_url'] or '').rstrip('/'),
+                    str(attempt['candidate_resolved_url'] or '').rstrip('/'),
+                ],
+            ).fetchone()
+    except Exception:
+        return 0
+    wrapper_url = source['link'] if source else None
+    if not wrapper_url:
+        return 0
+    candidate_url = str(attempt['candidate_url'] or '').rstrip('/')
+    wrapper_key = _candidate_path_key(wrapper_url)
+    selected = database.selectone(
+        'SELECT release_section,candidate_bytes FROM quality_candidate_paths WHERE '
+        'candidate_url=? AND wrapper_key=? ORDER BY id DESC LIMIT 1',
+        [candidate_url, wrapper_key],
+    ).fetchone()
+    reason = (
+        'downloaded archive did not contain the requested tracked issue; '
+        'release path suppressed for sibling upgrades'
+    )
+    args = [reason, _now(), candidate_url]
+    where = 'candidate_url=? AND wrapper_key=?'
+    args.append(wrapper_key)
+    if selected and selected['release_section']:
+        if selected['candidate_bytes']:
+            where = (
+                'candidate_url=? AND (release_section=? OR '
+                '(release_section IS NULL AND candidate_bytes=?))'
+            )
+            args[-1:] = [
+                selected['release_section'], selected['candidate_bytes'],
+            ]
+        else:
+            where = 'candidate_url=? AND release_section=?'
+            args[-1] = selected['release_section']
+    elif selected and selected['candidate_bytes']:
+        # Rows recorded before release-section identities were introduced can
+        # still be rotated wrappers for the exact same advertised archive.
+        # Suppress only equally sized legacy rows; distinct modern sections
+        # and differently sized packs remain eligible.
+        where = (
+            'candidate_url=? AND release_section IS NULL '
+            'AND candidate_bytes=?'
+        )
+        args[-1:] = [selected['candidate_bytes']]
+    result = database.action(
+        "UPDATE quality_candidate_paths SET download_state='content_mismatch',"
+        'reason=?,attempted_at=? WHERE %s' % where,
+        args,
+    )
+    count = max(0, int(getattr(result, 'rowcount', 0)))
+    if count:
+        logger.info(
+            '[QUALITY-UPGRADE] Suppressed mismatched pack path for %s sibling '
+            'candidate record(s): %s', count, wrapper_url,
+        )
+    return count
 
 
 def candidate_paths(issueid, candidate_url=None, database=None):
@@ -1713,7 +3272,7 @@ def _candidate_path_effective_state(path):
         if availability == 'advertised':
             return 'external_advertised'
         return 'unhandled'
-    if download == 'failed':
+    if download in ('failed', 'content_mismatch'):
         return 'failed'
     if download == 'selected':
         return 'selected'
@@ -1945,11 +3504,26 @@ def record_candidate_selection(
     return True
 
 
-def download_failed(issueid, reason, database=None):
+def download_failed(
+    issueid, reason, database=None, reject_pack_content=False,
+    download_id=None, pack_path=None,
+):
     database = ensure_schema(database)
     attempt = active_upgrade(issueid, database)
     if not attempt:
         return False
+    if pack_path:
+        # Persist the immutable manifest identity before recording the
+        # terminal state. The selector can cool down this exact content while
+        # still allowing a genuinely different pack later.
+        _active_pack_context(issueid, pack_path, database)
+        attempt = active_upgrade(issueid, database) or attempt
+    suppressed_paths = (
+        _reject_non_issue_pack_path(
+            issueid, attempt, database, download_id=download_id
+        )
+        if reject_pack_content else 0
+    )
     path_state = candidate_path_summary(
         issueid, attempt['candidate_url'], database
     )['status']
@@ -1968,10 +3542,13 @@ def download_failed(issueid, reason, database=None):
         final_reason += '; another native GetComics path remains available'
     elif state == 'paths_advertised':
         final_reason += '; another GetComics path remains advertised but unverified'
-    database.action(
-        'UPDATE quality_upgrade_attempts SET state=?,reason=?,finished_at=? WHERE id=?',
-        [state, final_reason, _now(), attempt['id']],
-    )
+    if suppressed_paths:
+        final_reason += '; mismatched release path suppressed for sibling upgrades'
+    if not quality_attempts.transition(
+        database, attempt['id'], state,
+        expected=('searching', 'snatched'), reason=final_reason,
+    ):
+        return False
     database.action(
         'UPDATE library_quality SET automation_status=? '
         "WHERE IssueID=? AND present=1 AND "
@@ -2036,7 +3613,12 @@ def validate_replacement(issueid, candidate_path, database=None):
     if not ((tier_gain and no_regression) or dimension_gain): reasons.append('candidate is not measurably higher resolution')
     accepted = not reasons
     state = 'validating' if accepted else 'rejected'
-    database.action("UPDATE quality_upgrade_attempts SET state=?,candidate_json=?,reason=?,finished_at=? WHERE id=?", [state, json.dumps(candidate, default=str), '; '.join(reasons) or 'quality improvement verified', None if accepted else _now(), attempt['id']])
+    if not quality_attempts.transition(
+        database, attempt['id'], state, expected=('snatched', 'searching'),
+        reason='; '.join(reasons) or 'quality improvement verified',
+        values={'candidate_json': json.dumps(candidate, default=str)},
+    ):
+        return {'upgrade': False, 'accepted': True}
     if not accepted:
         _restore_downloaded(issueid, database)
         database.action(
@@ -2074,10 +3656,91 @@ def complete_replacement(issueid, destination, database=None):
     reason = 'replacement installed and re-audited'
     if cleanup_reason:
         reason += '; %s' % cleanup_reason
-    database.action("UPDATE quality_upgrade_attempts SET state='completed',candidate_json=?,reason=?,finished_at=? WHERE id=?", [json.dumps(candidate, default=str), reason, _now(), attempt['id']])
+    if not quality_attempts.transition(
+        database, attempt['id'], 'completed', expected='validating',
+        reason=reason,
+        values={'candidate_json': json.dumps(candidate, default=str)},
+    ):
+        return False
     _recover_shared_pack_attempts(database)
     _enqueue_drain_refill(database)
     return True
+
+
+def _notification_dimensions(values):
+    short = int(values.get('median_short_edge') or 0)
+    long = int(values.get('median_long_edge') or 0)
+    if not short or not long:
+        return None
+    tier = str(values.get('quality_tier') or 'unknown').replace('_', ' ').title()
+    return '%s %s×%s' % (tier, short, long)
+
+
+def _notification_archive_size(value):
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return None
+    for unit in ('B', 'KB', 'MB', 'GB'):
+        if value < 1024 or unit == 'GB':
+            return '%s %s' % (
+                int(value) if unit == 'B' else ('%.1f' % value).rstrip('0').rstrip('.'),
+                unit,
+            )
+        value /= 1024.0
+    return None
+
+
+def completed_upgrade_notification(issueid, database=None):
+    """Describe the latest completed replacement in owner-useful terms."""
+    database = ensure_schema(database)
+    attempt = database.selectone(
+        "SELECT * FROM quality_upgrade_attempts WHERE IssueID=? "
+        "AND state='completed' ORDER BY id DESC LIMIT 1",
+        [str(issueid)],
+    ).fetchone()
+    if not attempt:
+        return None
+    try:
+        baseline = json.loads(attempt['baseline_json'] or '{}')
+        candidate = json.loads(attempt['candidate_json'] or '{}')
+    except (TypeError, ValueError):
+        baseline, candidate = {}, {}
+
+    facts = {}
+    old_dimensions = _notification_dimensions(baseline)
+    new_dimensions = _notification_dimensions(candidate)
+    if old_dimensions and new_dimensions:
+        facts['Quality'] = '%s → %s' % (old_dimensions, new_dimensions)
+    old_pages = int(baseline.get('page_count') or 0)
+    new_pages = int(candidate.get('page_count') or 0)
+    if old_pages or new_pages:
+        facts['Pages'] = '%s → %s' % (old_pages or '?', new_pages or '?')
+    release = []
+    if attempt['candidate_variant']:
+        release.append(str(attempt['candidate_variant']))
+    archive_size = _notification_archive_size(candidate.get('archive_bytes'))
+    if archive_size:
+        release.append(archive_size)
+    if release:
+        facts['Release'] = ' · '.join(release)
+
+    retention = int(settings(database)['backup_retention_days'])
+    return {
+        'state': 'upgraded',
+        'provider': attempt['candidate_provider'],
+        'detail': (
+            'ComicVine identity, archive, page coverage, and resolution '
+            'checks passed.'
+        ),
+        'facts': facts,
+        'next_step': (
+            'Rollback backup retained for up to %s days.' % retention
+            if attempt['backup_path']
+            else 'Replacement installed and re-audited in its final location.'
+        ),
+        'user_action': 'No action needed.',
+    }
 
 
 def record_archive_quality(path, issueid, comicid=None, database=None, extra=None):
@@ -2132,20 +3795,19 @@ def _recover_shared_pack_attempts(database):
     for completed in completed_urls:
         candidate_url = completed['candidate_url']
         attempts = database.select(
-            'SELECT * FROM quality_upgrade_attempts WHERE state IN '
-            "('prepared','searching','snatched') AND RTRIM(candidate_url,'/')=? "
-            'AND created_at<?',
+            'SELECT a.* FROM quality_upgrade_attempts a WHERE a.state IN '
+            "('prepared','searching','snatched') AND RTRIM(a.candidate_url,'/')=? "
+            'AND a.created_at<? AND NOT EXISTS (SELECT 1 FROM ddl_info d '
+            "WHERE d.ID='quality-cache-'||a.id AND d.status='Completed')",
             [candidate_url, completed['completed_at']],
         )
         for attempt in attempts:
-            database.action(
-                "UPDATE quality_upgrade_attempts SET state='deferred',reason=?,"
-                'finished_at=? WHERE id=?',
-                [
-                    'superseded by completed shared pack cache', _now(),
-                    attempt['id'],
-                ],
-            )
+            if not quality_attempts.transition(
+                database, attempt['id'], 'deferred',
+                expected=('prepared', 'searching', 'snatched'),
+                reason='superseded by completed shared pack cache',
+            ):
+                continue
             database.action(
                 "UPDATE library_quality SET automation_status='available' "
                 "WHERE IssueID=? AND present=1 AND "
@@ -2206,7 +3868,11 @@ def fail_replacement(issueid, reason, database=None):
     attempt = database.selectone("SELECT * FROM quality_upgrade_attempts WHERE IssueID=? AND state='validating' ORDER BY id DESC LIMIT 1", [str(issueid)]).fetchone()
     if not attempt:
         return False
-    database.action("UPDATE quality_upgrade_attempts SET state='failed',reason=?,finished_at=? WHERE id=?", [str(reason), _now(), attempt['id']])
+    if not quality_attempts.transition(
+        database, attempt['id'], 'failed', expected='validating',
+        reason=str(reason),
+    ):
+        return False
     database.action(
         "UPDATE library_quality SET automation_status='failed' "
         "WHERE IssueID=? AND present=1 AND "
@@ -2219,12 +3885,13 @@ def fail_replacement(issueid, reason, database=None):
 
 
 def _fully_readable_cbz(path):
-    """Inflate and decode every comic page before allowing local cleanup."""
+    """Inflate and decode every ZIP- or RAR-backed comic page."""
     try:
-        with zipfile.ZipFile(path) as archive:
-            bad_member = archive.testzip()
-            if bad_member:
-                return False, 'CRC failure in %s' % bad_member
+        with _open_comic_archive(path) as archive:
+            if hasattr(archive, 'testzip'):
+                bad_member = archive.testzip()
+                if bad_member:
+                    return False, 'CRC failure in %s' % bad_member
             pages = [
                 item for item in archive.infolist()
                 if not item.is_dir() and _archive_page_image(item)
@@ -2531,7 +4198,7 @@ def monitor(force_scan=False, discover=True, auto=None, context=None, database=N
     should_auto = config['auto_upgrade'] if auto is None else bool(auto)
     drain_result = {'active': 0, 'capacity': 0, 'queued': [], 'remaining': 0}
     if should_auto:
-        drain_result = drain(database)
+        drain_result = drain(database, maintenance=True)
     result['drain'] = drain_result
     result['queued'] = drain_result['queued']
     try:
@@ -2552,8 +4219,9 @@ def monitor(force_scan=False, discover=True, auto=None, context=None, database=N
 def automatic_candidates(database=None, limit=3):
     database = ensure_schema(database)
     rows = database.select(
-        "SELECT q.IssueID,q.ComicID,q.issue_number,q.candidate_url,q.automation_status,"
-        "q.candidate_variant,q.candidate_options_json FROM library_quality q "
+        "SELECT q.IssueID,q.ComicID,q.series,q.issue_number,q.year,"
+        "q.candidate_url,q.automation_status,q.candidate_variant,"
+        "q.candidate_options_json FROM library_quality q "
         "WHERE q.present=1 AND (q.available_count>0 OR "
         "(q.candidate_url IS NULL AND q.automation_status='not_available')) "
         "AND q.upgrade_action IN ('upgrade_first','upgrade_likely','compare_release') "
@@ -2636,19 +4304,47 @@ def automatic_candidates(database=None, limit=3):
             database, row['IssueID'], candidate_url
         )
         if candidate_url in suppressed:
-            if _recent_measured_rejection(
-                database, row['IssueID'], candidate_url
-            ):
-                continue
             cached_pack = _cached_pack_extraction(
                 database, candidate_url, row['issue_number']
             )
-            if cached_pack and _recent_cached_content_failure(
-                database, row['IssueID'], candidate_url
-            ):
-                continue
-            if not recovery and not cached_pack:
-                continue
+            if cached_pack:
+                member = _cached_pack_member(cached_pack, row)
+                if 'members' in cached_pack and member is None:
+                    # An unrelated or ambiguous retained pack cannot prove
+                    # that a new issue-specific release exists. Treat it like
+                    # no applicable cache so it cannot bypass a measured
+                    # rejection and redownload the same provider result.
+                    if _recent_measured_rejection(
+                        database, row['IssueID'], candidate_url
+                    ):
+                        continue
+                    if not recovery:
+                        continue
+                else:
+                    cache_key = _cached_pack_release_key(
+                        candidate_url, member, cached_pack.get('cache_key')
+                    )
+                    if _recent_cached_content_failure(
+                        database, row['IssueID'], candidate_url, cache_key,
+                    ):
+                        continue
+                    if _recent_cached_release_attempt(
+                        database, row['IssueID'], candidate_url, cache_key,
+                        retry_hours,
+                        member.get('content_fingerprint') if member else None,
+                    ):
+                        continue
+                    if not cache_key and _recent_measured_rejection(
+                        database, row['IssueID'], candidate_url
+                    ):
+                        continue
+            else:
+                if _recent_measured_rejection(
+                    database, row['IssueID'], candidate_url
+                ):
+                    continue
+                if not recovery:
+                    continue
         elif row['automation_status'] == 'cooldown':
             prior = database.selectone(
                 'SELECT 1 FROM quality_upgrade_attempts WHERE IssueID=? '
@@ -2748,7 +4444,7 @@ def _primary_acquisition_backlog(database):
     return int(row['count'] if row and row['count'] is not None else 0)
 
 
-def drain(database=None):
+def drain(database=None, maintenance=False):
     """Continuously fill open upgrade slots without imposing a daily quota."""
     database = ensure_schema(database)
     _recover_shared_pack_attempts(database)
@@ -2774,20 +4470,33 @@ def drain(database=None):
     with _DRAIN_LOCK:
         active = active_upgrade_count(database)
         capacity = max(1, int(config['max_auto_upgrades']))
-        slots = max(0, capacity - active)
-        candidates = automatic_candidates(database, 2000)
+        observed_generation = quality_discovery.current_generation(database)
         rediscovered = None
-        if active == 0 and not candidates:
+        candidate_scan_skipped = False
+        if active == 0 and quality_discovery.due(database):
             # A library row stores only its currently selected release page.
-            # Rotate discovery at the end of each wave so alternative exact
-            # pages and bounded packs are drained now instead of waiting for
-            # the next daily monitor.
+            # Input generations rotate that page once after a completed wave
+            # or other material change; unchanged one-minute drains stay cheap.
             rediscovered = discover_candidates(database)
             candidates = automatic_candidates(database, 2000)
+        elif (
+            active == 0
+            and not maintenance
+            and quality_discovery.exhausted(database)
+        ):
+            candidates = []
+            candidate_scan_skipped = True
+        else:
+            candidates = automatic_candidates(database, 2000)
         queued = []
-        for row in candidates[:slots]:
+        for row in candidates:
+            open_slots = max(0, capacity - active)
+            if not open_slots:
+                break
             try:
-                item = queue_upgrade(row['IssueID'], database)
+                item = queue_upgrade(
+                    row['IssueID'], database, batch_limit=open_slots
+                )
             except ValueError as error:
                 # A standalone archive can carry a ComicVine IssueID without
                 # being mapped to a tracked Mylar issue. Keep it visible for
@@ -2812,7 +4521,7 @@ def drain(database=None):
                 )
             queued.append(item)
             if item.get('queued'):
-                active += 1
+                active += max(1, int(item.get('queued_count', 1)))
         result = {
             'active': active,
             'capacity': capacity,
@@ -2821,15 +4530,51 @@ def drain(database=None):
         }
         if rediscovered is not None:
             result['rediscovered'] = rediscovered
-        if active == 0:
+        elif active == 0 and not candidates:
+            result['rediscovery'] = {'status': 'fresh'}
+        if candidate_scan_skipped:
+            result['candidate_scan'] = {'status': 'exhausted'}
+        elif active == 0:
+            quality_discovery.mark_drained(database, observed_generation)
+        if active == 0 and (
+            maintenance or rediscovered is not None or bool(candidates)
+        ):
             result['pack_cache_pruned'] = prune_cached_pack_extractions(
                 database,
                 keep_urls=[row['candidate_url'] for row in candidates],
             )
+        elif active == 0:
+            result['pack_cache_pruned'] = 0
         return result
 
 
 def enqueue_monitor(force_scan=False, discover=True, auto=None):
+    if not force_scan and discover and auto is None:
+        try:
+            database = db.DBConnection()
+            latest = database.selectone(
+                "SELECT finished_at FROM background_jobs WHERE "
+                "job_type='quality_monitor' AND state='completed' "
+                'ORDER BY finished_at DESC LIMIT 1'
+            ).fetchone()
+            finished = _parse_timestamp(
+                latest['finished_at'] if latest else None
+            )
+            if (
+                finished is not None
+                and finished >= datetime.datetime.now(
+                    datetime.timezone.utc
+                ) - datetime.timedelta(hours=1)
+            ):
+                logger.info(
+                    '[QUALITY-UPGRADE] Skipping scheduled quality monitor; '
+                    'a monitor completed within the last hour.'
+                )
+                return False
+        except Exception:
+            # Minimal test and maintenance databases may not include the
+            # durable job table. The reservation remains the final guard.
+            pass
     suffix = datetime.datetime.now().strftime('%Y%m%d%H%M') if force_scan else 'scheduled'
     return job_manager.enqueue('quality-monitor:%s' % suffix, 'quality_monitor', {'force_scan': bool(force_scan), 'discover': bool(discover), 'auto': auto}, lease_seconds=43200, max_attempts=1)
 
@@ -2861,11 +4606,18 @@ def snapshot(database=None, limit=1000):
     database = ensure_schema(database)
     counts = {row['quality_tier']: row['count'] for row in database.select('SELECT quality_tier,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY quality_tier')}
     actions = {row['upgrade_action']: row['count'] for row in database.select('SELECT upgrade_action,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY upgrade_action')}
+    automation = {row['automation_status']: row['count'] for row in database.select("SELECT COALESCE(automation_status,'unknown') automation_status,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY automation_status")}
     ownership = {row['ownership_status']: row['count'] for row in database.select('SELECT COALESCE(ownership_status,\'unknown\') ownership_status,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY ownership_status')}
     comparisons = {row['local_comparison']: row['count'] for row in database.select('SELECT COALESCE(local_comparison,\'none\') local_comparison,COUNT(*) count FROM library_quality WHERE present=1 GROUP BY local_comparison')}
     rows = [dict(row) for row in database.select("SELECT * FROM library_quality WHERE present=1 AND upgrade_action IN ('repair_first','review_identity','review_copy','upgrade_first','upgrade_likely','compare_release') ORDER BY CASE upgrade_action WHEN 'repair_first' THEN 0 WHEN 'review_identity' THEN 1 WHEN 'review_copy' THEN 2 WHEN 'upgrade_first' THEN 3 WHEN 'upgrade_likely' THEN 4 ELSE 5 END,available_count DESC,median_short_edge ASC LIMIT ?", [int(limit)])]
     latest = database.selectone('SELECT * FROM quality_scan_runs ORDER BY id DESC LIMIT 1').fetchone()
     attempts = [dict(row) for row in database.select('SELECT * FROM quality_upgrade_attempts ORDER BY id DESC LIMIT 50')]
+    attempt_states = {row['state']: row['count'] for row in database.select('SELECT state,COUNT(*) count FROM quality_upgrade_attempts GROUP BY state')}
+    active_attempts = [dict(row) for row in database.select(
+        "SELECT id,IssueID,state,candidate_provider,candidate_url,candidate_title,"
+        "created_at FROM quality_upgrade_attempts WHERE state IN "
+        "('prepared','searching','snatched','validating') ORDER BY id"
+    )]
     paths = [dict(row) for row in database.select(
         'SELECT * FROM quality_candidate_paths ORDER BY checked_at DESC,id DESC'
     )]
@@ -2900,11 +4652,14 @@ def snapshot(database=None, limit=1000):
         'settings': settings(database),
         'tier_counts': counts,
         'action_counts': actions,
+        'automation_counts': automation,
         'ownership_counts': ownership,
         'local_comparison_counts': comparisons,
         'path_counts': dict(path_counts),
         'candidates': rows,
         'latest_scan': dict(latest) if latest else None,
         'attempts': attempts,
+        'attempt_state_counts': attempt_states,
+        'active_attempts': active_attempts,
         'generated_at': _now(),
     }

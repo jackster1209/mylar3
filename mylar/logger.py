@@ -27,18 +27,16 @@ from logging import getLogger, WARN, ERROR, INFO, DEBUG, StreamHandler, Formatte
 from six import PY2
 
 #setup logger for non-english (this doesnt carry thru, so check here too)
-try:
-    localeinfo = locale.getdefaultlocale()
-    language = localeinfo[0]
-    charset = localeinfo[1]
-    if any([language is None, charset is None]):
-        raise AttributeError
-except AttributeError:
-    #if it's set to None (ie. dockerized) - default to en_US.UTF-8.
-    if language is None:
-        language = 'en_US'
-    if charset is None:
-        charset = 'UTF-8'
+language, charset = locale.getlocale()
+if charset is None:
+    charset = (
+        locale.getencoding()
+        if hasattr(locale, 'getencoding')
+        else locale.getpreferredencoding(False)
+    )
+#if it's set to None (ie. dockerized) - default to en_US.UTF-8.
+language = language or 'en_US'
+charset = charset or 'UTF-8'
 
 LOG_LANG = language
 LOG_CHARSET = charset
@@ -134,7 +132,7 @@ if not LOG_LANG.startswith('en'):
         def log(message, level, *args, **kwargs):
             logger = logging.getLogger('mylar')
 
-            threadname = threading.currentThread().getName()
+            threadname = threading.current_thread().name
 
             # Get the frame data of the method that made the original logger call
             if len(inspect.stack()) > 2:

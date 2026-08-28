@@ -327,10 +327,88 @@ def recover_persisted_downloads(queue, pp_queue):
                 )
             path = extracted
             break
-        if path is None or path in seen_paths:
+        contained_item = _row_value(item, 'contained_item')
+        path_key = (path, str(contained_item or ''))
+        if path is None or path_key in seen_paths:
             continue
-        seen_paths.add(path)
+        seen_paths.add(path_key)
         filename = os.path.basename(path)
+        quality_recovery = None
+        if os.path.isdir(path):
+            try:
+                from mylar import quality
+                quality_recovery = quality.recovered_pack_member(
+                    path, item['issueid'], myDB
+                )
+            except Exception as error:
+                logger.warn(
+                    '[DDL-STARTUP-RECOVERY] Could not resolve an exact '
+                    'quality pack member in %s: %s', path, error,
+                )
+        if quality_recovery and not quality_recovery['matched']:
+            logger.info(
+                '[DDL-STARTUP-RECOVERY] Skipping full traversal of %s: none '
+                'of its %s archive members matches quality IssueID %s.',
+                path, quality_recovery['archive_count'], item['issueid'],
+            )
+            quality.download_failed(
+                item['issueid'],
+                'startup recovery found no matching issue in the downloaded '
+                'archive',
+                myDB,
+                reject_pack_content=True,
+                download_id=item['id'],
+                pack_path=path,
+            )
+            continue
+        if quality_recovery and quality_recovery['matched']:
+            filename = quality_recovery['nzb_name']
+            path = quality_recovery['nzb_folder']
+            contained_item = quality_recovery['contained_item']
+            myDB.upsert(
+                'ddl_info', {'contained_item': contained_item},
+                {'ID': item['id']},
+            )
+            logger.info(
+                '[DDL-STARTUP-RECOVERY] Resolved exact quality pack member: %s',
+                contained_item,
+            )
+        elif contained_item and os.path.isdir(path):
+            pack_root = os.path.realpath(path)
+            exact_member = os.path.realpath(os.path.join(
+                pack_root, str(contained_item)
+            ))
+            try:
+                safely_contained = (
+                    os.path.commonpath([pack_root, exact_member]) == pack_root
+                )
+            except ValueError:
+                safely_contained = False
+            if not safely_contained or not os.path.isfile(exact_member):
+                logger.warn(
+                    '[DDL-STARTUP-RECOVERY] Refusing missing or escaped cached '
+                    'pack member for IssueID %s: %s',
+                    item['issueid'], contained_item,
+                )
+                myDB.upsert(
+                    'ddl_info', {'status': 'Failed'}, {'ID': item['id']}
+                )
+                for table in ('issues', 'annuals'):
+                    try:
+                        myDB.action(
+                            "UPDATE %s SET Status='Wanted' WHERE IssueID=? "
+                            "AND Status='Snatched'" % table,
+                            [str(item['issueid'])],
+                        )
+                    except Exception:
+                        pass
+                continue
+            filename = os.path.basename(exact_member)
+            path = os.path.dirname(exact_member)
+            logger.info(
+                '[DDL-STARTUP-RECOVERY] Resolved exact cached pack member: %s',
+                contained_item,
+            )
         pp_queue.put({
             'nzb_name': filename,
             'nzb_folder': path,
@@ -339,7 +417,12 @@ def recover_persisted_downloads(queue, pp_queue):
             'comicid': item['comicid'],
             'apicall': True,
             'ddl': True,
-            'download_info': {'provider': 'DDL', 'id': item['id']},
+            'download_info': {
+                'provider': 'DDL',
+                'id': item['id'],
+                'series': item['series'],
+                'contained_item': contained_item,
+            },
         })
         postprocess_recovered += 1
 
@@ -1363,7 +1446,8 @@ def _finalize_exhausted_getcomics(myDB, item, ctrlval, link_type_failure):
         issue=(item.get('comicinfo') or [{}])[0].get('IssueNumber'),
         issueid=item.get('issueid'),
         provider='DDL / GetComics',
-        detail='all mirrors for this release failed; queued a fresh provider search',
+        detail='All mirrors for this release failed.',
+        next_step='A fresh provider search has already been queued.',
     )
     search_queue.queue_next_wanted(
         item['comicid'],
@@ -1457,6 +1541,10 @@ def audit_stuck_downloads(max_age_minutes=120):
             issueid=item['issueid'],
             detail='%s has not advanced since %s'
             % (item['status'], item['updated_date']),
+            next_step=(
+                'No progress was recorded for %s minutes; inspect the live '
+                'download and provider route.' % max_age_minutes
+            ),
         )
         _STUCK_ALERTED.add(key)
     _STUCK_ALERTED.intersection_update(current)

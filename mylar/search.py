@@ -1668,7 +1668,9 @@ def verification(verified_matches, is_info):
                         oneoff=is_info['oneoff'],
                     )
                     updater.foundsearch(
-                        is_info['ComicID'], isid['issueid'], mode=is_info['smode'], provider=is_info['nzbprov']
+                        is_info['ComicID'], isid['issueid'],
+                        mode=is_info['smode'], provider=is_info['nzbprov'],
+                        quality_upgrade=bool(is_info.get('upgrade')),
                     )
                 notify_snatch(
                     sent_to,
@@ -1735,7 +1737,8 @@ def verification(verified_matches, is_info):
                 mode=is_info['smode'], #'series',
                 provider=tmpprov,
                 SARC=is_info['SARC'],
-                IssueArcID=is_info['IssueArcID']
+                IssueArcID=is_info['IssueArcID'],
+                quality_upgrade=bool(is_info.get('upgrade')),
             )
 
             # send out the notifications for the snatch.
@@ -4154,7 +4157,8 @@ def notify_snatch(
                 issue=IssueNumber,
                 issueid=issueid,
                 provider=nzbprov,
-                detail='accepted by the provider and queued for download/import',
+                detail='Provider accepted the release; download/import is pending.',
+                next_step='Mylar will download, validate, and import it.',
             )
         else:
             logger.info(

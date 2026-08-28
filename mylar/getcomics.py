@@ -1977,6 +1977,17 @@ def _known_quality_candidate_links(issueid, mainlink, series):
     return links
 
 
+def _without_rejected_quality_paths(downloads, candidate_url):
+    """Remove paths whose exact archive section proved to be wrong content."""
+    from mylar import quality
+    return [
+        item for item in downloads
+        if not quality.candidate_path_rejected(
+            candidate_url, item.get('links')
+        )
+    ]
+
+
 def _getcomics_candidate_identity(candidate):
     """Return a stable identity for redirects whose encrypted URL rotates."""
     if not candidate:
@@ -4597,6 +4608,18 @@ class GC(object):
             url = str(candidate['source_url'] or '')
             if urllib.parse.urlparse(url).netloc.lower() != expected_host:
                 continue
+            if (
+                re.search(
+                    r'\bannuals?\b',
+                    str(self.query.get('comicname') or ''),
+                    re.IGNORECASE,
+                )
+                and not re.search(r'\bannuals?\b', title, re.IGNORECASE)
+            ):
+                # The normal-series catalog often contains a newer four-digit
+                # issue (for example #1112) beside annual #1.  Do not feed it
+                # into the legacy annual-year compatibility matcher.
+                continue
             pack_info = _oneoff_alias_result(
                 title,
                 self.query,
@@ -5673,7 +5696,7 @@ class GC(object):
             pause_the_search = mylar.CONFIG.DDL_QUERY_DELAY
             diff = mylar.search.check_time(self.provider_stat['lastrun']) # only limit the search queries - the other calls should be direct and not as intensive
             if diff < pause_the_search:
-                logger.warn('[PROVIDER-SEARCH-DELAY][DDL] Waiting %s seconds before we fetch a search page again...' % (pause_the_search - int(diff)))
+                logger.info('[PROVIDER-SEARCH-DELAY][DDL] Waiting %s seconds before we fetch a search page again...' % (pause_the_search - int(diff)))
                 time.sleep(pause_the_search - int(diff))
             else:
                 logger.fdebug('[PROVIDER-SEARCH-DELAY][DDL] Last search page fetch took place %s seconds ago. We\'re clear...' % (int(diff)))
@@ -5728,7 +5751,7 @@ class GC(object):
         resultlist = []
         soup = BeautifulSoup(page_html, 'html.parser')
 
-        articles = soup.findAll("article")
+        articles = soup.find_all("article")
         page_list = soup.find("ul", {"class": "page-numbers"})
         # A single-page result has "NO MORE ARTICLES" instead of numbers
         page_no = total_pages = "1"
@@ -5820,18 +5843,18 @@ class GC(object):
                 else:
                     continue
             while i <= 2 and option_find is not None:
-                option_find = option_find.findNext(text=True)
+                option_find = option_find.find_next(string=True)
                 if option_find is None:
                     break
                 if 'Year' in str(option_find):
-                    year_node = option_find.findNext(text=True)
+                    year_node = option_find.find_next(string=True)
                     if year_node is None:
                         break
                     year = re.sub(r'\|', '', str(year_node)).strip()
                     if pack is True:
                         title = re.sub(r'\(' + re.escape(year) + r'\)', '', title).strip()
                 else:
-                    size = option_find.findNext(text=True)
+                    size = option_find.find_next(string=True)
                     if size is None:
                         break
                     size = str(size)
@@ -6509,9 +6532,25 @@ class GC(object):
                cntr +=1
 
         wanted_preferred_variant = None
+        if quality_upgrade:
+            unsuppressed_links = _without_rejected_quality_paths(
+                tmp_links, mainlink
+            )
+            if len(unsuppressed_links) != len(tmp_links):
+                logger.info(
+                    '[QUALITY-UPGRADE] Suppressed %s proven wrong-content '
+                    'release path(s) on %s.',
+                    len(tmp_links) - len(unsuppressed_links), mainlink,
+                )
+            tmp_links = unsuppressed_links
+            tmp_sites = [item['site_type'] for item in tmp_links]
+            site_position = {
+                item['site_type']: position
+                for position, item in enumerate(tmp_links)
+            }
         if quality_upgrade and pack is not True:
-            original_links = tmp_links
             from mylar import quality
+            original_links = tmp_links
             tmp_links, required_variant = _quality_upgrade_downloads(
                 tmp_links,
                 allow_ai_upscaled=quality.ai_upscaled_allowed(self.issueid),

@@ -162,7 +162,7 @@ def bytes_to_mb(bytes):
     return size
 
 def utc_date_to_local(run_time):
-    pr = (run_time - datetime.datetime.utcfromtimestamp(0)).total_seconds()
+    pr = (run_time - datetime.datetime(1970, 1, 1)).total_seconds()
     try:
         run_it = datetime.datetime.fromtimestamp(int(pr))
     except Exception as e:

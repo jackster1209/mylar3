@@ -252,11 +252,26 @@ def _is_ddl_pack_cleanup(ddl, issueid, comicid, path=None):
         return False
     if issueid is None:
         return True
-    return bool(
-        path
-        and os.path.isdir(path)
-        and re.search(r'\[__[^]]+__\]$', os.path.basename(path))
-    )
+    if not path or not os.path.isdir(path):
+        return False
+    candidate = os.path.realpath(path)
+    cache_location = getattr(mylar.CONFIG, 'DDL_LOCATION', None)
+    if not cache_location:
+        return False
+    cache = os.path.realpath(cache_location)
+    try:
+        if os.path.commonpath([candidate, cache]) != cache:
+            return False
+    except ValueError:
+        return False
+    while candidate != cache:
+        if re.search(r'\[__[^]]+__\]$', os.path.basename(candidate)):
+            return True
+        parent = os.path.dirname(candidate)
+        if parent == candidate:
+            break
+        candidate = parent
+    return False
 
 
 def _ddl_pack_issue_bounds(pack_numbers):
@@ -656,6 +671,7 @@ class PostProcessor(object):
         self.metadata_failed_files = 0
         self.defer_notifications = False
         self.deferred_notifications = []
+        self.quality_notifications = {}
         self.log = ''
         if issueid is not None:
             self.issueid = issueid
@@ -686,6 +702,44 @@ class PostProcessor(object):
     def _record_metadata_failure(self):
         """Count a metadata failure separately from other processing errors."""
         self.metadata_failed_files += 1
+
+    def _reject_quality_upgrade(
+        self, database, issueid, comicid, source_location, reason
+    ):
+        """Finish a normal quality rejection without reporting a PP failure."""
+        logger.info(
+            '%s[QUALITY-UPGRADE] Rejected replacement for IssueID %s: %s',
+            self.module, issueid, reason,
+        )
+        self._log('Quality upgrade rejected: %s' % reason)
+        database.action('DELETE from nzblog WHERE issueid=?', [issueid])
+        self.tidyup(source_location, True, cacheonly=True)
+        self.valreturn.append({
+            'self.log': self.log,
+            'mode': 'stop',
+            'issueid': issueid,
+            'comicid': comicid,
+            'quality_rejected': True,
+        })
+        self._release_api_lock()
+        return self.queue.put(self.valreturn)
+
+    def _remember_quality_notification(self, issueid, database):
+        """Enrich Telegram best-effort without affecting a completed import."""
+        try:
+            context = quality.completed_upgrade_notification(issueid, database)
+        except Exception as error:
+            logger.warn(
+                '[NOTIFICATION] Could not summarize completed quality upgrade '
+                'for IssueID %s: %s', issueid, error,
+            )
+            return False
+        if not context:
+            return False
+        if not hasattr(self, 'quality_notifications'):
+            self.quality_notifications = {}
+        self.quality_notifications[str(issueid)] = context
+        return True
 
     def _abort_metadata_failure(
         self,
@@ -760,6 +814,62 @@ class PostProcessor(object):
             issue_summary,
             len(notifications),
         )
+        quality_notifications = [
+            item.get('quality_notification') for item in notifications
+            if item.get('quality_notification')
+        ]
+        issue_contexts = [
+            item.get('issue_notification') for item in notifications
+            if item.get('issue_notification')
+        ]
+        notification_context = None
+        if len(notifications) == 1 and quality_notifications:
+            notification_context = quality_notifications[0]
+        elif quality_notifications:
+            notification_context = {
+                'state': (
+                    'upgraded'
+                    if len(quality_notifications) == len(notifications)
+                    else 'ready'
+                ),
+                'detail': (
+                    '%s verified upgrade(s) and %s new import(s) installed.'
+                    % (
+                        len(quality_notifications),
+                        len(notifications) - len(quality_notifications),
+                    )
+                ),
+                'facts': {'Verified upgrades': len(quality_notifications)},
+                'user_action': 'No action needed.',
+            }
+        if len(notifications) > 1 and issue_contexts:
+            pack_facts = {}
+            for label in ('Publisher', 'Volume', 'Format'):
+                values = {
+                    context.get('facts', {}).get(label)
+                    for context in issue_contexts
+                    if context.get('facts', {}).get(label)
+                }
+                if len(values) == 1:
+                    pack_facts[label] = values.pop()
+            published = sorted(
+                (
+                    context.get('published_date'),
+                    context.get('facts', {}).get('Published'),
+                )
+                for context in issue_contexts
+                if context.get('published_date')
+                and context.get('facts', {}).get('Published')
+            )
+            if published:
+                pack_facts['Published'] = published[0][1]
+                if published[-1][0] != published[0][0]:
+                    pack_facts['Published'] += ' → %s' % published[-1][1]
+            if pack_facts:
+                notification_context = dict(notification_context or {})
+                facts = dict(pack_facts)
+                facts.update(notification_context.get('facts') or {})
+                notification_context['facts'] = facts
         self.sendnotify(
             first['series'],
             None,
@@ -767,7 +877,9 @@ class PostProcessor(object):
             first['annchk'],
             first['module'],
             None,
+            issueid=(first.get('issueid') if len(notifications) == 1 else None),
             summary=summary,
+            notification_context=notification_context,
         )
         self.deferred_notifications = []
 
@@ -1910,7 +2022,7 @@ class PostProcessor(object):
                                     cs['ComicID'],
                                     issuechk,
                                 ):
-                                    logger.warn(
+                                    logger.info(
                                         '%s[ISSUE-VERIFY][ANCHORED DDL] Ignoring filename year %s '
                                         'for the unique ComicID %s issue #%s match.',
                                         module,
@@ -2077,7 +2189,7 @@ class PostProcessor(object):
                                         cs['ComicID'],
                                         issuechk,
                                     ):
-                                        logger.warn(
+                                        logger.info(
                                             '%s[ISSUE-VERIFY][ANCHORED DDL] Ignoring filename year %s '
                                             'for the unique ComicID %s issue #%s match.',
                                             module,
@@ -3045,6 +3157,12 @@ class PostProcessor(object):
                             'post-processing found no matching issue in the '
                             'downloaded archive',
                             myDB,
+                            # A zero-match result proves that this exact
+                            # provider route is wrong for the tracked issue,
+                            # even when it contains another series.
+                            reject_pack_content=True,
+                            download_id=(self.download_info or {}).get('id'),
+                            pack_path=self.nzb_folder,
                         )
                         if (
                             self.ddl is True
@@ -3522,15 +3640,10 @@ class PostProcessor(object):
 
                     upgrade_validation = quality.validate_replacement(issueid, grab_src, myDB)
                     if upgrade_validation.get('upgrade') and not upgrade_validation.get('accepted'):
-                        logger.warn(
-                            '%s[QUALITY-UPGRADE] Rejected replacement for IssueID %s: %s',
-                            module, issueid, upgrade_validation.get('reason')
+                        return self._reject_quality_upgrade(
+                            myDB, issueid, comicid, src_location,
+                            upgrade_validation.get('reason'),
                         )
-                        self._log('Quality upgrade rejected: %s' % upgrade_validation.get('reason'))
-                        myDB.action('DELETE from nzblog WHERE issueid=?', [issueid])
-                        self.tidyup(src_location, True, cacheonly=True)
-                        self.valreturn.append({'self.log': self.log, 'mode': 'stop'})
-                        return self.queue.put(self.valreturn)
 
                     try:
                         checkspace = helpers.get_free_space(grdst)
@@ -3541,7 +3654,8 @@ class PostProcessor(object):
                         fileoperation = helpers.file_ops(grab_src, grab_dst)
                         if not fileoperation:
                             raise OSError
-                        quality.complete_replacement(issueid, grab_dst, myDB)
+                        if quality.complete_replacement(issueid, grab_dst, myDB):
+                            self._remember_quality_notification(issueid, myDB)
                     except Exception as e:
                         quality.fail_replacement(issueid, 'final file operation failed: %s' % e, myDB)
                         logger.error('%s Failed to %s %s: %s' % (module, mylar.CONFIG.FILE_OPTS, grab_src, e))
@@ -4097,21 +4211,10 @@ class PostProcessor(object):
 
             upgrade_validation = quality.validate_replacement(issueid, src, myDB)
             if upgrade_validation.get('upgrade') and not upgrade_validation.get('accepted'):
-                logger.warn(
-                    '%s[QUALITY-UPGRADE] Rejected replacement for IssueID %s: %s',
-                    module, issueid, upgrade_validation.get('reason')
+                return self._reject_quality_upgrade(
+                    myDB, issueid, comicid, odir,
+                    upgrade_validation.get('reason'),
                 )
-                self._log('Quality upgrade rejected: %s' % upgrade_validation.get('reason'))
-                myDB.action('DELETE from nzblog WHERE issueid=?', [issueid])
-                self.tidyup(odir, True, cacheonly=True)
-                self.failed_files += 1
-                self.valreturn.append({
-                    'self.log': self.log,
-                    'mode': 'stop',
-                    'issueid': issueid,
-                    'comicid': comicid,
-                })
-                return self.queue.put(self.valreturn)
 
             acquisition_validation = download_validation.validate_and_record(
                 src,
@@ -4297,13 +4400,19 @@ class PostProcessor(object):
                     validation['reason'],
                 )
                 notifiers.notify_operational(
-                    'action',
+                    'retrying' if retry_queued else 'action',
                     series,
                     year=issueyear,
                     issue=issuenumOG,
                     issueid=issueid,
-                    detail='post-process identity validation failed: %s'
+                    provider=self._notification_source(),
+                    detail='Downloaded file failed final validation: %s'
                     % validation['reason'],
+                    next_step=(
+                        'A different DDL candidate has already been queued.'
+                        if retry_queued else
+                        'Import was blocked; the issue requires investigation.'
+                    ),
                 )
                 if retry_queued:
                     logger.info(
@@ -4321,7 +4430,10 @@ class PostProcessor(object):
                 })
                 return self.queue.put(self.valreturn)
 
-            if not quality.complete_replacement(issueid, dst, myDB):
+            quality_completed = quality.complete_replacement(issueid, dst, myDB)
+            if quality_completed:
+                self._remember_quality_notification(issueid, myDB)
+            else:
                 quality.record_archive_quality(
                     dst,
                     issueid,
@@ -4500,8 +4612,15 @@ class PostProcessor(object):
                     {
                         'series': series,
                         'issue': dispiss,
+                        'issueid': issueid,
                         'annchk': annchk,
                         'module': module,
+                        'quality_notification': getattr(
+                            self, 'quality_notifications', {}
+                        ).pop(str(issueid), None),
+                        'issue_notification': (
+                            notifiers.issue_notification_context(issueid, myDB)
+                        ),
                     }
                 )
             else:
@@ -4532,7 +4651,49 @@ class PostProcessor(object):
             return self.queue.put(self.valreturn)
 
 
-    def sendnotify(self, series, issueyear, issuenumOG, annchk, module, imageFile, issueid=None, summary=None):
+    def _notification_source(self):
+        """Return the useful acquisition route without exposing raw URLs."""
+        download_info = getattr(self, 'download_info', None) or {}
+        provider = str(download_info.get('provider') or '').strip()
+        if provider == 'JD2':
+            fallback = 'JDownloader'
+        elif provider == 'DDL':
+            fallback = 'GetComics'
+        else:
+            fallback = provider or None
+        record_id = download_info.get('id')
+        if not record_id:
+            return fallback
+        try:
+            row = db.DBConnection().selectone(
+                'SELECT site,link_type FROM ddl_info WHERE ID=?',
+                [str(record_id)],
+            ).fetchone()
+        except Exception:
+            return fallback
+        if not row:
+            return fallback
+        site = str(row['site'] or '').strip()
+        source = 'GetComics' if 'getcomics' in site.casefold() else site
+        routes = {
+            'GC-Pixel': 'PixelDrain',
+            'GC-MediaFire': 'MediaFire',
+            'GC-Mega': 'Mega',
+            'GC-Terabox': 'TeraBox',
+            'GC-Main': 'main server',
+            'GC-Mirror': 'mirror server',
+            'GC-RemoteZip': 'remote ZIP member',
+            'GC-CachedPack': 'cached pack',
+        }
+        route = routes.get(str(row['link_type'] or ''))
+        if route and route.casefold() not in source.casefold():
+            source = '%s · %s' % (source or fallback or 'DDL', route)
+        return source or fallback
+
+    def sendnotify(
+        self, series, issueyear, issuenumOG, annchk, module, imageFile,
+        issueid=None, summary=None, notification_context=None,
+    ):
 
         if summary is not None:
             prline = summary
@@ -4573,13 +4734,30 @@ class PostProcessor(object):
                 pushbullet.notify(prline=prline, prline2=prline2, module=module)
 
             if mylar.CONFIG.TELEGRAM_ENABLED:
+                if notification_context is None and issueid is not None:
+                    notification_context = getattr(
+                        self, 'quality_notifications', {}
+                    ).pop(str(issueid), None)
+                notification_context = notification_context or {}
+                state = notification_context.get('state', 'ready')
+                facts = dict(notification_context.get('facts') or {})
                 notifiers.notify_operational(
-                    'ready',
-                    series,
+                    state,
+                    summary or series,
                     year=issueyear,
                     issue=issuenumOG,
                     issueid=issueid,
-                    detail='downloaded, archive-checked, post-processed, and moved',
+                    provider=(
+                        self._notification_source()
+                        or notification_context.get('provider')
+                    ),
+                    detail=notification_context.get(
+                        'detail',
+                        'Archive and identity checks passed; import completed.',
+                    ),
+                    next_step=notification_context.get('next_step'),
+                    user_action=notification_context.get('user_action'),
+                    facts=facts,
                     imageFile=imageFile,
                     batch=True,
                 )

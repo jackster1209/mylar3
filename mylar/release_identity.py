@@ -32,12 +32,13 @@ def normalize_year(value):
 
 def normalize_issue(value):
     raw = str(value or "")
-    fractions = {"\u00bd": "0.5", "\u00bc": "0.25", "\u00be": "0.75"}
+    fractions = {"\u00bd": ".5", "\u00bc": ".25", "\u00be": ".75"}
     for fraction, decimal in fractions.items():
         raw = raw.replace(fraction, decimal)
     raw = unicodedata.normalize("NFKC", raw).strip().casefold()
     raw = re.sub(r"^(?:issue|no\.?|#)\s*", "", raw)
     raw = _SPACE_RE.sub("", raw)
+    raw = re.sub(r"^([+-]?)\.", r"\g<1>0.", raw)
     if re.fullmatch(r"[-+]?\d+(?:\.\d+)?", raw):
         try:
             normalized = format(Decimal(raw).normalize(), "f")
@@ -71,7 +72,7 @@ class ReleaseIdentity:
         )
         return cls(
             series=series,
-            issue=value.get("issue") or value.get("IssueNumber") or value.get("Issue_Number") or "",
+            issue=value.get("issue") or value.get("issue_number") or value.get("IssueNumber") or value.get("Issue_Number") or "",
             issue_end=value.get("issue_end") or "",
             year=value.get("year") or value.get("ComicYear") or value.get("SeriesYear") or "",
             volume=value.get("volume") or value.get("Volume") or "",

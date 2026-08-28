@@ -8,7 +8,7 @@ import requests
 import pytest
 
 import mylar
-from mylar import getcomics, provider_transport
+from mylar import getcomics, provider_transport, quality
 from mylar.queues import ddl
 
 
@@ -1233,6 +1233,179 @@ def test_startup_recovers_extracted_zip_directory(monkeypatch, tmp_path):
     payload = postprocess_queue.get_nowait()
     assert payload['nzb_folder'] == str(extracted)
     assert payload['issueid'] == 'issue'
+
+
+def test_startup_quality_pack_recovery_queues_only_exact_member(
+    monkeypatch, tmp_path
+):
+    extracted_name = 'Wolverine 121-140 [__issue__]'
+    extracted = tmp_path / extracted_name
+    extracted.mkdir()
+    exact = extracted / 'Wolverine 137.cbz'
+    exact.write_bytes(b'cached')
+    completed = {
+        'id': 'quality-pack', 'status': 'Completed',
+        'series': 'Wolverine #121-140', 'comicid': 'comic',
+        'issueid': 'issue', 'filename': extracted_name + '.zip',
+        'tmp_filename': None, 'contained_item': None,
+    }
+
+    class FakeDB:
+        def __init__(self):
+            self.upserts = []
+
+        def select(self, sql, args=None):
+            if "status IN ('Queued', 'Downloading')" in sql:
+                return []
+            if "d.status='Completed'" in sql:
+                return [completed]
+            return []
+
+        def upsert(self, table, values, control):
+            self.upserts.append((table, values, control))
+
+    fake_db = FakeDB()
+    monkeypatch.setattr(ddl.db, 'DBConnection', lambda: fake_db)
+    monkeypatch.setattr(
+        ddl.mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(tmp_path))
+    )
+    monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
+    monkeypatch.setattr(
+        quality, 'recovered_pack_member',
+        lambda *args, **kwargs: {
+            'matched': True, 'archive_count': 20, 'cache_key': 'content',
+            'contained_item': exact.name, 'nzb_name': exact.name,
+            'nzb_folder': str(extracted),
+        },
+    )
+    postprocess_queue = queue.Queue()
+
+    recovered = ddl.recover_persisted_downloads(
+        queue.Queue(), postprocess_queue
+    )
+
+    assert recovered == {'downloads': 0, 'postprocessing': 1}
+    payload = postprocess_queue.get_nowait()
+    assert payload['nzb_name'] == exact.name
+    assert payload['nzb_folder'] == str(extracted)
+    assert payload['download_info']['contained_item'] == exact.name
+    assert fake_db.upserts == [(
+        'ddl_info', {'contained_item': exact.name}, {'ID': 'quality-pack'}
+    )]
+
+
+def test_startup_recovers_multiple_exact_members_from_one_cached_pack(
+    monkeypatch, tmp_path
+):
+    extracted_name = 'Wolverine Complete [__51228__]'
+    extracted = tmp_path / extracted_name
+    nested = extracted / 'Wolverine Complete'
+    nested.mkdir(parents=True)
+    first = nested / 'Wolverine v2 0-1.cbr'
+    second = nested / 'Wolverine v2 102.5.cbr'
+    first.write_bytes(b'cached-one')
+    second.write_bytes(b'cached-two')
+    completed = [
+        {
+            'id': 'cached-minus-one', 'status': 'Completed',
+            'series': 'Wolverine #-1', 'comicid': 'comic',
+            'issueid': 'minus-one', 'filename': extracted_name,
+            'tmp_filename': None,
+            'contained_item': str(first.relative_to(extracted)),
+        },
+        {
+            'id': 'cached-special', 'status': 'Completed',
+            'series': 'Wolverine #102.5', 'comicid': 'comic',
+            'issueid': 'special', 'filename': extracted_name,
+            'tmp_filename': None,
+            'contained_item': str(second.relative_to(extracted)),
+        },
+    ]
+
+    class FakeDB:
+        def select(self, sql, args=None):
+            if "status IN ('Queued', 'Downloading')" in sql:
+                return []
+            if "d.status='Completed'" in sql:
+                return completed
+            return []
+
+        def upsert(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(ddl.db, 'DBConnection', FakeDB)
+    monkeypatch.setattr(
+        ddl.mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(tmp_path))
+    )
+    monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
+    monkeypatch.setattr(
+        quality, 'recovered_pack_member', lambda *args, **kwargs: None
+    )
+    postprocess_queue = queue.Queue()
+
+    recovered = ddl.recover_persisted_downloads(
+        queue.Queue(), postprocess_queue
+    )
+
+    assert recovered == {'downloads': 0, 'postprocessing': 2}
+    payloads = [postprocess_queue.get_nowait() for _ in range(2)]
+    assert [payload['nzb_name'] for payload in payloads] == [
+        first.name, second.name,
+    ]
+    assert all(payload['nzb_folder'] == str(nested) for payload in payloads)
+
+
+def test_startup_quality_pack_mismatch_never_traverses_full_archive(
+    monkeypatch, tmp_path
+):
+    extracted_name = 'Wrong Series 001-012 [__issue__]'
+    extracted = tmp_path / extracted_name
+    extracted.mkdir()
+    (extracted / 'Wrong Series 001.cbz').write_bytes(b'cached')
+    completed = {
+        'id': 'quality-pack', 'status': 'Completed',
+        'series': 'Expected Series #1', 'comicid': 'comic',
+        'issueid': 'issue', 'filename': extracted_name + '.zip',
+        'tmp_filename': None, 'contained_item': None,
+    }
+
+    class FakeDB:
+        def select(self, sql, args=None):
+            if "status IN ('Queued', 'Downloading')" in sql:
+                return []
+            if "d.status='Completed'" in sql:
+                return [completed]
+            return []
+
+    fake_db = FakeDB()
+    monkeypatch.setattr(ddl.db, 'DBConnection', lambda: fake_db)
+    monkeypatch.setattr(
+        ddl.mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(tmp_path))
+    )
+    monkeypatch.setattr(ddl.mylar, 'DDL_QUEUED', [])
+    monkeypatch.setattr(
+        quality, 'recovered_pack_member',
+        lambda *args, **kwargs: {
+            'matched': False, 'archive_count': 12, 'cache_key': 'content',
+        },
+    )
+    failures = []
+    monkeypatch.setattr(
+        quality, 'download_failed',
+        lambda *args, **kwargs: failures.append((args, kwargs)) or True,
+    )
+    postprocess_queue = queue.Queue()
+
+    recovered = ddl.recover_persisted_downloads(
+        queue.Queue(), postprocess_queue
+    )
+
+    assert recovered == {'downloads': 0, 'postprocessing': 0}
+    assert postprocess_queue.empty()
+    assert extracted.exists()
+    assert failures[0][0][0] == 'issue'
+    assert failures[0][1]['reject_pack_content'] is True
+    assert failures[0][1]['pack_path'] == str(extracted)
 
 
 def test_startup_extracts_persisted_zip_before_postprocessing(

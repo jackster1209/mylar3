@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from PIL import Image
 
 import mylar
-from mylar import quality, search
+from mylar import quality, schema_migrations, search
 from mylar.queues import search as search_queue
 
 
@@ -70,7 +70,7 @@ def test_startup_backfill_separates_catalog_and_resolved_candidate_urls():
         (resolved_url, None, json.dumps({'candidate_url': catalog_url})),
     )
 
-    assert mylar._backfill_quality_candidate_urls(connection.cursor()) == 1
+    assert schema_migrations._backfill_quality_candidate_urls(connection) == 1
     assert connection.execute(
         'SELECT candidate_url,candidate_resolved_url '
         'FROM quality_upgrade_attempts WHERE id=1'
@@ -118,6 +118,24 @@ def test_startup_dbcheck_upgrades_existing_quality_settings(
     assert connection.execute(
         'SELECT candidate_retry_hours FROM quality_settings WHERE id=1'
     ).fetchone()[0] == 24
+    assert connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='quality_pack_cache'"
+    ).fetchone() == (1,)
+    assert connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='quality_pack_sources'"
+    ).fetchone() == (1,)
+    assert connection.execute(
+        "SELECT input_generation,discovered_generation "
+        "FROM quality_discovery_state WHERE id=1"
+    ).fetchone() == (1, 0)
+    attempt_columns = {
+        row[1] for row in connection.execute(
+            'PRAGMA table_info(quality_upgrade_attempts)'
+        )
+    }
+    assert 'candidate_identity_key' in attempt_columns
 
 
 def make_cbz(
@@ -193,6 +211,31 @@ def test_scan_persists_tracked_quality_and_compare_candidate(tmp_path):
     assert row['upgrade_action'] == 'compare_release'
     assert discovery['available'] == 1
     assert database.selectone('SELECT available_count FROM library_quality').fetchone()[0] == 1
+
+
+def test_scan_includes_cbr_archives_in_quality_inventory(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    archive = tmp_path / 'Example 007.cbr'
+    # The reader intentionally detects the payload, not merely the extension;
+    # this ZIP-backed CBR fixture exercises the same unified archive adapter.
+    make_cbz(archive, dimensions=(1200, 1800))
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Example','2024','Print')",
+        [str(tmp_path)],
+    )
+    database.action(
+        "INSERT INTO issues VALUES('123','10',?,'Downloaded')",
+        [archive.name],
+    )
+
+    result = quality.scan_library(root=tmp_path, workers=1, database=database)
+    row = database.selectone(
+        'SELECT path,scan_status,IssueID FROM library_quality'
+    ).fetchone()
+
+    assert result['archives'] == 1
+    assert tuple(row) == (str(archive), 'ok', '123')
 
 
 def test_scan_maps_archived_and_classifies_exact_local_copy(tmp_path):
@@ -415,6 +458,12 @@ def test_candidate_retry_interval_is_independent_from_full_scan_interval():
     assert settings['candidate_retry_hours'] == 24
 
 
+def test_personal_fork_defaults_to_forty_eight_upgrade_slots():
+    database = Database()
+
+    assert quality.settings(database)['max_auto_upgrades'] == 48
+
+
 def test_pack_discovery_allows_volume_one_when_metadata_version_is_missing():
     row = {
         'series': 'Batman and Robin', 'issue_number': '3', 'year': '2009',
@@ -470,8 +519,9 @@ def test_completed_replacement_removes_renamed_baseline_with_verified_backup(
     baseline = quality.audit_archive(baseline_path)
     database.action(
         "INSERT INTO quality_upgrade_attempts("
-        "IssueID,state,baseline_path,backup_path,baseline_json,created_at) "
-        "VALUES('123','snatched',?,?,?,?)",
+        "IssueID,state,candidate_provider,candidate_variant,baseline_path,"
+        "backup_path,baseline_json,created_at) "
+        "VALUES('123','snatched','DDL(GetComics)','HD-Digital',?,?,?,?)",
         [str(baseline_path), str(backup_path), json.dumps(baseline), quality._now()],
     )
     assert quality.validate_replacement(
@@ -487,6 +537,17 @@ def test_completed_replacement_removes_renamed_baseline_with_verified_backup(
     ).fetchone()
     assert attempt['state'] == 'completed'
     assert 'superseded baseline removed' in attempt['reason']
+    notification = quality.completed_upgrade_notification('123', database)
+    assert notification['state'] == 'upgraded'
+    assert notification['provider'] == 'DDL(GetComics)'
+    assert notification['facts']['Quality'] == (
+        'Low 1000×1500 → High 1600×2400'
+    )
+    assert notification['facts']['Pages'] == '5 → 5'
+    assert notification['facts']['Release'].startswith('HD-Digital · ')
+    assert notification['next_step'] == (
+        'Rollback backup retained for up to 30 days.'
+    )
 
 
 def test_completed_replacement_retains_baseline_without_verified_backup(
@@ -890,6 +951,68 @@ def test_discovery_uses_bounded_pack_when_exact_issue_is_absent():
     assert row['automation_status'] == 'available'
 
 
+def test_discovery_rejects_pack_proven_to_belong_to_another_volume():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(mainlink TEXT,status TEXT,comicid TEXT,'
+        'issueid TEXT,link_type TEXT)'
+    )
+    database.action(
+        "INSERT INTO comics VALUES('old','/comics/wolverine-1988',"
+        "'Wolverine','1988','Print')"
+    )
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': 'old-1', 'ComicID': 'old', 'series': 'Wolverine',
+            'issue_number': '1', 'year': '1988', 'present': 1,
+            'scan_status': 'ok', 'upgrade_action': 'upgrade_first',
+        },
+        {'path': '/comics/wolverine-1988-1.cbz'},
+    )
+    source_url = (
+        'https://getcomics.org/marvel/wolverine-vol-3-1-90-annuals/'
+    )
+    database.action(
+        "INSERT INTO provider_catalog VALUES('GetComics',?,"
+        "'wolverine vol 3 1 90 annuals',"
+        "'wolverine vol 3 1 90 annuals','2019-08-09')",
+        [source_url],
+    )
+    for issueid in ('new-1', 'new-2'):
+        database.action(
+            "INSERT INTO ddl_info VALUES(?,'Completed','new',?,"
+            "'GC-RemoteZip')",
+            [source_url, issueid],
+        )
+
+    result = quality.discover_candidates(database)
+    row = database.selectone(
+        'SELECT candidate_url,automation_status FROM library_quality'
+    ).fetchone()
+
+    assert quality._trusted_release_page_owners(database) == {
+        source_url.rstrip('/'): 'new'
+    }
+    assert not quality._release_page_spans_multiple_volumes(
+        'wolverine vol 3 1 90 annuals', source_url
+    )
+    assert quality._release_page_spans_multiple_volumes(
+        'Example v1 1-10 + v2 1-5',
+        'https://getcomics.org/example-v1-1-10-v2-1-5/',
+    )
+    assert result['available'] == 0
+    assert row['candidate_url'] is None
+    assert row['automation_status'] == 'not_available'
+    database.action(
+        "INSERT INTO ddl_info VALUES(?,'Completed','crossover','cross-1',"
+        "'GC-RemoteZip')",
+        [source_url],
+    )
+    assert quality._trusted_release_page_owners(database) == {}
+
+
 def test_queue_upgrade_enables_only_a_matched_quality_pack(
     tmp_path, monkeypatch
 ):
@@ -1039,7 +1162,13 @@ def test_queue_upgrade_reuses_safe_completed_pack_extraction(
 
     assert result['reused_pack'] is True
     assert queued[0]['nzb_folder'] == str(extraction)
+    assert queued[0]['nzb_name'] == 'Ultimate Fantastic Four 043.cbz'
     assert queued[0]['issueid'] == '124'
+    assert queued[0]['download_info']['provider'] == 'DDL'
+    assert queued[0]['download_info']['id'].startswith('quality-cache-')
+    assert queued[0]['download_info']['contained_item'] == (
+        'Ultimate Fantastic Four 043.cbz'
+    )
     attempt = database.selectone(
         "SELECT candidate_variant,candidate_bytes,candidate_options_json "
         "FROM quality_upgrade_attempts WHERE IssueID='124'"
@@ -1055,6 +1184,590 @@ def test_queue_upgrade_reuses_safe_completed_pack_extraction(
     assert cached_row['filename'] == extraction.name
     assert cached_row['mainlink'] == resolved_url
     assert cached_row['link_type'] == 'GC-CachedPack'
+
+
+def test_cached_pack_lookup_uses_tmp_filename_and_prefers_issue_manifest(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT UNIQUE,filename TEXT,tmp_filename TEXT,'
+        'mainlink TEXT,link TEXT,pack INTEGER,status TEXT,updated_date TEXT,'
+        'issues TEXT,issueid TEXT,comicid TEXT,series TEXT,year TEXT,site TEXT,'
+        'link_type TEXT)'
+    )
+    cache_root = tmp_path / 'cache'
+    full = cache_root / 'Example 01-03[__1__]'
+    extras = cache_root / 'Example Extras[__2__]'
+    full.mkdir(parents=True)
+    extras.mkdir(parents=True)
+    for issue in (1, 2, 3):
+        (full / ('Example #%03d.cbz' % issue)).write_bytes(b'issue')
+    for name in ('Example Sketchbook.cbz', 'Example Covers.cbz'):
+        (extras / name).write_bytes(b'extra')
+    candidate_url = 'https://getcomics.org/example-1-3-extras/'
+    resolved_url = candidate_url.rstrip('/')
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_resolved_url,baseline_path,created_at) VALUES("
+        "'old','rejected',?,?,'/comics/old.cbz',?)",
+        [candidate_url, resolved_url, quality._now()],
+    )
+    database.action(
+        'INSERT INTO ddl_info(ID,filename,tmp_filename,mainlink,link,pack,'
+        'status,updated_date,issues) VALUES(?,?,?,?,?,1,?,?,?)',
+        [
+            'full', 'Example 01-03.zip', full.name + '.zip', resolved_url,
+            'https://example/full', 'Completed', '2026-01-01', '#1 - 3',
+        ],
+    )
+    database.action(
+        'INSERT INTO ddl_info(ID,filename,tmp_filename,mainlink,link,pack,'
+        'status,updated_date,issues) VALUES(?,?,?,?,?,1,?,?,?)',
+        [
+            'extras', extras.name + '.zip', extras.name + '.zip', resolved_url,
+            'https://example/extras', 'Completed', '2026-02-01', '#1 - 3',
+        ],
+    )
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(cache_root))
+    )
+
+    cached = quality._cached_pack_extraction(database, candidate_url, '2')
+
+    assert cached['path'] == str(full)
+    assert cached['ddl_id'] == 'full'
+    assert cached['archive_count'] == 3
+    assert cached['link'] == 'https://example/full'
+
+
+def test_pack_content_identity_changes_when_same_named_payload_changes(
+    tmp_path,
+):
+    database = Database()
+    quality.ensure_schema(database)
+    extraction = tmp_path / 'cache' / 'Example 01-02[__1__]'
+    extraction.mkdir(parents=True)
+    archive = extraction / 'Example 001.cbz'
+    archive.write_bytes(b'AAAA')
+
+    first = quality._pack_manifest(extraction, database)
+    first_key = quality._pack_cache_key(
+        'https://example/release', 'https://example/resolved',
+        extraction.name, first['content_key'],
+    )
+    archive.write_bytes(b'BBBB')
+    os.utime(archive, ns=(archive.stat().st_atime_ns, archive.stat().st_mtime_ns + 1))
+    second = quality._pack_manifest(extraction, database)
+    second_key = quality._pack_cache_key(
+        'https://example/release', 'https://example/resolved',
+        extraction.name, second['content_key'],
+    )
+
+    assert first['content_key'] != second['content_key']
+    assert first_key != second_key
+
+
+def test_pack_filename_identity_normalizes_negative_and_fractional_extras():
+    assert quality._pack_filename_identity(
+        'Wolverine v2 0-1.cbr'
+    ) == {
+        'series': 'Wolverine', 'issue_number': '-1', 'year': '',
+    }
+    assert quality._pack_filename_identity(
+        'Wolverine v2 0½.cbr'
+    ) == {
+        'series': 'Wolverine', 'issue_number': '0.5', 'year': '',
+    }
+
+
+def test_pack_member_negative_fallback_overrides_legacy_zero_parse(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / 'Wolverine Complete[__1__]'
+    root.mkdir()
+    member = root / 'Wolverine v2 0-1.cbr'
+    image = tmp_path / 'negative-page.jpg'
+    Image.new('RGB', (1000, 1500), 'white').save(image)
+    with zipfile.ZipFile(member, 'w') as archive:
+        for index in range(5):
+            archive.write(image, '%03d.jpg' % index)
+    image.unlink()
+
+    class LegacyParser:
+        def listFiles(self):
+            return {
+                'series_name': 'Wolverine', 'issue_number': '0',
+                'issue_year': '', 'issueid': None,
+            }
+
+    monkeypatch.setattr(
+        mylar.filechecker, 'FileChecker', lambda *args, **kwargs: LegacyParser()
+    )
+
+    record = quality._pack_member_record(root, member)
+
+    assert record['series'] == 'Wolverine'
+    assert record['issue_number'] == '-1'
+
+
+def test_wanted_issue_reuses_filesystem_safe_negative_pack_member(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action('ALTER TABLE issues ADD COLUMN Issue_Number TEXT')
+    database.action('ALTER TABLE issues ADD COLUMN IssueDate TEXT')
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT UNIQUE,series TEXT,year TEXT,'
+        'filename TEXT,tmp_filename TEXT,size TEXT,issueid TEXT,comicid TEXT,'
+        'link TEXT,status TEXT,remote_filesize TEXT,updated_date TEXT,'
+        'mainlink TEXT,issues TEXT,site TEXT,submit_date TEXT,pack INTEGER,'
+        'link_type TEXT,contained_item TEXT)'
+    )
+    database.action(
+        'CREATE TABLE snatched(IssueID TEXT,ComicName TEXT,ComicID TEXT,'
+        'Issue_Number TEXT,DateAdded TEXT,Status TEXT,Provider TEXT)'
+    )
+    cache = tmp_path / 'cache'
+    pack = cache / 'Wolverine Vol. 2 (001 - 189 + extras)[__51228__]'
+    member_dir = pack / 'Wolverine Vol. 2 (001 - 189 + extras)'
+    member_dir.mkdir(parents=True)
+    member = member_dir / 'Wolverine v2 0-1.cbr'
+    image = tmp_path / 'page.jpg'
+    Image.new('RGB', (1000, 1500), 'white').save(image)
+    with zipfile.ZipFile(member, 'w') as archive:
+        for index in range(5):
+            archive.write(image, '%03d.jpg' % index)
+    image.unlink()
+    database.action(
+        "INSERT INTO comics VALUES('4250',?,'Wolverine','1988','Print')",
+        [str(tmp_path / 'library')],
+    )
+    database.action(
+        'INSERT INTO issues(IssueID,ComicID,Location,Status,Issue_Number,'
+        "IssueDate) VALUES('51183','4250',NULL,'Wanted','-1','1997-07-31')"
+    )
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(cache))
+    )
+    queued = []
+
+    claimed = quality.queue_cached_wanted_member(
+        '51183', '4250', database, SimpleNamespace(put=queued.append)
+    )
+
+    assert claimed['path'] == str(member)
+    assert database.selectone(
+        "SELECT Status FROM issues WHERE IssueID='51183'"
+    ).fetchone()['Status'] == 'Snatched'
+    ddl = database.selectone(
+        'SELECT status,link_type,contained_item FROM ddl_info'
+    ).fetchone()
+    assert ddl['status'] == 'Completed'
+    assert ddl['link_type'] == 'GC-CachedPack'
+    assert ddl['contained_item'].endswith('Wolverine v2 0-1.cbr')
+    assert queued[0]['nzb_name'] == member.name
+    assert queued[0]['download_info']['id'] == claimed['download_id']
+
+
+def test_pack_salvage_skips_content_already_in_scanned_library(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    library = tmp_path / 'library'
+    library.mkdir()
+    canonical = library / 'Example 001.cbz'
+    make_cbz(canonical)
+    audit = quality.audit_archive(canonical)
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'ComicID': '10', 'present': 1,
+            'content_fingerprint': audit['content_fingerprint'],
+        },
+        {'path': str(canonical)},
+    )
+    extraction = tmp_path / 'cache' / 'Example Extras[__1__]'
+    extraction.mkdir(parents=True)
+    duplicate = extraction / 'Example 001 duplicate.cbz'
+    duplicate.write_bytes(canonical.read_bytes())
+    (extraction / 'notes.txt').write_text('unique notes')
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(
+            DDL_LOCATION=str(extraction.parent),
+            DESTINATION_DIR=str(library),
+        ),
+    )
+    manifest = quality._pack_manifest(extraction, database)
+
+    salvaged = quality._salvage_pack_leftovers(
+        extraction, manifest, database
+    )
+
+    target = library / 'Pack Extras' / 'Example Extras'
+    assert salvaged['represented'] == 1
+    assert not (target / duplicate.name).exists()
+    assert (target / 'notes.txt').read_text() == 'unique notes'
+
+
+def test_startup_pack_recovery_resolves_one_exact_issue_member(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Example','2024','Print')",
+        [str(tmp_path)],
+    )
+    baseline = tmp_path / 'Example 007.cbz'
+    baseline.write_bytes(b'baseline')
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '123', 'ComicID': '10', 'series': 'Example',
+            'issue_number': '7', 'year': '2024', 'present': 1,
+            'scan_status': 'ok', 'upgrade_action': 'upgrade_first',
+        },
+        {'path': str(baseline)},
+    )
+    candidate_url = 'https://getcomics.org/example-1-12/'
+    cursor = database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        'candidate_resolved_url,baseline_path,created_at) VALUES('
+        "'123','snatched',?,?,?,?)",
+        [candidate_url, candidate_url.rstrip('/'), str(baseline), quality._now()],
+    )
+    extraction = tmp_path / 'cache' / 'Example 01-12[__123__]'
+    extraction.mkdir(parents=True)
+    make_cbz(extraction / 'Example 007 alternate.cbz', issueid='999')
+    make_cbz(extraction / 'Example 007 target.cbz', issueid='123')
+
+    recovered = quality.recovered_pack_member(
+        extraction, '123', database
+    )
+
+    assert recovered['matched'] is True
+    assert recovered['archive_count'] == 2
+    assert recovered['contained_item'] == 'Example 007 target.cbz'
+    assert recovered['nzb_name'] == 'Example 007 target.cbz'
+    assert recovered['nzb_folder'] == str(extraction)
+    attempt = database.selectone(
+        'SELECT candidate_release_key FROM quality_upgrade_attempts WHERE id=?',
+        [cursor.lastrowid],
+    ).fetchone()
+    assert attempt['candidate_release_key'] == recovered['cache_key']
+
+
+def test_startup_pack_recovery_fails_closed_without_exact_member(tmp_path):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Example','2024','Print')",
+        [str(tmp_path)],
+    )
+    baseline = tmp_path / 'Example 009.cbz'
+    baseline.write_bytes(b'baseline')
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '456', 'ComicID': '10', 'series': 'Example',
+            'issue_number': '9', 'year': '2024', 'present': 1,
+            'scan_status': 'ok', 'upgrade_action': 'upgrade_first',
+        },
+        {'path': str(baseline)},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        'candidate_resolved_url,baseline_path,created_at) VALUES('
+        "'456','snatched','https://getcomics.org/example/',"
+        "'https://getcomics.org/example',?,?)",
+        [str(baseline), quality._now()],
+    )
+    extraction = tmp_path / 'cache' / 'Example 01-02[__456__]'
+    extraction.mkdir(parents=True)
+    make_cbz(extraction / 'Example 001.cbz', issueid='1')
+    make_cbz(extraction / 'Example 002.cbz', issueid='2')
+
+    recovered = quality.recovered_pack_member(
+        extraction, '456', database
+    )
+
+    assert recovered['matched'] is False
+    assert recovered['archive_count'] == 2
+    assert recovered['cache_key']
+
+
+def test_pruner_deduplicates_regular_packs_without_losing_unique_manifest(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    cache = tmp_path / 'cache'
+    library = tmp_path / 'library'
+    cache.mkdir()
+    library.mkdir()
+    first = cache / 'Example 01-02[__1__]'
+    second = cache / 'Example 01-02[__2__]'
+    first.mkdir()
+    second.mkdir()
+    for extraction in (first, second):
+        (extraction / 'Example 001.cbz').write_bytes(b'same issue')
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(
+            DDL_LOCATION=str(cache), DESTINATION_DIR=str(library),
+        ),
+    )
+
+    assert quality.prune_cached_pack_extractions(database) == 1
+    assert sum(path.is_dir() for path in (first, second)) == 1
+    assert not (library / 'Pack Extras').exists()
+
+
+def test_pruner_preserves_explicit_extras_in_library_before_deleting_cache(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    cache = tmp_path / 'cache'
+    library = tmp_path / 'library'
+    cache.mkdir()
+    library.mkdir()
+    extractions = [
+        cache / 'Example - Extras[__1__]',
+        cache / 'Example - Extras[__2__]',
+    ]
+    for extraction in extractions:
+        extraction.mkdir()
+        (extraction / 'Example Sketchbook.cbz').write_bytes(b'unique extra')
+        old = datetime.datetime.now().timestamp() - 7 * 60 * 60
+        os.utime(extraction, (old, old))
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(
+            DDL_LOCATION=str(cache), DESTINATION_DIR=str(library),
+        ),
+    )
+
+    assert quality.prune_cached_pack_extractions(database) == 2
+    assert not any(path.exists() for path in extractions)
+    preserved = (
+        library / 'Pack Extras' / 'Example - Extras'
+        / 'Example Sketchbook.cbz'
+    )
+    assert preserved.read_bytes() == b'unique extra'
+
+
+def test_pruner_salvages_aged_pack_orphaned_by_mutable_issue_suffix(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT,filename TEXT,tmp_filename TEXT,'
+        'status TEXT,pack INTEGER)'
+    )
+    database.action(
+        "INSERT INTO ddl_info VALUES('old','Example 01-02[__1__]',NULL,"
+        "'Completed',1)"
+    )
+    cache = tmp_path / 'cache'
+    library = tmp_path / 'library'
+    cache.mkdir()
+    library.mkdir()
+    extraction = cache / 'Example 01-02[__2__]'
+    extraction.mkdir()
+    member = extraction / 'Example 002.cbz'
+    member.write_bytes(b'unique alternate')
+    old = datetime.datetime.now().timestamp() - 7 * 60 * 60
+    os.utime(extraction, (old, old))
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(
+            DDL_LOCATION=str(cache), DESTINATION_DIR=str(library),
+        ),
+    )
+
+    assert quality.prune_cached_pack_extractions(database) == 1
+    assert not extraction.exists()
+    preserved = (
+        library / 'Pack Extras' / 'Example 01-02' / member.name
+    )
+    assert preserved.read_bytes() == b'unique alternate'
+    cached = database.selectone(
+        'SELECT state,canonical_path FROM quality_pack_cache'
+    ).fetchone()
+    assert cached['state'] == 'salvaged'
+    assert cached['canonical_path'] == str(preserved.parent)
+
+
+def test_pruner_keeps_recent_or_referenced_pack_orphans(tmp_path, monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT,filename TEXT,tmp_filename TEXT,'
+        'status TEXT,pack INTEGER)'
+    )
+    cache = tmp_path / 'cache'
+    library = tmp_path / 'library'
+    cache.mkdir()
+    library.mkdir()
+    recent = cache / 'Recent 01-02[__2__]'
+    referenced = cache / 'Referenced 01-02[__3__]'
+    for extraction in (recent, referenced):
+        extraction.mkdir()
+        (extraction / 'issue.cbz').write_bytes(extraction.name.encode())
+    old = datetime.datetime.now().timestamp() - 7 * 60 * 60
+    os.utime(referenced, (old, old))
+    database.action(
+        "INSERT INTO ddl_info VALUES('current',?,NULL,'Completed',1)",
+        [referenced.name],
+    )
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(
+            DDL_LOCATION=str(cache), DESTINATION_DIR=str(library),
+        ),
+    )
+
+    assert quality.prune_cached_pack_extractions(database) == 0
+    assert recent.exists()
+    assert referenced.exists()
+    assert not (library / 'Pack Extras').exists()
+
+
+def test_pruner_removes_only_aged_empty_orphan_directory(tmp_path, monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    cache = tmp_path / 'cache'
+    library = tmp_path / 'library'
+    cache.mkdir()
+    library.mkdir()
+    old_empty = cache / 'Old Recovery[__1__]'
+    recent_empty = cache / 'Recent Recovery[__2__]'
+    old_empty.mkdir()
+    recent_empty.mkdir()
+    old = datetime.datetime.now().timestamp() - 7 * 60 * 60
+    os.utime(old_empty, (old, old))
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(
+            DDL_LOCATION=str(cache), DESTINATION_DIR=str(library),
+        ),
+    )
+
+    assert quality.prune_cached_pack_extractions(database) == 1
+    assert not old_empty.exists()
+    assert recent_empty.exists()
+
+
+def test_cached_pack_fans_out_without_requeueing_rejected_sibling(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT UNIQUE,series TEXT,year TEXT,'
+        'filename TEXT,tmp_filename TEXT,issueid TEXT,comicid TEXT,link TEXT,'
+        'status TEXT,updated_date TEXT,mainlink TEXT,issues TEXT,site TEXT,'
+        'pack INTEGER,link_type TEXT)'
+    )
+    database.action(
+        "INSERT INTO comics VALUES('10',?,'Example','2024','Print')",
+        [str(tmp_path)],
+    )
+    candidate_url = 'https://getcomics.org/example-1-4/'
+    cache_root = tmp_path / 'cache'
+    extraction = cache_root / 'Example 01-04[__old__]'
+    extraction.mkdir(parents=True)
+    for issue in (1, 2, 3, 4):
+        (extraction / ('Example #%03d.cbz' % issue)).write_bytes(b'candidate')
+        baseline = tmp_path / ('example-%s.cbz' % issue)
+        baseline.write_bytes(('baseline-%s' % issue).encode())
+        database.upsert(
+            'library_quality',
+            {
+                'IssueID': str(issue), 'ComicID': '10', 'series': 'Example',
+                'issue_number': str(issue), 'year': '2024', 'present': 1,
+                'scan_status': 'ok', 'upgrade_action': 'upgrade_first',
+                'available_count': 1, 'automation_status': 'available',
+                'candidate_provider': 'DDL(GetComics)',
+                'candidate_title': 'Example #1 - 4 (2024)',
+                'candidate_url': candidate_url,
+            },
+            {'path': str(baseline)},
+        )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        'candidate_resolved_url,candidate_variant,baseline_path,created_at,'
+        "finished_at) VALUES('old','rejected',?,?,'normal',"
+        "'/comics/old.cbz',?,?)",
+        [candidate_url, candidate_url.rstrip('/'), quality._now(), quality._now()],
+    )
+    database.action(
+        'INSERT INTO ddl_info(ID,series,year,filename,tmp_filename,issueid,'
+        'comicid,link,status,updated_date,mainlink,issues,site,pack,link_type) '
+        'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)',
+        [
+            'source', 'Example #1 - 4', '2024', 'Example 01-04.zip',
+            extraction.name + '.zip', '1', '10', 'https://example/full',
+            'Completed', quality._now(), candidate_url.rstrip('/'), '#1 - 4',
+            'DDL(GetComics)', 'GC-Pixel',
+        ],
+    )
+    manifest = quality._pack_manifest(extraction, database)
+    cache_key = quality._pack_cache_key(
+        candidate_url, candidate_url.rstrip('/'), extraction.name,
+        manifest['content_key'],
+    )
+    rejected_member = quality._cached_pack_member(
+        {'members': manifest['members']},
+        {
+            'IssueID': '2', 'series': 'Example', 'issue_number': '2',
+            'year': '2024',
+        },
+    )
+    rejected_release_key = quality._cached_pack_release_key(
+        candidate_url, rejected_member, cache_key
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_release_key,baseline_path,reason,created_at,finished_at) "
+        "VALUES('2','rejected',?,?,'/comics/example-2.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [
+            candidate_url, rejected_release_key,
+            quality._now(), quality._now(),
+        ],
+    )
+    queued = []
+    monkeypatch.setattr(quality.mylar, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(cache_root))
+    )
+    monkeypatch.setattr(
+        quality.mylar, 'PP_QUEUE', SimpleNamespace(put=queued.append)
+    )
+    monkeypatch.setattr(quality, '_rearm_exhausted_getcomics', lambda *a: 0)
+    monkeypatch.setattr(quality, '_pack_release_matches', lambda *a, **k: True)
+
+    result = quality.queue_upgrade('1', database, batch_limit=4)
+
+    assert result['queued_count'] == 3
+    assert len(result['attempt_ids']) == 3
+    assert [item['issueid'] for item in queued] == ['1', '3', '4']
+    assert len(database.select(
+        "SELECT 1 FROM ddl_info WHERE ID LIKE 'quality-cache-%'"
+    )) == 3
+    assert database.selectone(
+        "SELECT issues FROM ddl_info WHERE ID LIKE 'quality-cache-%' LIMIT 1"
+    ).fetchone()['issues'] == '#1 - 4'
+    database.action(
+        "UPDATE quality_upgrade_attempts SET state='completed',finished_at=? "
+        'WHERE id=?',
+        [quality._now(), result['attempt_id']],
+    )
+    assert quality._recover_shared_pack_attempts(database) == 0
+    assert [row['state'] for row in database.select(
+        'SELECT state FROM quality_upgrade_attempts WHERE id IN (?,?) '
+        'ORDER BY id', result['attempt_ids'][1:]
+    )] == ['snatched', 'snatched']
 
 
 def test_cached_pack_reuse_rejects_wrong_disjoint_subrange(
@@ -1515,6 +2228,164 @@ def test_cached_pack_does_not_bypass_measured_rejection(monkeypatch):
     assert quality.automatic_candidates(database, 3) == []
 
 
+def test_ambiguous_cached_members_do_not_bypass_measured_rejection(
+    monkeypatch,
+):
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://getcomics.info/?p=49819'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '8', 'ComicID': '10', 'series': 'Example',
+            'issue_number': '8', 'year': '2024', 'present': 1,
+            'available_count': 1, 'automation_status': 'rejected',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+            'candidate_url': candidate_url,
+        },
+        {'path': '/comics/8.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_options_json,baseline_path,reason,created_at,finished_at) "
+        "VALUES('8','rejected',?,'[]','/comics/8.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+    members = [
+        {
+            'is_archive': True, 'series': 'Example', 'issue_number': '8',
+            'year': '2024', 'content_fingerprint': fingerprint,
+            'payload_key': fingerprint,
+        }
+        for fingerprint in ('standard-cover', 'variant-cover')
+    ]
+    monkeypatch.setattr(
+        quality, '_cached_pack_extraction',
+        lambda *args: {
+            'path': '/cache/changed-pack', 'cache_key': 'new-full-pack-key',
+            'members': members,
+        },
+    )
+
+    assert quality.automatic_candidates(database, 3) == []
+
+
+def test_same_cached_manifest_does_not_repeat_pre_variant_rejection(
+    monkeypatch,
+):
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://getcomics.info/?p=49819'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '8', 'ComicID': '10', 'issue_number': '8',
+            'present': 1, 'available_count': 1,
+            'automation_status': 'rejected',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+            'candidate_url': candidate_url,
+        },
+        {'path': '/comics/8.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_release_key,baseline_path,reason,created_at,finished_at) "
+        "VALUES('8','rejected',?,'full-pack-cache','/comics/8.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+    monkeypatch.setattr(
+        quality, '_cached_pack_extraction',
+        lambda *args: {
+            'path': '/cache/full-pack', 'cache_key': 'full-pack-cache'
+        },
+    )
+
+    assert quality.automatic_candidates(database, 3) == []
+
+
+def test_new_cached_manifest_bypasses_old_measured_rejection(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://getcomics.info/?p=49819'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '8', 'ComicID': '10', 'issue_number': '8',
+            'present': 1, 'available_count': 1,
+            'automation_status': 'rejected',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+            'candidate_url': candidate_url,
+        },
+        {'path': '/comics/8.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_release_key,baseline_path,reason,created_at,finished_at) "
+        "VALUES('8','rejected',?,'old-extras-cache','/comics/8.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+    monkeypatch.setattr(
+        quality, '_cached_pack_extraction',
+        lambda *args: {
+            'path': '/cache/full-pack', 'cache_key': 'new-full-pack-cache'
+        },
+    )
+
+    assert [row['IssueID'] for row in quality.automatic_candidates(
+        database, 3
+    )] == ['8']
+
+
+def test_mutated_pack_keeps_rejected_member_on_cooldown(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://getcomics.info/?p=49819'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '8', 'ComicID': '10', 'series': 'Example',
+            'issue_number': '8', 'year': '2024', 'present': 1,
+            'available_count': 1, 'automation_status': 'rejected',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+            'candidate_url': candidate_url,
+        },
+        {'path': '/comics/8.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        'candidate_release_key,candidate_json,baseline_path,reason,created_at,'
+        "finished_at) VALUES('8','rejected',?,?,?,'/comics/8.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [
+            candidate_url, 'old-full-pack-key',
+            json.dumps({'content_fingerprint': 'stable-pages'}),
+            quality._now(), quality._now(),
+        ],
+    )
+    member = {
+        'is_archive': True, 'series': 'Example', 'issue_number': '8',
+        'year': '2024', 'content_fingerprint': 'stable-pages',
+        'payload_key': 'stable-payload',
+    }
+    monkeypatch.setattr(
+        quality, '_cached_pack_extraction',
+        lambda *args: {
+            'path': '/cache/changed-pack', 'cache_key': 'new-full-pack-key',
+            'members': [member],
+        },
+    )
+
+    assert quality._cached_pack_release_key(
+        candidate_url, member, 'old-full-pack-key'
+    ) == quality._cached_pack_release_key(
+        candidate_url, member, 'new-full-pack-key'
+    )
+    assert quality.automatic_candidates(database, 3) == []
+
+
 def test_cached_pack_does_not_repeat_missing_member_failure(monkeypatch):
     database = Database()
     quality.ensure_schema(database)
@@ -1532,16 +2403,81 @@ def test_cached_pack_does_not_repeat_missing_member_failure(monkeypatch):
     )
     database.action(
         "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
-        "candidate_variant,baseline_path,reason,created_at,finished_at) VALUES("
-        "'8','download_failed',?,'normal','/comics/8.cbz',"
+        "candidate_variant,candidate_release_key,baseline_path,reason,created_at,"
+        "finished_at) VALUES("
+        "'8','download_failed',?,'normal','bad-cache','/comics/8.cbz',"
         "'post-processing found no matching issue in the downloaded archive',"
         "?,?)",
         [candidate_url, quality._now(), quality._now()],
     )
     monkeypatch.setattr(
-        quality, '_cached_pack_extraction', lambda *args: {'path': '/cache/pack'}
+        quality, '_cached_pack_extraction',
+        lambda *args: {'path': '/cache/pack', 'cache_key': 'bad-cache'},
     )
 
+    assert quality.automatic_candidates(database, 3) == []
+
+
+def test_downloaded_pack_mismatch_records_content_identity_before_refill(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT UNIQUE,filename TEXT,tmp_filename TEXT,'
+        'mainlink TEXT,link TEXT,pack INTEGER,status TEXT,updated_date TEXT,'
+        'issues TEXT,issueid TEXT,comicid TEXT)'
+    )
+    candidate_url = 'https://getcomics.org/expected-1-12/'
+    baseline = tmp_path / 'expected-8.cbz'
+    baseline.write_bytes(b'baseline')
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '8', 'ComicID': '10', 'series': 'Expected',
+            'issue_number': '8', 'present': 1, 'available_count': 1,
+            'automation_status': 'available',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+            'candidate_url': candidate_url,
+        },
+        {'path': str(baseline)},
+    )
+    cursor = database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        'candidate_resolved_url,baseline_path,created_at) VALUES('
+        "'8','snatched',?,?,?,?)",
+        [candidate_url, candidate_url.rstrip('/'), str(baseline), quality._now()],
+    )
+    cache = tmp_path / 'cache'
+    extraction = cache / 'Wrong Series 01-12[__8__]'
+    extraction.mkdir(parents=True)
+    make_cbz(extraction / 'Wrong Series 001.cbz', issueid='1')
+    database.action(
+        'INSERT INTO ddl_info VALUES(?,?,?,?,?,1,?,?,?,?,?)',
+        [
+            'download', extraction.name + '.zip', extraction.name + '.zip',
+            candidate_url.rstrip('/'), 'https://example/download',
+            'Completed', quality._now(), '#1 - 12', '8', '10',
+        ],
+    )
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(DDL_LOCATION=str(cache))
+    )
+
+    assert quality.download_failed(
+        '8',
+        'post-processing found no matching issue in the downloaded archive',
+        database,
+        pack_path=str(extraction),
+    )
+
+    attempt = database.selectone(
+        'SELECT candidate_release_key,state FROM quality_upgrade_attempts '
+        'WHERE id=?', [cursor.lastrowid],
+    ).fetchone()
+    cached = quality._cached_pack_extraction(database, candidate_url, '8')
+    assert attempt['candidate_release_key'] == cached['cache_key']
+    assert attempt['state'] == 'download_failed'
     assert quality.automatic_candidates(database, 3) == []
 
 
@@ -1564,17 +2500,222 @@ def test_cached_pack_does_not_repeat_advertised_missing_member_failure(
     )
     database.action(
         "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
-        "candidate_variant,baseline_path,reason,created_at,finished_at) VALUES("
-        "'8','paths_advertised',?,'normal','/comics/8.cbz',"
+        "candidate_variant,candidate_release_key,baseline_path,reason,created_at,"
+        "finished_at) VALUES("
+        "'8','paths_advertised',?,'normal','bad-cache','/comics/8.cbz',"
         "'post-processing found no matching issue in the downloaded archive; "
         "another GetComics path remains advertised but unverified',?,?)",
         [candidate_url, quality._now(), quality._now()],
     )
     monkeypatch.setattr(
-        quality, '_cached_pack_extraction', lambda *args: {'path': '/cache/pack'}
+        quality, '_cached_pack_extraction',
+        lambda *args: {'path': '/cache/pack', 'cache_key': 'bad-cache'},
     )
 
     assert quality.automatic_candidates(database, 3) == []
+
+
+def test_new_cached_manifest_bypasses_old_missing_member_failure(monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://getcomics.org/aggregate/'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '8', 'ComicID': '10', 'issue_number': '8',
+            'present': 1, 'available_count': 1,
+            'automation_status': 'paths_advertised',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+            'candidate_url': candidate_url,
+        },
+        {'path': '/comics/8.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_release_key,baseline_path,reason,created_at,finished_at) "
+        "VALUES('8','paths_advertised',?,'old-extras','/comics/8.cbz',"
+        "'post-processing found no matching issue in the downloaded archive',"
+        '?,?)',
+        [candidate_url, quality._now(), quality._now()],
+    )
+    monkeypatch.setattr(
+        quality, '_cached_pack_extraction',
+        lambda *args: {'path': '/cache/full-pack', 'cache_key': 'new-full-pack'},
+    )
+
+    assert [row['IssueID'] for row in quality.automatic_candidates(
+        database, 3
+    )] == ['8']
+
+
+def test_non_issue_pack_suppression_applies_to_sibling_release_section():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT UNIQUE,issueid TEXT,status TEXT,'
+        'mainlink TEXT,link TEXT)'
+    )
+    candidate_url = 'https://getcomics.org/example-extras/'
+    extra_a = 'https://example/extras-a'
+    extra_b = 'https://example/extras-b'
+    legacy_same = 'https://example/legacy-same-size'
+    legacy_other = 'https://example/legacy-other-size'
+    full = 'https://example/full'
+    cursor = database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_resolved_url,baseline_path,created_at) VALUES("
+        "'1','snatched',?,?,'/comics/1.cbz',?)",
+        [candidate_url, candidate_url.rstrip('/'), quality._now()],
+    )
+    database.action(
+        'INSERT INTO ddl_info VALUES(?,?,?,?,?)',
+        [
+            'quality-cache-%s' % cursor.lastrowid, '1', 'Completed',
+            candidate_url.rstrip('/'), extra_a,
+        ],
+    )
+    for issueid, wrapper in (('1', extra_a), ('2', extra_b)):
+        quality.record_candidate_paths(
+            issueid, candidate_url,
+            [{
+                'wrapper_url': wrapper, 'release_section': 'extras',
+                'native_supported': True, 'availability_state': 'live',
+                'link_type': 'GC-Pixel', 'size': '100 MB',
+            }],
+            database,
+        )
+    quality.record_candidate_paths(
+        '3', candidate_url,
+        [{
+            'wrapper_url': legacy_same, 'release_section': None,
+            'native_supported': True, 'availability_state': 'live',
+            'link_type': 'GC-Mirror', 'size': '100 MB',
+        }, {
+            'wrapper_url': legacy_other, 'release_section': None,
+            'native_supported': True, 'availability_state': 'live',
+            'link_type': 'GC-Mirror', 'size': '200 MB',
+        }],
+        database,
+    )
+    quality.record_candidate_paths(
+        '2', candidate_url,
+        [{
+            'wrapper_url': full, 'release_section': 'issues',
+            'native_supported': True, 'availability_state': 'live',
+            'link_type': 'GC-Pixel',
+        }],
+        database,
+    )
+
+    assert quality.download_failed(
+        '1', 'post-processing found no matching issue', database,
+        reject_pack_content=True,
+    )
+
+    states = {
+        row['wrapper_url']: row['download_state']
+        for row in database.select(
+            'SELECT wrapper_url,download_state FROM quality_candidate_paths'
+        )
+    }
+    assert states[extra_a] == 'content_mismatch'
+    assert states[extra_b] == 'content_mismatch'
+    assert states[legacy_same] == 'content_mismatch'
+    assert states[legacy_other] == 'untried'
+    assert states[full] == 'untried'
+    assert quality.candidate_path_rejected(candidate_url, extra_b, database)
+    assert not quality.candidate_path_rejected(candidate_url, full, database)
+
+
+def test_non_issue_pack_suppression_rotates_legacy_same_size_wrappers():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT UNIQUE,issueid TEXT,status TEXT,'
+        'mainlink TEXT,link TEXT)'
+    )
+    candidate_url = 'https://getcomics.org/legacy-pack/'
+    selected = 'https://example/legacy-selected'
+    sibling = 'https://example/legacy-sibling'
+    different = 'https://example/legacy-different'
+    cursor = database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_resolved_url,baseline_path,created_at) VALUES("
+        "'1','snatched',?,?,'/comics/1.cbz',?)",
+        [candidate_url, candidate_url.rstrip('/'), quality._now()],
+    )
+    database.action(
+        'INSERT INTO ddl_info VALUES(?,?,?,?,?)',
+        [
+            'quality-cache-%s' % cursor.lastrowid, '1', 'Completed',
+            candidate_url.rstrip('/'), selected,
+        ],
+    )
+    quality.record_candidate_paths(
+        '1', candidate_url,
+        [
+            {
+                'wrapper_url': selected, 'size': '396 MB',
+                'native_supported': True, 'availability_state': 'live',
+            },
+            {
+                'wrapper_url': sibling, 'size': '396 MB',
+                'native_supported': True, 'availability_state': 'live',
+            },
+            {
+                'wrapper_url': different, 'size': '400 MB',
+                'native_supported': True, 'availability_state': 'live',
+            },
+        ],
+        database,
+    )
+
+    assert quality.download_failed(
+        '1', 'post-processing found no matching issue', database,
+        reject_pack_content=True,
+    )
+
+    states = {
+        row['wrapper_url']: row['download_state']
+        for row in database.select(
+            'SELECT wrapper_url,download_state FROM quality_candidate_paths'
+        )
+    }
+    assert states[selected] == 'content_mismatch'
+    assert states[sibling] == 'content_mismatch'
+    assert states[different] == 'untried'
+
+    rotated = 'https://example/legacy-rotated-after-rejection'
+    distinct_section = 'https://example/modern-distinct-section'
+    quality.record_candidate_paths(
+        '2', candidate_url,
+        [
+            {
+                'wrapper_url': rotated, 'size': '396 MB',
+                'native_supported': True, 'availability_state': 'live',
+            },
+            {
+                'wrapper_url': distinct_section, 'size': '396 MB',
+                'release_section': 'verified-issues',
+                'native_supported': True, 'availability_state': 'live',
+            },
+        ],
+        database,
+    )
+    states = {
+        row['wrapper_url']: row['download_state']
+        for row in database.select(
+            'SELECT wrapper_url,download_state FROM quality_candidate_paths'
+        )
+    }
+    assert states[rotated] == 'content_mismatch'
+    assert states[distinct_section] == 'untried'
+    assert quality.candidate_path_rejected(
+        candidate_url, rotated, database
+    )
+    assert not quality.candidate_path_rejected(
+        candidate_url, distinct_section, database
+    )
 
 
 def test_discovery_clears_inactive_and_storyarc_candidate_metadata():
@@ -2179,8 +3320,9 @@ def test_continuous_drain_fills_only_open_concurrency_slots(monkeypatch):
         )
     queued = []
 
-    def queue(issueid, database=None):
+    def queue(issueid, database=None, batch_limit=None):
         queued.append(str(issueid))
+        assert batch_limit == 3 - len(queued) + 1
         return {'queued': True, 'attempt_id': len(queued)}
 
     monkeypatch.setattr(quality, 'queue_upgrade', queue)
@@ -2264,7 +3406,9 @@ def test_empty_drain_rotates_discovery_and_queues_next_release(monkeypatch):
     monkeypatch.setattr(quality, 'discover_candidates', discover)
     monkeypatch.setattr(
         quality, 'queue_upgrade',
-        lambda issueid, database=None: queued.append(str(issueid)) or {
+        lambda issueid, database=None, batch_limit=None: queued.append(
+            str(issueid)
+        ) or {
             'queued': True, 'attempt_id': 1,
         },
     )
@@ -2328,6 +3472,31 @@ def test_terminal_upgrade_requests_immediate_drain_refill(monkeypatch):
     assert calls[0][0] == ('quality-drain:refill', 'quality_drain', {})
     assert calls[0][1]['priority'] == 1
     assert calls[0][1]['database'] is database
+
+
+def test_scheduled_monitor_coalesces_after_recent_manual_run(monkeypatch):
+    database = Database()
+    database.action(
+        'CREATE TABLE background_jobs(job_type TEXT,state TEXT,'
+        'finished_at TEXT)'
+    )
+    database.action(
+        "INSERT INTO background_jobs VALUES('quality_monitor','completed',?)",
+        [quality._now()],
+    )
+    calls = []
+    monkeypatch.setattr(quality.db, 'DBConnection', lambda: database)
+    monkeypatch.setattr(
+        quality.job_manager, 'enqueue',
+        lambda *args, **kwargs: calls.append((args, kwargs)) or True,
+    )
+
+    assert quality.enqueue_monitor() is False
+    assert calls == []
+    assert quality.enqueue_monitor(auto=False) is True
+    assert calls[0][0][:2] == (
+        'quality-monitor:scheduled', 'quality_monitor'
+    )
 
 
 def test_pre_variant_rejection_receives_one_migration_retry():
@@ -2440,6 +3609,23 @@ def test_pack_observation_suppresses_pre_variant_member_retry():
         "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
         "baseline_path,reason,created_at,finished_at) "
         "VALUES('123','rejected',?,'/comics/2.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+
+    suppressed = quality._recent_candidate_attempts(database, '123', 24)
+
+    assert candidate_url in suppressed
+
+
+def test_cached_release_key_suppresses_first_pre_variant_retry():
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://example/series-1-20'
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_release_key,baseline_path,reason,created_at,finished_at) "
+        "VALUES('123','rejected',?,'full-pack-cache','/comics/2.cbz',"
         "'candidate is not measurably higher resolution',?,?)",
         [candidate_url, quality._now(), quality._now()],
     )
@@ -2823,3 +4009,29 @@ def test_path_refresh_uses_configured_candidate_retry_interval(monkeypatch):
     result = quality.refresh_candidate_paths(database=database, limit=1)
 
     assert result['checked'] == 0
+
+
+def test_snapshot_reports_exact_quality_queue_state():
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        "INSERT INTO library_quality(path,IssueID,present,upgrade_action,"
+        "automation_status) VALUES('/comics/one.cbz','1',1,'upgrade_first',"
+        "'searching')"
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,baseline_path,"
+        "created_at) VALUES('1','searching','/comics/one.cbz',?)",
+        [quality._now()],
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,baseline_path,"
+        "created_at,finished_at) VALUES('2','completed','/comics/two.cbz',?,?)",
+        [quality._now(), quality._now()],
+    )
+
+    result = quality.snapshot(database=database, limit=1)
+
+    assert result['automation_counts']['searching'] == 1
+    assert result['attempt_state_counts'] == {'completed': 1, 'searching': 1}
+    assert [attempt['IssueID'] for attempt in result['active_attempts']] == ['1']

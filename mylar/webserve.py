@@ -44,6 +44,7 @@ import csv
 import platform
 import urllib.request, urllib.parse, urllib.error
 import shutil
+import tempfile
 import fnmatch
 import simplejson as simplejson
 from operator import itemgetter
@@ -88,6 +89,23 @@ from mylar import (
     workflow_jobs,
 )
 from mylar.queues import queue_info
+
+
+def _destination_write_check(destination, enforce_permissions=False):
+    """Prove a library root is writable without leaving startup artifacts."""
+    check_path = None
+    try:
+        check_path = tempfile.mkdtemp(
+            prefix='.mylar-write-check-', dir=destination
+        )
+        if enforce_permissions and not filechecker.setperms(check_path, True):
+            return False
+        return True
+    except OSError:
+        return False
+    finally:
+        if check_path and os.path.isdir(check_path):
+            shutil.rmtree(check_path, ignore_errors=True)
 from mylar.queues.search import enqueue_search
 from mylar.auth import (
     AuthController,
@@ -496,16 +514,13 @@ class WebInterface(object):
             c_msg = ('<center>Comic Location cannot be accessed - the user running mylar needs full access to this directory.</br>'
                     )
         elif os.path.exists(mylar.CONFIG.DESTINATION_DIR):
-            test_file = os.path.join(mylar.CONFIG.CACHE_DIR, '.test_file')
-            test_path = os.path.join(mylar.CONFIG.DESTINATION_DIR, '.zzz_check')
-
-            if os.path.exists(test_path):
-                try:
-                    shutil.rmtree(test_path)
-                except Exception:
-                    return
-
-            dir_check = filechecker.validateAndCreateDirectory(test_path, True, dmode='test_check')
+            dir_check = _destination_write_check(
+                mylar.CONFIG.DESTINATION_DIR,
+                enforce_permissions=(
+                    mylar.CONFIG.ENFORCE_PERMS
+                    and 'windows' not in mylar.OS_DETECT.lower()
+                ),
+            )
             if not dir_check:
                 logger.warn('[COMIC-LOCATION-CHECK] Cannot create under %s. This is a critical error and is usually due to incorrect permissions whether owner/group or attributes.'
                             % (mylar.CONFIG.DESTINATION_DIR)
@@ -516,32 +531,6 @@ class WebInterface(object):
             else:
                 logger.fdebug('[COMIC-LOCATION-CHECK] %s is writable...' % mylar.CONFIG.DESTINATION_DIR)
                 c_status = 'success'
-                if 'windows' not in mylar.OS_DETECT.lower():
-                    #test permissions if enabled.
-                    if mylar.CONFIG.ENFORCE_PERMS:
-                        enperms = filechecker.setperms(test_path, True)
-                        if not enperms:
-                            logger.warn('[COMIC-LOCATION-CHECK] Unable to properly set permissions with provided permissions')
-                            c_msg = ('<center>Cannot set permissions for Comic Location with provided information:</br>'
-                                     'owner: %s</br>'
-                                     'group: %s</br>'
-                                     'directory: %s</br>'
-                                     'file: %s</center>' % (mylar.CONFIG.CHOWNER, mylar.CONFIG.CHGROUP, mylar.CONFIG.CHMOD_DIR, mylar.CONFIG.CHMOD_FILE)
-                                     )
-                            c_status = 'failure'
-
-                # to - do
-                # test copying from cache to comic location path
-                #try:
-                #    fileoperation = helpers.file_ops(test_file, os.path.join(test_path, '.test_file'))
-                #    if not fileoperation:
-                #        raise OSError
-                #except Exception as e:
-                #    logger.warn('[COMIC-LOCATION-CHECK] Cannot copy from cache location to comic location. This is an error: %s' % e)
-                #    c_msg = 'Unable to copy from cache to comic location. This is an error'
-                #else:
-                #    logger.info('[COMIC-LOCATION-CHECK] Copying from cache to series directory successful (for metadata writing)')
-                #    c_status = 'success'
 
         # Perform checks for a valid unrar (more important now this is a pre-requisite for CRC checks)
         

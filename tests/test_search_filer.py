@@ -703,6 +703,31 @@ def test_safe_int_rejects_unicode_dash():
 
 
 @pytest.mark.unit
+def test_getcomics_annual_candidate_requires_explicit_annual_marker():
+    checker = search_filer.search_check()
+    regular_issue = {
+        'title': 'Detective Comics #1112 (2026)',
+        'filename': 'Detective Comics 1112 (2026)',
+        'series': 'Detective Comics',
+    }
+    annual_issue = {
+        'title': 'Detective Comics 2026 Annual #1 (2026)',
+        'filename': 'Detective Comics 2026 Annual 001 (2026)',
+        'series': 'Detective Comics 2026 Annual',
+    }
+
+    assert not checker._ddl_annual_marker_matches(
+        regular_issue, 'Detective Comics 2026 Annual'
+    )
+    assert checker._ddl_annual_marker_matches(
+        annual_issue, 'Detective Comics 2026 Annual'
+    )
+    assert checker._ddl_annual_marker_matches(
+        regular_issue, 'Detective Comics'
+    )
+
+
+@pytest.mark.unit
 def test_exact_getcomics_issue_can_ignore_stale_postdate(monkeypatch):
     class ExactIssueFileChecker:
         def __init__(self, *args, **kwargs):

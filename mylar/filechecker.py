@@ -1250,15 +1250,15 @@ class FileChecker(object):
         for x in list(wrds):
             if x != '':
                 if 'XCV' in series_name:
-                    series_name = re.sub('XCV', x, series_name,1)
+                    series_name = re.sub('XCV', x, series_name, count=1)
                 elif issue_number and 'XCV' in issue_number:
-                    issue_number = re.sub('XCV', x, issue_number,1)
+                    issue_number = re.sub('XCV', x, issue_number, count=1)
                 if alt_series is not None:
                     if 'XCV' in alt_series:
-                        alt_series = re.sub('XCV', x, alt_series,1)
+                        alt_series = re.sub('XCV', x, alt_series, count=1)
                 if alt_issue is not None:
                     if 'XCV' in alt_issue:
-                        alt_issue = re.sub('XCV', x, alt_issue,1)
+                        alt_issue = re.sub('XCV', x, alt_issue, count=1)
 
         # A unicode dash used as an issue-title separator can be tokenized
         # together with the preceding issue number (for example ``088–``).

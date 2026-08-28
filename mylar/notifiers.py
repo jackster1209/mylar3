@@ -37,9 +37,218 @@ from email.utils import formatdate, make_msgid
 # This was obviously all taken from headphones with great appreciation :)
 
 READY_BATCH_SECONDS = 45
+TELEGRAM_TEXT_LIMIT = 4096
+TELEGRAM_CAPTION_LIMIT = 1024
 _READY_BATCH = []
 _READY_BATCH_LOCK = threading.Lock()
 _READY_BATCH_TIMER = None
+
+
+def _notification_text(value):
+    """Keep dynamic notification fields compact and single-line."""
+    return ' '.join(str(value or '').split())
+
+
+def _notification_title(series, year=None, issue=None):
+    title = _notification_text(series) or 'Unknown title'
+    if year not in (None, '', 'None'):
+        title += ' (%s)' % _notification_text(year)
+    if issue not in (None, '', 'None'):
+        issue = _notification_text(issue)
+        title += ' %s' % (issue if issue.startswith('#') else '#%s' % issue)
+    return title
+
+
+def _notification_facts(facts):
+    if not facts:
+        return []
+    values = facts.items() if hasattr(facts, 'items') else facts
+    return [
+        (_notification_text(label), _notification_text(value))
+        for label, value in values
+        if label and value not in (None, '', 'None')
+    ]
+
+
+def _telegram_safe_text(message, limit=TELEGRAM_TEXT_LIMIT):
+    """Fit one useful message inside Telegram's hard text limits."""
+    message = str(message or '')
+    if len(message) <= limit:
+        return message
+    suffix = '\n…message shortened; see Mylar logs for the full detail.'
+    return message[:max(0, limit - len(suffix))].rstrip() + suffix
+
+
+def _telegram_log_text(value, token=None, limit=500):
+    """Bound provider diagnostics and redact credentials embedded in URLs."""
+    value = str(value or '')
+    token = str(token or '')
+    if token:
+        value = value.replace(token, '[redacted]')
+    return value[:limit]
+
+
+def _notification_value(value):
+    """Return a useful metadata value, excluding Mylar's empty sentinels."""
+    value = _notification_text(value)
+    if value.casefold() in {
+        '', 'none', 'null', 'unknown', 'n/a', '0000', '0000-00-00',
+    }:
+        return None
+    return value
+
+
+def _notification_row_value(row, key):
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def _notification_date(value):
+    value = _notification_value(value)
+    if not value:
+        return None
+    try:
+        parsed = datetime.strptime(value, '%Y-%m-%d')
+    except (TypeError, ValueError):
+        return value
+    return parsed.strftime('%b %d, %Y').replace(' 0', ' ')
+
+
+def issue_notification_context(issueid, database=None):
+    """Look up canonical issue identity and owner-useful metadata best-effort."""
+    issueid = _notification_value(issueid)
+    if not issueid:
+        return {}
+    if database is None:
+        try:
+            from mylar import db
+            database = db.DBConnection()
+        except Exception as error:
+            logger.fdebug(
+                '[NOTIFICATION] Issue context unavailable for IssueID %s: %s'
+                % (issueid, error)
+            )
+            return {}
+
+    queries = (
+        (
+            "SELECT COALESCE(NULLIF(i.ComicName,''),c.ComicName) SeriesName, "
+            "i.Issue_Number IssueNumber,i.IssueName IssueName,"
+            "i.ReleaseDate ReleaseDate,i.DigitalDate DigitalDate,"
+            "i.IssueDate IssueDate,c.ComicYear SeriesYear,"
+            "c.ComicPublisher Publisher,c.PublisherImprint PublisherImprint,"
+            "c.ComicVersion ComicVersion,c.Type SeriesType,"
+            "NULL ReleaseName,'Issue' RecordType FROM issues i "
+            "LEFT JOIN comics c ON c.ComicID=i.ComicID WHERE i.IssueID=?"
+        ),
+        (
+            "SELECT COALESCE(NULLIF(a.ReleaseComicName,''),"
+            "NULLIF(a.ComicName,''),c.ComicName) SeriesName,"
+            "a.Issue_Number IssueNumber,a.IssueName IssueName,"
+            "a.ReleaseDate ReleaseDate,a.DigitalDate DigitalDate,"
+            "a.IssueDate IssueDate,c.ComicYear SeriesYear,"
+            "c.ComicPublisher Publisher,c.PublisherImprint PublisherImprint,"
+            "c.ComicVersion ComicVersion,c.Type SeriesType,"
+            "a.ReleaseComicName ReleaseName,'Annual' RecordType "
+            "FROM annuals a LEFT JOIN comics c ON c.ComicID=a.ComicID "
+            "WHERE a.IssueID=? AND (a.Deleted IS NULL OR a.Deleted=0)"
+        ),
+    )
+    row = None
+    query_error = None
+    for query in queries:
+        try:
+            result = database.selectone(query, [issueid])
+            row = result.fetchone() if result is not None else None
+        except Exception as error:
+            query_error = error
+            continue
+        if row is not None:
+            break
+    if row is None:
+        if query_error is not None:
+            logger.fdebug(
+                '[NOTIFICATION] Issue context unavailable for IssueID %s: %s'
+                % (issueid, query_error)
+            )
+        return {}
+
+    series = _notification_value(_notification_row_value(row, 'SeriesName'))
+    issue_number = _notification_value(
+        _notification_row_value(row, 'IssueNumber')
+    )
+    series_year = _notification_value(
+        _notification_row_value(row, 'SeriesYear')
+    )
+    facts = {}
+    issue_name = _notification_value(_notification_row_value(row, 'IssueName'))
+    if issue_name and (not series or issue_name.casefold() != series.casefold()):
+        facts['Issue title'] = issue_name
+
+    publisher = _notification_value(
+        _notification_row_value(row, 'Publisher')
+    )
+    imprint = _notification_value(
+        _notification_row_value(row, 'PublisherImprint')
+    )
+    if imprint and (not publisher or imprint.casefold() != publisher.casefold()):
+        publisher = ' · '.join(value for value in (publisher, imprint) if value)
+    if publisher:
+        facts['Publisher'] = publisher
+
+    volume = []
+    if series_year:
+        volume.append('%s series' % series_year)
+    comic_version = _notification_value(
+        _notification_row_value(row, 'ComicVersion')
+    )
+    if comic_version:
+        volume.append(comic_version)
+    if volume:
+        facts['Volume'] = ' · '.join(volume)
+
+    published_date = None
+    for field in ('ReleaseDate', 'DigitalDate', 'IssueDate'):
+        candidate = _notification_value(_notification_row_value(row, field))
+        if candidate:
+            published_date = candidate
+            facts['Published'] = _notification_date(candidate)
+            break
+
+    record_type = _notification_value(
+        _notification_row_value(row, 'RecordType')
+    )
+    release_name = _notification_value(
+        _notification_row_value(row, 'ReleaseName')
+    )
+    formats = []
+    if record_type == 'Annual':
+        normalized_release = (release_name or '').casefold()
+        if 'biannual' in normalized_release or 'bi-annual' in normalized_release:
+            formats.append('Biannual')
+        elif 'special' in normalized_release:
+            formats.append('Special')
+        else:
+            formats.append('Annual')
+    series_type = _notification_value(
+        _notification_row_value(row, 'SeriesType')
+    )
+    if series_type and (
+        series_type.casefold() != 'print' or not formats
+    ):
+        formats.append(series_type)
+    if formats:
+        facts['Format'] = ' · '.join(formats)
+
+    return {
+        'series': series,
+        'year': series_year,
+        'issue': issue_number,
+        'published_date': published_date,
+        'facts': facts,
+    }
 
 
 def operational_message(
@@ -50,69 +259,109 @@ def operational_message(
     issueid=None,
     provider=None,
     detail=None,
+    next_step=None,
+    user_action=None,
+    facts=None,
 ):
-    """Build an action-oriented notification for Mylar's real lifecycle state."""
+    """Build a compact notification that explains result, next step and owner action."""
     states = {
-        'queued': (
-            '🔵 QUEUED — not downloaded yet',
-            'WAIT. Mylar is handling it. Ping me if this is not READY within 2 hours.',
-        ),
-        'retrying': (
-            '🟠 RETRYING — source failed',
-            'WAIT. Mylar is trying another source; I will flag it if that also fails.',
-        ),
-        'ready': (
-            '🟢 READY — in your library',
-            'No action needed.',
-        ),
-        'action': (
-            '🔴 PING ME — Mylar needs help',
-            'Send me: “check Mylar IssueID %s”.' % (issueid or 'shown below'),
-        ),
+        'queued': {
+            'heading': '🔵 QUEUED — download pending',
+            'label': 'Status',
+            'next': 'Mylar will download, verify, and import it.',
+            'action': 'Nothing now; investigate if it is not READY within 2 hours.',
+        },
+        'retrying': {
+            'heading': '🟠 RETRYING — automatic recovery active',
+            'label': 'Problem',
+            'next': 'Mylar is trying another source or route automatically.',
+            'action': 'Nothing now; I will send PING ME if automation stops.',
+        },
+        'ready': {
+            'heading': '🟢 READY — verified and in your library',
+            'label': 'Result',
+            'next': 'The verified archive is available in your library.',
+            'action': 'No action needed.',
+        },
+        'upgraded': {
+            'heading': '⬆️ UPGRADED — better copy installed',
+            'label': 'Result',
+            'next': 'The replacement is installed and the rollback copy is retained.',
+            'action': 'No action needed.',
+        },
+        'action': {
+            'heading': '🔴 PING ME — investigation needed',
+            'label': 'Problem',
+            'next': 'This item needs a live queue and provider check.',
+            'action': (
+                'Ask: “check Mylar IssueID %s”.'
+                % (issueid or 'shown below')
+            ),
+        },
     }
-    heading, action = states.get(
+    values = states.get(
         state,
-        ('ℹ️ MYLAR UPDATE', 'Review the status below.'),
+        {
+            'heading': 'ℹ️ MYLAR UPDATE',
+            'label': 'Status',
+            'next': 'Review the current Mylar state.',
+            'action': 'Review this update if it is unexpected.',
+        },
     )
-    title = str(series or 'Unknown title')
-    if year not in (None, '', 'None'):
-        title += ' (%s)' % year
-    if issue not in (None, '', 'None'):
-        issue = str(issue)
-        title += ' %s' % (issue if issue.startswith('#') else '#%s' % issue)
-
-    lines = [heading, title]
+    lines = [values['heading'], _notification_title(series, year, issue)]
     if detail:
-        lines.append('Stage: %s' % detail)
+        lines.append('%s: %s' % (values['label'], _notification_text(detail)))
     if provider:
-        lines.append('Source: %s' % provider)
+        lines.append('Source: %s' % _notification_text(provider))
+    for label, value in _notification_facts(facts):
+        lines.append('%s: %s' % (label, value))
+    lines.append('Next: %s' % _notification_text(next_step or values['next']))
+    lines.append('You: %s' % _notification_text(user_action or values['action']))
     if issueid:
-        lines.append('IssueID: %s' % issueid)
-    lines.append('Action: %s' % action)
-    return '\n'.join(lines)
+        lines.append('IssueID: %s' % _notification_text(issueid))
+    return _telegram_safe_text('\n'.join(lines))
 
 
 def _ready_batch_message(items):
     """Summarize successful imports without flooding the notification channel."""
     if len(items) == 1:
-        return operational_message('ready', **items[0])
+        item = dict(items[0])
+        state = item.pop('state', 'ready')
+        return operational_message(state, **item)
 
-    visible = items[:20]
-    lines = ['🟢 READY — %s issues added to your library' % len(items)]
+    states = [item.get('state', 'ready') for item in items]
+    if all(state == 'upgraded' for state in states):
+        heading = '⬆️ UPGRADED — %s verified replacements' % len(items)
+    elif all(state == 'ready' for state in states):
+        heading = '🟢 READY — %s issues added to your library' % len(items)
+    else:
+        heading = '✅ MYLAR — %s verified library updates' % len(items)
+    visible = items[:15]
+    lines = [heading]
     for item in visible:
-        title = str(item.get('series') or 'Unknown title')
-        issue = item.get('issue')
-        if issue not in (None, '', 'None'):
-            issue = str(issue)
-            title += ' %s' % (
-                issue if issue.startswith('#') else '#%s' % issue
+        prefix = '⬆' if item.get('state') == 'upgraded' else '✓'
+        title = _notification_title(
+            item.get('series'), item.get('year'), item.get('issue')
+        )
+        facts = dict(_notification_facts(item.get('facts')))
+        details = [
+            facts.get(label)
+            for label in ('Issue title', 'Quality', 'Published')
+            if facts.get(label)
+        ]
+        lines.append(
+            '• %s %s%s'
+            % (
+                prefix,
+                title,
+                ' — %s' % ' · '.join(details) if details else '',
             )
-        lines.append('• %s' % title)
+        )
     if len(items) > len(visible):
         lines.append('• …and %s more' % (len(items) - len(visible)))
-    lines.append('Stage: archive-checked, post-processed, and moved')
-    lines.append('Action: No action needed.')
-    return '\n'.join(lines)
+    lines.append('Result: Every listed archive passed validation and was installed.')
+    lines.append('You: No action needed.')
+    return _telegram_safe_text('\n'.join(lines))
 
 
 def _flush_ready_batch():
@@ -157,22 +406,34 @@ def notify_operational(
     issueid=None,
     provider=None,
     detail=None,
+    next_step=None,
+    user_action=None,
+    facts=None,
     imageFile=None,
     batch=False,
 ):
     """Send an operational Telegram update when that channel is enabled."""
     if not mylar.CONFIG.TELEGRAM_ENABLED:
         return False
+    issue_context = issue_notification_context(issueid)
+    metadata_facts = dict(issue_context.get('facts') or {})
+    for label, value in _notification_facts(facts):
+        metadata_facts[label] = value
     values = {
-        'series': series,
-        'year': year,
-        'issue': issue,
+        'state': state,
+        'series': issue_context.get('series') or series,
+        'year': issue_context.get('year') or year,
+        'issue': issue_context.get('issue') or issue,
         'issueid': issueid,
         'provider': provider,
         'detail': detail,
+        'next_step': next_step,
+        'user_action': user_action,
+        'facts': metadata_facts or None,
     }
-    if state == 'ready' and batch:
+    if state in ('ready', 'upgraded') and batch:
         return _queue_ready_notification(values, imageFile=imageFile)
+    values.pop('state')
     return TELEGRAM().notify(
         operational_message(
             state,
@@ -495,6 +756,13 @@ class TELEGRAM:
             self.token = test_token
 
     def notify(self, message, imageFile=None):
+        message = _telegram_safe_text(message)
+        if imageFile and len(message) > TELEGRAM_CAPTION_LIMIT:
+            logger.fdebug(
+                '[NOTIFIER] Telegram image omitted so the complete useful '
+                'message fits in one text notification.'
+            )
+            imageFile = None
         payload = {'chat_id': self.userid, 'text': message}
         sendMethod = "sendMessage"
         files = None
@@ -511,18 +779,38 @@ class TELEGRAM:
         # Send message to user using Telegram's Bot API
         try:
             if files is None:
-                response = requests.post(self.TELEGRAM_API % (self.token, sendMethod), json=payload, verify=True)
+                response = requests.post(
+                    self.TELEGRAM_API % (self.token, sendMethod),
+                    json=payload,
+                    verify=True,
+                    timeout=(5, 20),
+                )
             else:
-                response = requests.post(self.TELEGRAM_API % (self.token, sendMethod), payload, files=files, verify=True)
+                response = requests.post(
+                    self.TELEGRAM_API % (self.token, sendMethod),
+                    data=payload,
+                    files=files,
+                    verify=True,
+                    timeout=(5, 20),
+                )
             sent_successfully = True
         except Exception as e:
-            logger.info('Telegram notify failed: ' + str(e))
+            logger.info(
+                '[NOTIFIER] Telegram delivery failed: %s'
+                % _telegram_log_text(e, self.token)
+            )
             sent_successfully = False
 
         # Error logging
         if sent_successfully:
             if not response.status_code == 200:
-                logger.info(u'Could not send notification to TelegramBot (token=%s). Response: [%s]' % (self.token, response.text))
+                logger.info(
+                    '[NOTIFIER] Telegram delivery returned HTTP %s: %s'
+                    % (
+                        response.status_code,
+                        _telegram_log_text(response.text, self.token),
+                    )
+                )
                 sent_successfully = False
 
         if not sent_successfully and sendMethod != "sendMessage":
@@ -533,7 +821,12 @@ class TELEGRAM:
         return sent_successfully
 
     def test_notify(self):
-        return self.notify('Test Message: Release the Ninjas!')
+        return self.notify(
+            operational_message(
+                'ready', 'Telegram test',
+                detail='Mylar can deliver structured notifications.',
+            )
+        )
 
 class EMAIL:
     def __init__(self, test_emailfrom=None, test_emailto=None, test_emailsvr=None, test_emailport=None, test_emailuser=None, test_emailpass=None, test_emailenc=None):
