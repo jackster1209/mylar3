@@ -1146,7 +1146,7 @@ def dbcheck():
     c.execute('CREATE TABLE IF NOT EXISTS quality_settings(id INTEGER PRIMARY KEY CHECK(id=1), monitor_enabled INTEGER NOT NULL DEFAULT 1, auto_upgrade INTEGER NOT NULL DEFAULT 0, include_compare INTEGER NOT NULL DEFAULT 1, allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, scan_interval_hours INTEGER NOT NULL DEFAULT 168, candidate_retry_hours INTEGER NOT NULL DEFAULT 24, max_auto_upgrades INTEGER NOT NULL DEFAULT 48, backup_retention_days INTEGER NOT NULL DEFAULT 30)')
     c.execute('CREATE TABLE IF NOT EXISTS quality_pack_cache(path TEXT PRIMARY KEY, cache_key TEXT NOT NULL, source_signature TEXT NOT NULL, manifest_json TEXT NOT NULL, archive_count INTEGER NOT NULL DEFAULT 0, total_bytes INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, canonical_path TEXT, indexed_at TEXT NOT NULL, last_used_at TEXT)')
     c.execute("CREATE TABLE IF NOT EXISTS quality_pack_sources(content_key TEXT NOT NULL, candidate_url TEXT NOT NULL, resolved_url TEXT NOT NULL DEFAULT '', release_key TEXT, bound_at TEXT NOT NULL, PRIMARY KEY(content_key,candidate_url,resolved_url))")
-    c.execute("CREATE TABLE IF NOT EXISTS quality_discovery_state(id INTEGER PRIMARY KEY CHECK(id=1), input_generation INTEGER NOT NULL DEFAULT 1, discovered_generation INTEGER NOT NULL DEFAULT 0, dirty_reason TEXT, invalidated_at TEXT, last_discovered_at TEXT, next_discovery_at TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS quality_discovery_state(id INTEGER PRIMARY KEY CHECK(id=1), input_generation INTEGER NOT NULL DEFAULT 1, discovered_generation INTEGER NOT NULL DEFAULT 0, drained_generation INTEGER NOT NULL DEFAULT 0, dirty_reason TEXT, invalidated_at TEXT, last_discovered_at TEXT, next_discovery_at TEXT, last_drained_at TEXT)")
     c.execute("INSERT OR IGNORE INTO quality_discovery_state(id,input_generation,discovered_generation,dirty_reason,invalidated_at) VALUES(1,1,0,'initial discovery',strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))")
     for quality_table, quality_columns in (
         ('library_quality', (
@@ -1170,6 +1170,10 @@ def dbcheck():
         ('quality_settings', (
             ('candidate_retry_hours', 'INTEGER NOT NULL DEFAULT 24'),
             ('allow_ai_upscaled', 'INTEGER NOT NULL DEFAULT 0'),
+        )),
+        ('quality_discovery_state', (
+            ('drained_generation', 'INTEGER NOT NULL DEFAULT 0'),
+            ('last_drained_at', 'TEXT'),
         )),
     ):
         existing_quality_columns = {

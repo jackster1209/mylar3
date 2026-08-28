@@ -4470,18 +4470,23 @@ def drain(database=None, maintenance=False):
     with _DRAIN_LOCK:
         active = active_upgrade_count(database)
         capacity = max(1, int(config['max_auto_upgrades']))
-        slots = max(0, capacity - active)
-        candidates = automatic_candidates(database, 2000)
+        observed_generation = quality_discovery.current_generation(database)
         rediscovered = None
-        if (
-            active == 0
-            and not candidates
-            and quality_discovery.due(database)
-        ):
+        candidate_scan_skipped = False
+        if active == 0 and quality_discovery.due(database):
             # A library row stores only its currently selected release page.
             # Input generations rotate that page once after a completed wave
             # or other material change; unchanged one-minute drains stay cheap.
             rediscovered = discover_candidates(database)
+            candidates = automatic_candidates(database, 2000)
+        elif (
+            active == 0
+            and not maintenance
+            and quality_discovery.exhausted(database)
+        ):
+            candidates = []
+            candidate_scan_skipped = True
+        else:
             candidates = automatic_candidates(database, 2000)
         queued = []
         for row in candidates:
@@ -4527,6 +4532,10 @@ def drain(database=None, maintenance=False):
             result['rediscovered'] = rediscovered
         elif active == 0 and not candidates:
             result['rediscovery'] = {'status': 'fresh'}
+        if candidate_scan_skipped:
+            result['candidate_scan'] = {'status': 'exhausted'}
+        elif active == 0:
+            quality_discovery.mark_drained(database, observed_generation)
         if active == 0 and (
             maintenance or rediscovered is not None or bool(candidates)
         ):

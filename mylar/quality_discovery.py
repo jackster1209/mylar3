@@ -43,9 +43,23 @@ def ensure_schema(database):
         'id INTEGER PRIMARY KEY CHECK(id=1), '
         'input_generation INTEGER NOT NULL DEFAULT 1, '
         'discovered_generation INTEGER NOT NULL DEFAULT 0, '
+        'drained_generation INTEGER NOT NULL DEFAULT 0, '
         'dirty_reason TEXT, invalidated_at TEXT, '
-        'last_discovered_at TEXT, next_discovery_at TEXT)'
+        'last_discovered_at TEXT, next_discovery_at TEXT, last_drained_at TEXT)'
     )
+    existing = {
+        row['name'] if hasattr(row, 'keys') else row[1]
+        for row in database.select('PRAGMA table_info(quality_discovery_state)')
+    }
+    for column, column_type in (
+        ('drained_generation', 'INTEGER NOT NULL DEFAULT 0'),
+        ('last_drained_at', 'TEXT'),
+    ):
+        if column not in existing:
+            database.action(
+                'ALTER TABLE quality_discovery_state ADD COLUMN %s %s'
+                % (column, column_type)
+            )
     database.action(
         'INSERT OR IGNORE INTO quality_discovery_state('
         'id,input_generation,discovered_generation,dirty_reason,invalidated_at) '
@@ -86,8 +100,7 @@ def invalidate(database, reason, not_before=None):
     return bool(getattr(result, 'rowcount', 0))
 
 
-def due(database, now=None):
-    state = snapshot(database)
+def _due(state, now=None):
     if int(state.get('input_generation') or 0) != int(
         state.get('discovered_generation') or 0
     ):
@@ -95,6 +108,30 @@ def due(database, now=None):
         return not_before is None or (now or _utcnow()) >= not_before
     next_discovery = _parse(state.get('next_discovery_at'))
     return next_discovery is not None and (now or _utcnow()) >= next_discovery
+
+
+def due(database, now=None):
+    return _due(snapshot(database), now)
+
+
+def exhausted(database, now=None):
+    state = snapshot(database)
+    generation = int(state.get('input_generation') or 0)
+    return (
+        generation == int(state.get('drained_generation') or 0)
+        and not _due(state, now)
+    )
+
+
+def mark_drained(database, generation, now=None):
+    ensure_schema(database)
+    result = database.action(
+        'UPDATE quality_discovery_state SET '
+        'drained_generation=MAX(drained_generation,?),last_drained_at=? '
+        'WHERE id=?',
+        [int(generation), _isoformat(now or _utcnow()), STATE_ID],
+    )
+    return bool(getattr(result, 'rowcount', 0))
 
 
 def mark_completed(database, generation, next_discovery_at=None, now=None):

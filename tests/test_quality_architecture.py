@@ -97,6 +97,7 @@ def test_empty_drain_discovers_once_until_inputs_change(monkeypatch):
     )
     calls = []
     prunes = []
+    candidate_scans = []
 
     def discover(current_database):
         calls.append('discover')
@@ -113,6 +114,10 @@ def test_empty_drain_discovers_once_until_inputs_change(monkeypatch):
 
     monkeypatch.setattr(quality, 'discover_candidates', discover)
     monkeypatch.setattr(
+        quality, 'automatic_candidates',
+        lambda *_a, **_k: candidate_scans.append('scan') or [],
+    )
+    monkeypatch.setattr(
         quality, 'prune_cached_pack_extractions',
         lambda *_a, **_k: prunes.append('prune') or 0,
     )
@@ -124,12 +129,34 @@ def test_empty_drain_discovers_once_until_inputs_change(monkeypatch):
 
     assert calls == ['discover', 'discover']
     assert prunes == ['prune', 'prune']
+    assert candidate_scans == ['scan', 'scan']
     assert 'rediscovered' in first
     assert second['rediscovery'] == {'status': 'fresh'}
+    assert second['candidate_scan'] == {'status': 'exhausted'}
     assert 'rediscovered' in third
 
     quality.drain(database, maintenance=True)
     assert prunes == ['prune', 'prune', 'prune']
+    assert candidate_scans == ['scan', 'scan', 'scan']
+
+
+def test_retry_deadline_reopens_exhausted_generation():
+    database = Database()
+    quality.ensure_schema(database)
+    generation = quality_discovery.current_generation(database)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    quality_discovery.mark_completed(
+        database, generation, next_discovery_at=now + datetime.timedelta(hours=1)
+    )
+    quality_discovery.mark_drained(database, generation, now=now)
+
+    assert quality_discovery.exhausted(database, now=now)
+    assert not quality_discovery.exhausted(
+        database, now=now + datetime.timedelta(hours=2)
+    )
+    assert quality_discovery.due(
+        database, now=now + datetime.timedelta(hours=2)
+    )
 
 
 def test_guarded_attempt_transitions_reject_stale_and_illegal_moves():

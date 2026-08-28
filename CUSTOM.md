@@ -467,6 +467,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   retry boundary as a fallback. Idempotent quality-schema setup is cached after
   its first successful process-level check, so hot drain helpers do not repeat
   dozens of `CREATE`, `PRAGMA`, and index commits against an unchanged database.
+  An empty candidate evaluation also persists the discovery generation it
+  exhausted, preventing every minute from rewalking hundreds of cooling-down
+  rows and their attempt history. Any invalidation or elapsed retry deadline
+  makes that generation eligible for evaluation again.
 - Automatic upgrading is a continuous bounded drain rather than a daily quota.
   A one-minute scheduler keeps up to 48 upgrades in flight by default and
   refills open slots until no eligible candidate remains. Cached packs fill a
