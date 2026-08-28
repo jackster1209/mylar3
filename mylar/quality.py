@@ -4271,6 +4271,32 @@ def drain(database=None):
 
 
 def enqueue_monitor(force_scan=False, discover=True, auto=None):
+    if not force_scan and discover and auto is None:
+        try:
+            database = db.DBConnection()
+            latest = database.selectone(
+                "SELECT finished_at FROM background_jobs WHERE "
+                "job_type='quality_monitor' AND state='completed' "
+                'ORDER BY finished_at DESC LIMIT 1'
+            ).fetchone()
+            finished = _parse_timestamp(
+                latest['finished_at'] if latest else None
+            )
+            if (
+                finished is not None
+                and finished >= datetime.datetime.now(
+                    datetime.timezone.utc
+                ) - datetime.timedelta(hours=1)
+            ):
+                logger.info(
+                    '[QUALITY-UPGRADE] Skipping scheduled quality monitor; '
+                    'a monitor completed within the last hour.'
+                )
+                return False
+        except Exception:
+            # Minimal test and maintenance databases may not include the
+            # durable job table. The reservation remains the final guard.
+            pass
     suffix = datetime.datetime.now().strftime('%Y%m%d%H%M') if force_scan else 'scheduled'
     return job_manager.enqueue('quality-monitor:%s' % suffix, 'quality_monitor', {'force_scan': bool(force_scan), 'discover': bool(discover), 'auto': auto}, lease_seconds=43200, max_attempts=1)
 

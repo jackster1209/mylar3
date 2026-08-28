@@ -443,6 +443,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   rechecks their route inventory without queueing downloads. The Quality page
   shows each path and its effective state, counts externally handled routes,
   filters them separately, and provides an issue-scoped **Check paths** action.
+  A scheduled monitor is coalesced when any monitor completed within the prior
+  hour, while explicit manual discovery and forced scans still run immediately.
   Automatic upgrades remain limited to native paths and the existing verified
   HD/identity/archive replacement gates. Route refresh uses the configured
   candidate retry interval, while a recently checked TeraBox route is

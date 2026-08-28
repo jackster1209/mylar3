@@ -3360,6 +3360,31 @@ def test_terminal_upgrade_requests_immediate_drain_refill(monkeypatch):
     assert calls[0][1]['database'] is database
 
 
+def test_scheduled_monitor_coalesces_after_recent_manual_run(monkeypatch):
+    database = Database()
+    database.action(
+        'CREATE TABLE background_jobs(job_type TEXT,state TEXT,'
+        'finished_at TEXT)'
+    )
+    database.action(
+        "INSERT INTO background_jobs VALUES('quality_monitor','completed',?)",
+        [quality._now()],
+    )
+    calls = []
+    monkeypatch.setattr(quality.db, 'DBConnection', lambda: database)
+    monkeypatch.setattr(
+        quality.job_manager, 'enqueue',
+        lambda *args, **kwargs: calls.append((args, kwargs)) or True,
+    )
+
+    assert quality.enqueue_monitor() is False
+    assert calls == []
+    assert quality.enqueue_monitor(auto=False) is True
+    assert calls[0][0][:2] == (
+        'quality-monitor:scheduled', 'quality_monitor'
+    )
+
+
 def test_pre_variant_rejection_receives_one_migration_retry():
     database = Database()
     quality.ensure_schema(database)
