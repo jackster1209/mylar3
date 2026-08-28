@@ -448,7 +448,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   whole open-slot wave at once instead of advancing one issue per scheduler
   pass. Each selected cached member keeps a stable content identity, so
   importing or removing unrelated siblings cannot make the same rejected
-  issue look like a new release on the next refill. A terminal success,
+  issue look like a new release on the next refill. A retained pack with no
+  unambiguous exact member is not new-release evidence and cannot bypass that
+  issue's measured-rejection cooldown. A terminal success,
   rejection, or provider failure also requests an immediate durable refill;
   the minute schedule remains the missed-event fallback.
   Automatic refills yield while any primary issue or annual remains `Wanted`

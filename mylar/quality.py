@@ -3987,23 +3987,35 @@ def automatic_candidates(database=None, limit=3):
             )
             if cached_pack:
                 member = _cached_pack_member(cached_pack, row)
-                cache_key = _cached_pack_release_key(
-                    candidate_url, member, cached_pack.get('cache_key')
-                )
-                if _recent_cached_content_failure(
-                    database, row['IssueID'], candidate_url, cache_key,
-                ):
-                    continue
-                if _recent_cached_release_attempt(
-                    database, row['IssueID'], candidate_url, cache_key,
-                    retry_hours,
-                    member.get('content_fingerprint') if member else None,
-                ):
-                    continue
-                if not cache_key and _recent_measured_rejection(
-                    database, row['IssueID'], candidate_url
-                ):
-                    continue
+                if 'members' in cached_pack and member is None:
+                    # An unrelated or ambiguous retained pack cannot prove
+                    # that a new issue-specific release exists. Treat it like
+                    # no applicable cache so it cannot bypass a measured
+                    # rejection and redownload the same provider result.
+                    if _recent_measured_rejection(
+                        database, row['IssueID'], candidate_url
+                    ):
+                        continue
+                    if not recovery:
+                        continue
+                else:
+                    cache_key = _cached_pack_release_key(
+                        candidate_url, member, cached_pack.get('cache_key')
+                    )
+                    if _recent_cached_content_failure(
+                        database, row['IssueID'], candidate_url, cache_key,
+                    ):
+                        continue
+                    if _recent_cached_release_attempt(
+                        database, row['IssueID'], candidate_url, cache_key,
+                        retry_hours,
+                        member.get('content_fingerprint') if member else None,
+                    ):
+                        continue
+                    if not cache_key and _recent_measured_rejection(
+                        database, row['IssueID'], candidate_url
+                    ):
+                        continue
             else:
                 if _recent_measured_rejection(
                     database, row['IssueID'], candidate_url

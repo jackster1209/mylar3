@@ -2052,6 +2052,49 @@ def test_cached_pack_does_not_bypass_measured_rejection(monkeypatch):
     assert quality.automatic_candidates(database, 3) == []
 
 
+def test_ambiguous_cached_members_do_not_bypass_measured_rejection(
+    monkeypatch,
+):
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://getcomics.info/?p=49819'
+    database.upsert(
+        'library_quality',
+        {
+            'IssueID': '8', 'ComicID': '10', 'series': 'Example',
+            'issue_number': '8', 'year': '2024', 'present': 1,
+            'available_count': 1, 'automation_status': 'rejected',
+            'upgrade_action': 'upgrade_likely', 'median_short_edge': 800,
+            'candidate_url': candidate_url,
+        },
+        {'path': '/comics/8.cbz'},
+    )
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_options_json,baseline_path,reason,created_at,finished_at) "
+        "VALUES('8','rejected',?,'[]','/comics/8.cbz',"
+        "'candidate is not measurably higher resolution',?,?)",
+        [candidate_url, quality._now(), quality._now()],
+    )
+    members = [
+        {
+            'is_archive': True, 'series': 'Example', 'issue_number': '8',
+            'year': '2024', 'content_fingerprint': fingerprint,
+            'payload_key': fingerprint,
+        }
+        for fingerprint in ('standard-cover', 'variant-cover')
+    ]
+    monkeypatch.setattr(
+        quality, '_cached_pack_extraction',
+        lambda *args: {
+            'path': '/cache/changed-pack', 'cache_key': 'new-full-pack-key',
+            'members': members,
+        },
+    )
+
+    assert quality.automatic_candidates(database, 3) == []
+
+
 def test_same_cached_manifest_does_not_repeat_pre_variant_rejection(
     monkeypatch,
 ):
