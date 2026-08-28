@@ -72,7 +72,7 @@ class ReleaseIdentity:
         )
         return cls(
             series=series,
-            issue=value.get("issue") or value.get("IssueNumber") or value.get("Issue_Number") or "",
+            issue=value.get("issue") or value.get("issue_number") or value.get("IssueNumber") or value.get("Issue_Number") or "",
             issue_end=value.get("issue_end") or "",
             year=value.get("year") or value.get("ComicYear") or value.get("SeriesYear") or "",
             volume=value.get("volume") or value.get("Volume") or "",

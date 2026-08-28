@@ -256,7 +256,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   whose identity is not tracked remain visible as identity review but cannot
   abort or enter the automatic drain. Provider discovery and every attempt-state
   update apply only to the tracked primary copy, so an upgrade search cannot
-  relabel StoryArc or alternate copies as failed downloads.
+  relabel StoryArc or alternate copies as failed downloads. Upgrade attempts
+  use one guarded compare-and-set state machine for prepared, searching,
+  snatched, validating, and terminal outcomes; stale workers cannot overwrite
+  a newer result, and every terminal transition invalidates discovery once.
 - Local copies are compared with their canonical tracked archive by page
   payload identity, measured dimensions, and page count. The Quality page
   exposes exact duplicates, lower-quality copies, higher local alternatives,
@@ -307,7 +310,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   ComicVine identity check, archive audit, page gate, and measured-resolution
   decision. Cache identity includes the extracted content manifest, so a
   replaced archive at the same provider URL does not inherit an older
-  rejection. A terminal result cools down that exact immutable cache identity
+  rejection. A separate content-to-source binding ties that immutable manifest
+  to its canonical provider and resolved URLs, so cache reuse and protection
+  survive the mutable per-issue suffix on an extraction directory. A terminal
+  result cools down that exact immutable cache identity
   before refill or sibling fan-out can select it again; a newly downloaded
   full manifest on the same release page remains independently eligible. A
   failed member match no longer deletes the pack immediately and
@@ -413,6 +419,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   external route remains, and vanished page links are retired on recheck.
   Merely visible native buttons remain `advertised` until an actual selection
   or download proves them; they are not presented as verified availability.
+  Candidate and route handoff uses immutable typed values backed by the shared
+  canonical `ReleaseIdentity`; attempts persist that release-identity key while
+  transport paths retain their backward-compatible exact wrapper identity.
 - A cached pack failure is scoped to that exact persisted manifest, so a later
   complete pack can recover an issue that previously hit the page's extras
   archive. Whenever post-processing finds no match for the requested tracked
@@ -449,6 +458,12 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   HD/identity/archive replacement gates. Route refresh uses the configured
   candidate retry interval, while a recently checked TeraBox route is
   immediately rechecked once when persisted CLI authorization makes it native.
+  Candidate discovery has a durable input generation. Library scans, provider
+  catalog refreshes, quality-setting changes, and terminal attempts advance
+  it; a discovery run records only the generation it actually observed, so an
+  event arriving mid-run is not lost. Unchanged one-minute drains skip the
+  catalog scan in constant time, with the daily monitor and retry boundary as
+  fallbacks.
 - Automatic upgrading is a continuous bounded drain rather than a daily quota.
   A one-minute scheduler keeps up to 48 upgrades in flight by default and
   refills open slots until no eligible candidate remains. Cached packs fill a
@@ -458,8 +473,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   issue look like a new release on the next refill. A retained pack with no
   unambiguous exact member is not new-release evidence and cannot bypass that
   issue's measured-rejection cooldown. A terminal success,
-  rejection, or provider failure also requests an immediate durable refill;
-  the minute schedule remains the missed-event fallback.
+  rejection, or provider failure advances the discovery generation and also
+  requests an immediate durable refill; the minute schedule remains the
+  missed-event fallback.
   Automatic refills yield while any primary issue or annual remains `Wanted`
   or `Snatched`, keeping repair and back-catalog acquisition ahead of optional
   quality replacements without discarding discovered upgrade candidates.
@@ -488,9 +504,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   replacement.
   Once every exact issue page is cooling down, discovery falls through to a
   matching bounded pack instead of allowing the exhausted exact page to hide
-  it. When an automatic drain wave reaches zero active candidates, it
-  immediately reruns catalog discovery and queues the next alternative release
-  wave rather than waiting for the next daily monitor.
+  it. When a terminal outcome leaves an automatic drain wave with zero active
+  candidates, that invalidation runs discovery once and queues the next
+  alternative release wave. Later idle minute drains remain cheap until an
+  input changes or the retry boundary expires.
   Popular-series searches inspect a deep bounded catalog window so older exact
   issues are not hidden behind hundreds of newer similarly named posts.
   Sitemap slugs preserve explicit volume numbers while restoring issue ranges,

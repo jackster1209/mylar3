@@ -1141,10 +1141,13 @@ def dbcheck():
     c.execute('CREATE TABLE IF NOT EXISTS acquisition_decisions(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, release_key TEXT, provider TEXT, stage TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT, candidate TEXT, created_at TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS library_quality(path TEXT PRIMARY KEY, IssueID TEXT, ComicID TEXT, series TEXT, issue_number TEXT, year TEXT, publisher TEXT, archive_bytes INTEGER, page_count INTEGER, sample_count INTEGER, median_short_edge INTEGER, median_long_edge INTEGER, minimum_short_edge INTEGER, minimum_long_edge INTEGER, median_megapixels REAL, density REAL, dominant_format TEXT, comicinfo_status TEXT, content_fingerprint TEXT, scan_status TEXT, error TEXT, quality_tier TEXT, upgrade_action TEXT, present INTEGER DEFAULT 1, scanned_at TEXT, last_checked_at TEXT, available_count INTEGER DEFAULT 0, candidate_title TEXT, candidate_url TEXT, candidate_provider TEXT, candidate_variant TEXT, candidate_bytes INTEGER, candidate_options_json TEXT, automation_status TEXT, last_attempt_at TEXT, last_upgraded_at TEXT, ownership_status TEXT, canonical_path TEXT, local_comparison TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS quality_scan_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL, archive_count INTEGER DEFAULT 0, candidate_count INTEGER DEFAULT 0, error TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS quality_upgrade_attempts(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, state TEXT NOT NULL, candidate_provider TEXT, candidate_url TEXT, candidate_title TEXT, candidate_resolved_url TEXT, candidate_variant TEXT, candidate_bytes INTEGER, candidate_release_key TEXT, candidate_options_json TEXT, baseline_path TEXT NOT NULL, backup_path TEXT, baseline_json TEXT, candidate_json TEXT, reason TEXT, allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, finished_at TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS quality_upgrade_attempts(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, state TEXT NOT NULL, candidate_provider TEXT, candidate_url TEXT, candidate_title TEXT, candidate_resolved_url TEXT, candidate_variant TEXT, candidate_bytes INTEGER, candidate_identity_key TEXT, candidate_release_key TEXT, candidate_options_json TEXT, baseline_path TEXT NOT NULL, backup_path TEXT, baseline_json TEXT, candidate_json TEXT, reason TEXT, allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, finished_at TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS quality_candidate_paths(id INTEGER PRIMARY KEY AUTOINCREMENT, IssueID TEXT NOT NULL, attempt_id INTEGER, candidate_url TEXT NOT NULL, wrapper_key TEXT NOT NULL, variant TEXT, advertised_size TEXT, candidate_bytes INTEGER, release_section TEXT, host TEXT, link_type TEXT, wrapper_url TEXT, target_url TEXT, target_host TEXT, native_supported INTEGER NOT NULL DEFAULT 0, availability_state TEXT NOT NULL DEFAULT \'advertised\', download_state TEXT NOT NULL DEFAULT \'untried\', reason TEXT, discovered_at TEXT NOT NULL, checked_at TEXT, attempted_at TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS quality_settings(id INTEGER PRIMARY KEY CHECK(id=1), monitor_enabled INTEGER NOT NULL DEFAULT 1, auto_upgrade INTEGER NOT NULL DEFAULT 0, include_compare INTEGER NOT NULL DEFAULT 1, allow_ai_upscaled INTEGER NOT NULL DEFAULT 0, scan_interval_hours INTEGER NOT NULL DEFAULT 168, candidate_retry_hours INTEGER NOT NULL DEFAULT 24, max_auto_upgrades INTEGER NOT NULL DEFAULT 48, backup_retention_days INTEGER NOT NULL DEFAULT 30)')
     c.execute('CREATE TABLE IF NOT EXISTS quality_pack_cache(path TEXT PRIMARY KEY, cache_key TEXT NOT NULL, source_signature TEXT NOT NULL, manifest_json TEXT NOT NULL, archive_count INTEGER NOT NULL DEFAULT 0, total_bytes INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, canonical_path TEXT, indexed_at TEXT NOT NULL, last_used_at TEXT)')
+    c.execute("CREATE TABLE IF NOT EXISTS quality_pack_sources(content_key TEXT NOT NULL, candidate_url TEXT NOT NULL, resolved_url TEXT NOT NULL DEFAULT '', release_key TEXT, bound_at TEXT NOT NULL, PRIMARY KEY(content_key,candidate_url,resolved_url))")
+    c.execute("CREATE TABLE IF NOT EXISTS quality_discovery_state(id INTEGER PRIMARY KEY CHECK(id=1), input_generation INTEGER NOT NULL DEFAULT 1, discovered_generation INTEGER NOT NULL DEFAULT 0, dirty_reason TEXT, invalidated_at TEXT, last_discovered_at TEXT, next_discovery_at TEXT)")
+    c.execute("INSERT OR IGNORE INTO quality_discovery_state(id,input_generation,discovered_generation,dirty_reason,invalidated_at) VALUES(1,1,0,'initial discovery',strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))")
     for quality_table, quality_columns in (
         ('library_quality', (
             ('candidate_variant', 'TEXT'),
@@ -1156,6 +1159,7 @@ def dbcheck():
             ('candidate_resolved_url', 'TEXT'),
             ('candidate_variant', 'TEXT'),
             ('candidate_bytes', 'INTEGER'),
+            ('candidate_identity_key', 'TEXT'),
             ('candidate_release_key', 'TEXT'),
             ('candidate_options_json', 'TEXT'),
             ('allow_ai_upscaled', 'INTEGER NOT NULL DEFAULT 0'),
@@ -1258,6 +1262,7 @@ def dbcheck():
     c.execute('CREATE UNIQUE INDEX IF NOT EXISTS quality_candidate_path_identity on quality_candidate_paths(IssueID, candidate_url, wrapper_key)')
     c.execute('CREATE INDEX IF NOT EXISTS quality_candidate_path_state on quality_candidate_paths(IssueID, availability_state, download_state)')
     c.execute('CREATE INDEX IF NOT EXISTS quality_pack_cache_identity on quality_pack_cache(cache_key, state)')
+    c.execute('CREATE INDEX IF NOT EXISTS quality_pack_source_candidate on quality_pack_sources(candidate_url, content_key)')
     c.execute('CREATE INDEX IF NOT EXISTS route_performance_date on route_performance(recorded_at DESC)')
     c.execute('CREATE INDEX IF NOT EXISTS sql_performance_date on sql_performance(recorded_at DESC)')
     c.execute('CREATE INDEX IF NOT EXISTS ddl_info_updated_status on ddl_info(updated_date DESC, status)')

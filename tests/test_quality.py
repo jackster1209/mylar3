@@ -122,6 +122,20 @@ def test_startup_dbcheck_upgrades_existing_quality_settings(
         "SELECT 1 FROM sqlite_master WHERE type='table' "
         "AND name='quality_pack_cache'"
     ).fetchone() == (1,)
+    assert connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='quality_pack_sources'"
+    ).fetchone() == (1,)
+    assert connection.execute(
+        "SELECT input_generation,discovered_generation "
+        "FROM quality_discovery_state WHERE id=1"
+    ).fetchone() == (1, 0)
+    attempt_columns = {
+        row[1] for row in connection.execute(
+            'PRAGMA table_info(quality_upgrade_attempts)'
+        )
+    }
+    assert 'candidate_identity_key' in attempt_columns
 
 
 def make_cbz(
