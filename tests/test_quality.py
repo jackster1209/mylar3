@@ -1543,6 +1543,106 @@ def test_pruner_preserves_explicit_extras_in_library_before_deleting_cache(
     assert preserved.read_bytes() == b'unique extra'
 
 
+def test_pruner_salvages_aged_pack_orphaned_by_mutable_issue_suffix(
+    tmp_path, monkeypatch
+):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT,filename TEXT,tmp_filename TEXT,'
+        'status TEXT,pack INTEGER)'
+    )
+    database.action(
+        "INSERT INTO ddl_info VALUES('old','Example 01-02[__1__]',NULL,"
+        "'Completed',1)"
+    )
+    cache = tmp_path / 'cache'
+    library = tmp_path / 'library'
+    cache.mkdir()
+    library.mkdir()
+    extraction = cache / 'Example 01-02[__2__]'
+    extraction.mkdir()
+    member = extraction / 'Example 002.cbz'
+    member.write_bytes(b'unique alternate')
+    old = datetime.datetime.now().timestamp() - 7 * 60 * 60
+    os.utime(extraction, (old, old))
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(
+            DDL_LOCATION=str(cache), DESTINATION_DIR=str(library),
+        ),
+    )
+
+    assert quality.prune_cached_pack_extractions(database) == 1
+    assert not extraction.exists()
+    preserved = (
+        library / 'Pack Extras' / 'Example 01-02' / member.name
+    )
+    assert preserved.read_bytes() == b'unique alternate'
+    cached = database.selectone(
+        'SELECT state,canonical_path FROM quality_pack_cache'
+    ).fetchone()
+    assert cached['state'] == 'salvaged'
+    assert cached['canonical_path'] == str(preserved.parent)
+
+
+def test_pruner_keeps_recent_or_referenced_pack_orphans(tmp_path, monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    database.action(
+        'CREATE TABLE ddl_info(ID TEXT,filename TEXT,tmp_filename TEXT,'
+        'status TEXT,pack INTEGER)'
+    )
+    cache = tmp_path / 'cache'
+    library = tmp_path / 'library'
+    cache.mkdir()
+    library.mkdir()
+    recent = cache / 'Recent 01-02[__2__]'
+    referenced = cache / 'Referenced 01-02[__3__]'
+    for extraction in (recent, referenced):
+        extraction.mkdir()
+        (extraction / 'issue.cbz').write_bytes(extraction.name.encode())
+    old = datetime.datetime.now().timestamp() - 7 * 60 * 60
+    os.utime(referenced, (old, old))
+    database.action(
+        "INSERT INTO ddl_info VALUES('current',?,NULL,'Completed',1)",
+        [referenced.name],
+    )
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(
+            DDL_LOCATION=str(cache), DESTINATION_DIR=str(library),
+        ),
+    )
+
+    assert quality.prune_cached_pack_extractions(database) == 0
+    assert recent.exists()
+    assert referenced.exists()
+    assert not (library / 'Pack Extras').exists()
+
+
+def test_pruner_removes_only_aged_empty_orphan_directory(tmp_path, monkeypatch):
+    database = Database()
+    quality.ensure_schema(database)
+    cache = tmp_path / 'cache'
+    library = tmp_path / 'library'
+    cache.mkdir()
+    library.mkdir()
+    old_empty = cache / 'Old Recovery[__1__]'
+    recent_empty = cache / 'Recent Recovery[__2__]'
+    old_empty.mkdir()
+    recent_empty.mkdir()
+    old = datetime.datetime.now().timestamp() - 7 * 60 * 60
+    os.utime(old_empty, (old, old))
+    monkeypatch.setattr(
+        quality.mylar, 'CONFIG', SimpleNamespace(
+            DDL_LOCATION=str(cache), DESTINATION_DIR=str(library),
+        ),
+    )
+
+    assert quality.prune_cached_pack_extractions(database) == 1
+    assert not old_empty.exists()
+    assert recent_empty.exists()
+
+
 def test_cached_pack_fans_out_without_requeueing_rejected_sibling(
     tmp_path, monkeypatch
 ):

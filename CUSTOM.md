@@ -551,7 +551,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   unmatched unique content has been verified in `Pack Extras`. Members whose
   page fingerprint is already present in the scanned library are not copied a
   second time; distinct alternates and untracked extras are preserved before
-  the cache is deleted.
+  the cache is deleted. Once the final candidate set is empty, the same
+  content-verified cleanup retires six-hour-old orphan extractions whose mutable
+  issue suffix no longer matches their downloader record, plus aged empty
+  recovery directories; exact current references and recent paths remain.
 - TeraBox paths become native only when the pinned official TeraBox CLI and its
   persisted, unexpired local authorization are present. A config whose
   `expires_at` is already past is treated as external until it is refreshed,

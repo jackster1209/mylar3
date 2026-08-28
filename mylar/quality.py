@@ -2057,6 +2057,70 @@ def prune_cached_pack_extractions(database=None, keep_urls=None):
                 '[QUALITY-UPGRADE] Removed drained pack extraction after '
                 'preserving remaining content: %s', path,
             )
+
+    # Older builds renamed a retained extraction's ``[__issueid__]`` suffix
+    # as different members reused it. That can sever the filename link back to
+    # ddl_info and leave a fully drained manifest behind forever. Only retire
+    # these orphans after the drain has no candidate URL left to protect, the
+    # directory has been idle for six hours, and no completed downloader row
+    # still names the exact path. The same verified salvage used above remains
+    # mandatory before removing any content.
+    if not keep:
+        for manifest in manifests:
+            path = Path(manifest['path']).resolve()
+            if str(path) in removed or not path.exists():
+                continue
+            if (
+                path.parent != cache_root
+                or not PACK_CACHE_NUMERIC_PATTERN.fullmatch(path.name)
+                or str(path) in references
+                or now - path.stat().st_mtime < 6 * 60 * 60
+            ):
+                continue
+            cached = database.selectone(
+                'SELECT state FROM quality_pack_cache WHERE path=?',
+                [str(path)],
+            ).fetchone()
+            if cached and cached['state'] != 'indexed':
+                continue
+            salvaged = _salvage_pack_leftovers(path, manifest, database)
+            if salvaged is None:
+                continue
+            shutil.rmtree(path)
+            removed.add(str(path))
+            database.action(
+                "UPDATE quality_pack_cache SET state='salvaged',"
+                'canonical_path=? WHERE path=?',
+                [salvaged['path'], str(path)],
+            )
+            logger.info(
+                '[QUALITY-UPGRADE] Removed aged orphan pack extraction after '
+                'preserving remaining content: %s', path,
+            )
+
+        # Empty recovery directories have no manifest to salvage. Apply the
+        # identical age, reference, and direct-child gates before retiring
+        # them so interrupted fresh extractions are never mistaken for debris.
+        for path in cache_root.iterdir():
+            path = path.resolve()
+            if (
+                not path.is_dir()
+                or path.is_symlink()
+                or path.parent != cache_root
+                or not PACK_CACHE_NUMERIC_PATTERN.fullmatch(path.name)
+                or str(path) in references
+                or now - path.stat().st_mtime < 6 * 60 * 60
+            ):
+                continue
+            try:
+                next(path.iterdir())
+            except StopIteration:
+                path.rmdir()
+                removed.add(str(path))
+                logger.info(
+                    '[QUALITY-UPGRADE] Removed aged empty pack recovery '
+                    'directory: %s', path,
+                )
     return len(removed)
 
 
