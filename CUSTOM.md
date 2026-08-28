@@ -124,6 +124,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
 - Pack year validation uses the requested issue's own publication date rather
   than any issue in an overlapping-number series, preventing an archive ending
   in 2003 from matching a different Wolverine volume that began in 2003.
+  Expected non-overlapping search candidates are logged as informational
+  filtering rather than runtime warnings.
 - PixelDrain files likewise use four bounded, verified byte ranges by default
   and preserve both valid sequential prefixes and partial range files across
   restart. Range state uses the stable queue ID, so changing the issue that
@@ -416,8 +418,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   proven wrong-content section are excluded while a distinct full-issue
   section remains eligible, and the same cached bytes cannot trigger an
   immediate redownload loop. Legacy path rows created before section IDs also
-  inherit the mismatch when their advertised byte size matches; differently
-  sized legacy packs and distinct modern sections remain eligible.
+  inherit the mismatch when their advertised byte size matches, including new
+  encrypted wrapper URLs that appear only after the first rejection;
+  differently sized legacy packs and distinct modern sections remain eligible.
 - Normal Wanted searches consult retained pack manifests before making another
   provider request. An exact tracked member is atomically claimed, validated by
   the ordinary post-processor, and recorded as a cached-pack acquisition;

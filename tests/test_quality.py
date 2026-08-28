@@ -2406,6 +2406,38 @@ def test_non_issue_pack_suppression_rotates_legacy_same_size_wrappers():
     assert states[sibling] == 'content_mismatch'
     assert states[different] == 'untried'
 
+    rotated = 'https://example/legacy-rotated-after-rejection'
+    distinct_section = 'https://example/modern-distinct-section'
+    quality.record_candidate_paths(
+        '2', candidate_url,
+        [
+            {
+                'wrapper_url': rotated, 'size': '396 MB',
+                'native_supported': True, 'availability_state': 'live',
+            },
+            {
+                'wrapper_url': distinct_section, 'size': '396 MB',
+                'release_section': 'verified-issues',
+                'native_supported': True, 'availability_state': 'live',
+            },
+        ],
+        database,
+    )
+    states = {
+        row['wrapper_url']: row['download_state']
+        for row in database.select(
+            'SELECT wrapper_url,download_state FROM quality_candidate_paths'
+        )
+    }
+    assert states[rotated] == 'content_mismatch'
+    assert states[distinct_section] == 'untried'
+    assert quality.candidate_path_rejected(
+        candidate_url, rotated, database
+    )
+    assert not quality.candidate_path_rejected(
+        candidate_url, distinct_section, database
+    )
+
 
 def test_discovery_clears_inactive_and_storyarc_candidate_metadata():
     database = Database()

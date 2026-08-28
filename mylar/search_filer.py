@@ -1358,7 +1358,7 @@ class search_check(object):
                             SeriesYear,
                             requested_issue=IssueNumber,
                         ):
-                            logger.warn(
+                            logger.info(
                                 '[DDL-PACKS] Pack years %s do not overlap the '
                                 'watched issue dates. Ignoring %s.'
                                 % (entry.get('year'), entry.get('filename'))

@@ -5751,7 +5751,7 @@ class GC(object):
         resultlist = []
         soup = BeautifulSoup(page_html, 'html.parser')
 
-        articles = soup.findAll("article")
+        articles = soup.find_all("article")
         page_list = soup.find("ul", {"class": "page-numbers"})
         # A single-page result has "NO MORE ARTICLES" instead of numbers
         page_no = total_pages = "1"
@@ -5843,18 +5843,18 @@ class GC(object):
                 else:
                     continue
             while i <= 2 and option_find is not None:
-                option_find = option_find.findNext(text=True)
+                option_find = option_find.find_next(string=True)
                 if option_find is None:
                     break
                 if 'Year' in str(option_find):
-                    year_node = option_find.findNext(text=True)
+                    year_node = option_find.find_next(string=True)
                     if year_node is None:
                         break
                     year = re.sub(r'\|', '', str(year_node)).strip()
                     if pack is True:
                         title = re.sub(r'\(' + re.escape(year) + r'\)', '', title).strip()
                 else:
-                    size = option_find.findNext(text=True)
+                    size = option_find.find_next(string=True)
                     if size is None:
                         break
                     size = str(size)

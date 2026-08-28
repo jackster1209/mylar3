@@ -2664,6 +2664,38 @@ def _candidate_path_key(wrapper_url):
     return hashlib.sha256(str(wrapper_url or '').encode('utf-8')).hexdigest()
 
 
+def _candidate_path_rejected(database, candidate_url, wrapper_url):
+    """Match a path to content already proven wrong for this release.
+
+    Modern rows carry a release-section identity. Older GetComics pages do
+    not, and their encrypted wrapper URLs can rotate while the advertised
+    archive and size remain unchanged. In that legacy case, inherit a prior
+    same-size content mismatch instead of downloading the same wrong pack
+    again under each new wrapper URL.
+    """
+    try:
+        return bool(database.selectone(
+            'SELECT 1 FROM quality_candidate_paths selected WHERE '
+            'selected.candidate_url=? AND selected.wrapper_key=? AND ('
+            "selected.download_state='content_mismatch' OR ("
+            'selected.release_section IS NOT NULL AND EXISTS ('
+            'SELECT 1 FROM quality_candidate_paths rejected WHERE '
+            'rejected.candidate_url=selected.candidate_url AND '
+            'rejected.release_section=selected.release_section AND '
+            "rejected.download_state='content_mismatch')) OR ("
+            'selected.release_section IS NULL AND '
+            'selected.candidate_bytes IS NOT NULL AND EXISTS ('
+            'SELECT 1 FROM quality_candidate_paths rejected WHERE '
+            'rejected.candidate_url=selected.candidate_url AND '
+            'rejected.release_section IS NULL AND '
+            'rejected.candidate_bytes=selected.candidate_bytes AND '
+            "rejected.download_state='content_mismatch'))) LIMIT 1",
+            [str(candidate_url).rstrip('/'), _candidate_path_key(wrapper_url)],
+        ).fetchone())
+    except Exception:
+        return False
+
+
 def record_candidate_paths(
     issueid, candidate_url, paths, database=None, attempt_id=None
 ):
@@ -2723,6 +2755,24 @@ def record_candidate_paths(
                 'wrapper_key': wrapper_key,
             },
         )
+        if (
+            values['download_state'] in (None, 'untried')
+            and _candidate_path_rejected(
+                database, candidate_identity, wrapper_url
+            )
+        ):
+            database.action(
+                "UPDATE quality_candidate_paths SET "
+                "download_state='content_mismatch',attempted_at=?,reason=? "
+                'WHERE IssueID=? AND candidate_url=? AND wrapper_key=? AND '
+                "COALESCE(download_state,'untried')='untried'",
+                [
+                    now,
+                    'same legacy release content was already proven not to '
+                    'contain the requested tracked issue',
+                    str(issueid), candidate_identity, wrapper_key,
+                ],
+            )
         recorded += 1
     return recorded
 
@@ -2757,24 +2807,7 @@ def candidate_path_rejected(candidate_url, wrapper_url, database=None):
     if not candidate_url or not wrapper_url:
         return False
     database = ensure_schema(database)
-    try:
-        row = database.selectone(
-            'SELECT 1 FROM quality_candidate_paths selected WHERE '
-            'selected.candidate_url=? AND selected.wrapper_key=? AND ('
-            "selected.download_state='content_mismatch' OR ("
-            'selected.release_section IS NOT NULL AND EXISTS ('
-            'SELECT 1 FROM quality_candidate_paths rejected WHERE '
-            'rejected.candidate_url=selected.candidate_url AND '
-            'rejected.release_section=selected.release_section AND '
-            "rejected.download_state='content_mismatch'))) LIMIT 1",
-            [
-                str(candidate_url).rstrip('/'),
-                _candidate_path_key(wrapper_url),
-            ],
-        ).fetchone()
-    except Exception:
-        return False
-    return bool(row)
+    return _candidate_path_rejected(database, candidate_url, wrapper_url)
 
 
 def _reject_non_issue_pack_path(
