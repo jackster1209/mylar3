@@ -1,9 +1,9 @@
-name: Build & Publish Personal Container
+name: Build & Publish AMD64 Container
 
 on:
   push:
     branches:
-      - custom
+      - AMD64
   workflow_dispatch:
 
 concurrency:
@@ -14,7 +14,7 @@ env:
   REGISTRY: ghcr.io
   PYTHON_VERSION: "3.12"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
-  IMAGE_CUSTOM_TAG: ghcr.io/${{ github.repository }}:custom
+  IMAGE_CUSTOM_TAG: ghcr.io/${{ github.repository }}:amd64
   IMAGE_SHA_TAG: ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
 
 jobs:
