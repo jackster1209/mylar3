@@ -16,7 +16,13 @@ from mylar import (
 
 ACTIVE_JOB_STATES = ("queued", "dispatched", "running")
 ACTIVE_DDL_STATES = ("Queued", "Downloading", "Processing")
+ACTIVE_QUALITY_STATES = ("prepared", "searching", "snatched", "validating")
 HEALTH_LEVELS = {"green": 0, "yellow": 1, "red": 2}
+GIB = 1024 ** 3
+STORAGE_WARNING_FREE_BYTES = 100 * GIB
+STORAGE_CRITICAL_FREE_BYTES = 20 * GIB
+STORAGE_WARNING_USED_PERCENT = 95.0
+STORAGE_CRITICAL_USED_PERCENT = 99.0
 
 
 def _now(value=None):
@@ -105,6 +111,7 @@ def _storage_status():
             "writable": None,
             "free_bytes": None,
             "total_bytes": None,
+            "used_percent": None,
         }
     exists = os.path.isdir(path)
     values = {
@@ -114,12 +121,19 @@ def _storage_status():
         "writable": exists and os.access(path, os.W_OK | os.X_OK),
         "free_bytes": None,
         "total_bytes": None,
+        "used_percent": None,
     }
     if exists:
         try:
             stats = os.statvfs(path)
             values["free_bytes"] = stats.f_bavail * stats.f_frsize
             values["total_bytes"] = stats.f_blocks * stats.f_frsize
+            if values["total_bytes"]:
+                values["used_percent"] = round(
+                    100.0 * (values["total_bytes"] - values["free_bytes"])
+                    / values["total_bytes"],
+                    1,
+                )
         except OSError:
             pass
     return values
@@ -312,6 +326,28 @@ def _build_verdict(data, now=None):
             signals, "red", "Storage", "The comics library is not writable",
             storage.get("path") or "The destination directory is not configured.",
         )
+    elif storage.get("free_bytes") is not None:
+        free_bytes = int(storage["free_bytes"])
+        used_percent = float(storage.get("used_percent") or 0)
+        detail = "%.1f%% used with %.1f GB free." % (
+            used_percent, free_bytes / float(GIB),
+        )
+        if (
+            free_bytes <= STORAGE_CRITICAL_FREE_BYTES
+            or used_percent >= STORAGE_CRITICAL_USED_PERCENT
+        ):
+            _signal(
+                signals, "red", "Storage", "The comics library is almost full",
+                detail,
+            )
+        elif (
+            free_bytes <= STORAGE_WARNING_FREE_BYTES
+            or used_percent >= STORAGE_WARNING_USED_PERCENT
+        ):
+            _signal(
+                signals, "yellow", "Storage", "The comics library is getting full",
+                detail,
+            )
     if maintenance is None:
         _signal(signals, "yellow", "Maintenance", "No maintenance result is recorded", "Run maintenance once to establish database and archive health.")
     else:
@@ -404,6 +440,7 @@ def snapshot(database=None, now=None):
         ("background_jobs", "state"),
         ("ddl_info", "status"),
         ("acquisition_validation", "status"),
+        ("quality_upgrade_attempts", "state"),
     ):
         counts[table] = _state_counts(database, table, state_column)
     jobs = _safe_select(
@@ -423,6 +460,13 @@ def snapshot(database=None, now=None):
         "SELECT ID, issueid, comicid, series, year, filename, size, status, site, "
         "link_type, updated_date FROM ddl_info WHERE status IN ('Queued','Downloading','Processing') "
         "ORDER BY updated_date LIMIT 50",
+    )
+    active_quality = _safe_select(
+        database,
+        "SELECT id, IssueID, state, candidate_provider, candidate_title, "
+        "candidate_url, created_at FROM quality_upgrade_attempts WHERE state IN "
+        "('prepared','searching','snatched','validating') "
+        "ORDER BY created_at LIMIT 50",
     )
     failed_jobs = _safe_select(
         database,
@@ -464,6 +508,7 @@ def snapshot(database=None, now=None):
         "jobs": jobs,
         "active_jobs": active_jobs,
         "active_ddl": active_ddl,
+        "active_quality": active_quality,
         "failed_jobs": failed_jobs,
         "latest_completed_jobs": latest_completed_jobs,
         "failed_ddl": failed_ddl,

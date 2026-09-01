@@ -138,6 +138,9 @@ incrementally instead of introducing another independent cross-stage identity.
 - In-memory queues dispatch work; SQLite is the durable source of ownership.
 - Never infer queue emptiness from Wanted rows or queue objects alone. Include
   Snatched issues, active DDL, active durable jobs, and active quality attempts.
+- The Health snapshot and active-work table must expose quality attempts in
+  `prepared`, `searching`, `snatched`, or `validating` separately from ordinary
+  durable jobs and DDL rows.
 - Never publish based only on provider title, filename, archive size, or a
   successful download.
 - Never mark every advertised pack sibling Downloaded. Match and validate each

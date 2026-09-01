@@ -155,6 +155,9 @@ def test_health_snapshot_separates_current_work_from_history(monkeypatch, tmp_pa
             link_type TEXT, updated_date TEXT);
         CREATE TABLE acquisition_validation(IssueID TEXT, ComicID TEXT, path TEXT,
             status TEXT, reason TEXT, validated_at TEXT);
+        CREATE TABLE quality_upgrade_attempts(id INTEGER PRIMARY KEY, IssueID TEXT,
+            state TEXT, candidate_provider TEXT, candidate_title TEXT,
+            candidate_url TEXT, created_at TEXT);
         CREATE TABLE maintenance_runs(id INTEGER PRIMARY KEY, started_at TEXT,
             finished_at TEXT, status TEXT, result TEXT, error TEXT);
         CREATE TABLE provider_outcomes(IssueID TEXT, release_key TEXT, provider TEXT,
@@ -208,6 +211,11 @@ def test_health_snapshot_separates_current_work_from_history(monkeypatch, tmp_pa
         [recent],
     )
     database.connection.execute(
+        "INSERT INTO quality_upgrade_attempts VALUES(1,'2','validating',"
+        "'DDL(GetComics)','Series #2','https://example.invalid/2',?)",
+        [recent],
+    )
+    database.connection.execute(
         "INSERT INTO maintenance_runs VALUES(1,?,?,'completed',?,NULL)",
         [recent, recent, json.dumps({'quick_check': 'ok', 'archive_sample': []})],
     )
@@ -242,6 +250,12 @@ def test_health_snapshot_separates_current_work_from_history(monkeypatch, tmp_pa
     monkeypatch.setattr(mylar, 'CONFIG', SimpleNamespace(
         ALT_PULL=2, DESTINATION_DIR=str(tmp_path)))
     monkeypatch.setattr(mylar, 'SCHED', Scheduler())
+    monkeypatch.setattr(
+        operations.os, 'statvfs',
+        lambda path: SimpleNamespace(
+            f_bavail=200, f_frsize=1024 ** 3, f_blocks=4000,
+        ),
+    )
 
     result = operations.snapshot(database=database, now=now)
 
@@ -253,9 +267,13 @@ def test_health_snapshot_separates_current_work_from_history(monkeypatch, tmp_pa
     assert result['current_issues']['issues']['Wanted'] == 1
     assert result['maintenance']['details']['quick_check'] == 'ok'
     assert result['storage']['writable'] is True
+    assert result['storage']['used_percent'] == 95.0
+    assert result['counts']['quality_upgrade_attempts']['validating'] == 1
+    assert result['active_quality'][0]['IssueID'] == '2'
     assert result['watchdog']['status'] == 'running'
     assert result['verdict']['level'] == 'yellow'
     assert any(signal['component'] == 'Performance' for signal in result['verdict']['signals'])
+    assert any(signal['component'] == 'Storage' for signal in result['verdict']['signals'])
     assert not any('old error' in signal['detail'] for signal in result['verdict']['signals'])
     assert not any('old scan race' in signal['detail'] for signal in result['verdict']['signals'])
     assert not any('old rejection' in signal['detail'] for signal in result['verdict']['signals'])

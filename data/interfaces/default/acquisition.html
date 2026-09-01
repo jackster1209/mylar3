@@ -159,9 +159,10 @@
 
     function renderCards(data) {
         var issue = data.current_issues.issues; var annual = data.current_issues.annuals;
-        var active = data.active_jobs.length + data.active_ddl.length;
+        var quality = data.active_quality || [];
+        var active = data.active_jobs.length + data.active_ddl.length + quality.length;
         $('#card_active').text(active);
-        $('#card_active_detail').text(data.active_jobs.length + ' jobs · ' + data.active_ddl.length + ' DDL items');
+        $('#card_active_detail').text(data.active_jobs.length + ' jobs · ' + data.active_ddl.length + ' DDL items · ' + quality.length + ' quality upgrades');
         $('#card_queue').text(number(issue.Wanted) + number(annual.Wanted));
         $('#card_queue_detail').text(number(issue.Snatched) + number(annual.Snatched) + ' snatched · ' + (number(issue.Failed) + number(annual.Failed)) + ' failed');
         $('#card_pull').text(data.pull.stale ? 'Stale' : 'Fresh');
@@ -174,7 +175,7 @@
         $('#card_integrity').text(data.validation_failures.length ? 'Failed' : (quick === 'ok' ? 'Verified' : 'Unknown'));
         $('#card_integrity_detail').text(verified + ' archives verified · DB ' + (quick || 'not checked'));
         $('#card_storage').text(data.storage.writable ? 'Writable' : (data.storage.exists ? 'Read only' : 'Unavailable'));
-        $('#card_storage_detail').text(fmtBytes(data.storage.free_bytes) + ' free · ' + (data.storage.path || 'not configured'));
+        $('#card_storage_detail').text(fmtBytes(data.storage.free_bytes) + ' free · ' + (data.storage.used_percent == null ? 'usage unknown' : data.storage.used_percent + '% used'));
     }
 
     function renderSignals(data) {
@@ -198,7 +199,10 @@
         $.each(data.active_ddl || [], function(_, item) {
             rows.push('<tr><td><button class="health-text-button" data-issue="' + safe(item.issueid) + '">' + safe(item.series || item.filename || item.issueid) + '</button></td><td>DDL</td><td>' + badge(item.status) + '</td><td>' + safe(item.site || item.link_type || '') + '</td><td>' + fmtDate(item.updated_date) + '</td></tr>');
         });
-        $('#active_work').html(rows.length ? table(['Work','Kind','State','Progress / provider','Updated'], rows) : empty('No active jobs or downloads.'));
+        $.each(data.active_quality || [], function(_, item) {
+            rows.push('<tr><td><button class="health-text-button" data-issue="' + safe(item.IssueID) + '">' + safe(item.candidate_title || ('IssueID ' + item.IssueID)) + '</button></td><td>Quality upgrade</td><td>' + badge(item.state) + '</td><td>' + safe(item.candidate_provider || '') + '</td><td>' + fmtDate(item.created_at) + '</td></tr>');
+        });
+        $('#active_work').html(rows.length ? table(['Work','Kind','State','Progress / provider','Updated'], rows) : empty('No active jobs, downloads, or quality upgrades.'));
     }
 
     function renderJobs(data) {
@@ -229,7 +233,7 @@
             ['Backup', backup.length ? badge(backup[0].status) : 'Not recorded'],
             ['Archive sample', sample.length ? samplePassed + ' / ' + sample.length + ' passed' : 'Not recorded'],
             ['Library path', safe(data.storage.path || 'Not configured')], ['Writable', badge(data.storage.writable ? 'yes' : 'no')],
-            ['Free space', fmtBytes(data.storage.free_bytes)], ['Watchdog', badge(data.watchdog.status)],
+            ['Free space', fmtBytes(data.storage.free_bytes)], ['Used space', data.storage.used_percent == null ? 'Unknown' : safe(data.storage.used_percent + '%')], ['Watchdog', badge(data.watchdog.status)],
             ['Watchdog next run', fmtDate(data.watchdog.next_run)], ['Maintenance error', safe(maintenance.error || 'None')]
         ]));
     }

@@ -805,7 +805,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   drill-downs instead of raw JSON. The prior `/acquisition` route remains a
   compatibility entry point, and a navbar status dot links to `/health`.
   The snapshot also reports the five-minute self-heal scheduler and current
-  host-scoped provider cooldowns.
+  host-scoped provider cooldowns. Active quality-upgrade attempts participate
+  in the active-work total and table, and storage usage becomes a health signal
+  before the library volume is exhausted (yellow at 95% used or 100 GB free;
+  red at 99% used or 20 GB free).
 - Route and SQL aggregates persist p50, p95, and p99 latency, route error
   counts, and current-versus-prior 24-hour comparisons. The Health view keeps
   high-percentile outliers visible even when average response time looks fast.

@@ -117,6 +117,9 @@ def test_health_ui_surfaces_current_evidence_and_drilldowns():
     assert 'MYLAR HEALTH' in template
     assert 'Needs attention' in template
     assert 'Active work' in template
+    assert 'active_quality' in template
+    assert 'quality upgrades' in template
+    assert 'used_percent' in template
     assert 'Historical failures' in template
     assert 'Maintenance &amp; storage' in template
     assert 'Frontend performance' in template
