@@ -3295,6 +3295,43 @@ def test_available_search_result_enters_candidate_cooldown():
     }
 
 
+def test_repeated_exact_route_failures_enter_extended_circuit_breaker():
+    database = Database()
+    quality.ensure_schema(database)
+    candidate_url = 'https://getcomics.org/example-pack/'
+    old = (
+        datetime.datetime.now(datetime.timezone.utc)
+        - datetime.timedelta(hours=48)
+    ).isoformat()
+
+    for identity_key in ('same-route', 'same-route', 'different-route'):
+        database.action(
+            "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+            "candidate_variant,candidate_identity_key,baseline_path,reason,"
+            "created_at,finished_at) VALUES('123','paths_advertised',?,"
+            "'normal',?,'/comics/example.cbz',"
+            "'all download mirrors for the candidate failed',?,?)",
+            [candidate_url, identity_key, old, old],
+        )
+
+    assert candidate_url not in quality._recent_candidate_attempts(
+        database, '123', 24
+    )
+
+    database.action(
+        "INSERT INTO quality_upgrade_attempts(IssueID,state,candidate_url,"
+        "candidate_variant,candidate_identity_key,baseline_path,reason,"
+        "created_at,finished_at) VALUES('123','paths_advertised',?,"
+        "'normal','same-route','/comics/example.cbz',"
+        "'all download mirrors for the candidate failed',?,?)",
+        [candidate_url, old, old],
+    )
+
+    assert quality._recent_candidate_attempts(database, '123', 24) == {
+        candidate_url.rstrip('/')
+    }
+
+
 def test_continuous_drain_fills_only_open_concurrency_slots(monkeypatch):
     database = Database()
     quality.ensure_schema(database)

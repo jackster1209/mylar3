@@ -37,7 +37,9 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   the pack claims to contain.
 - The final GetComics download label must prove its issue range. A narrower
   archive is reconciled before statuses change; ambiguous or out-of-range packs
-  are rejected.
+  are rejected. An explicitly annual or special single-issue section cannot
+  satisfy a regular tracked issue with the same number. Mixed bounded runs
+  such as `#1 - 22 + Annual` remain eligible for their regular issue members.
 - When one GetComics page contains separately labelled issues, only mirrors for
   the requested issue remain eligible; a later same-host link for a neighboring
   issue cannot overwrite it. Explicit TPB, HC, GN, omnibus, and complete-
@@ -130,7 +132,8 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   Expected non-overlapping search candidates are logged as informational
   filtering rather than runtime warnings. Required GetComics request-throttle
   waits are likewise informational because they indicate healthy rate limiting,
-  not provider failure.
+  not provider failure. Provider search results log only a compact debug-level
+  candidate count instead of serializing the full result catalog at INFO.
 - PixelDrain files likewise use four bounded, verified byte ranges by default
   and preserve both valid sequential prefixes and partial range files across
   restart. Range state uses the stable queue ID, so changing the issue that
@@ -619,7 +622,10 @@ Last reviewed against upstream `nightly`: **2026-08-07**
   since been configured. Candidates that were downloaded and measured but proved
   no better, mismatched, or structurally implausible use a 30-day retry window
   instead of consuming the automatic upgrade cap every day.
-  The candidate retry interval still bounds other retries.
+  Three failures of the same persisted route identity open an extended circuit
+  breaker for seven times the configured retry interval, with a seven-day
+  minimum. A genuinely new live native route can still rearm the issue. The
+  configured candidate retry interval continues to bound other retries.
   Advertised variant observations count as current-format attempt history even
   when an exact-member pack download does not populate a selected-variant
   label, preventing the minute drain from immediately queueing the same

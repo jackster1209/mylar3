@@ -3386,6 +3386,57 @@ def test_collection_missing_issue_selects_unique_pack_subrange(
 
 
 @pytest.mark.unit
+def test_standard_issue_rejects_exact_annual_section_but_keeps_regular_pack():
+    downloads = [
+        {
+            'issues': '#1 - 1',
+            'series': 'Injustice - Gods Among Us - Year Four Annual #1',
+            'site': 'download now',
+        },
+        {
+            'issues': '#1 - 21',
+            'series': 'Injustice - Gods Among Us - Year Four #1 - 21',
+            'site': 'download now',
+        },
+    ]
+
+    selected = getcomics._select_pack_download(
+        downloads,
+        '1',
+        'Injustice: Gods Among Us Year Four',
+        requested_is_annual=False,
+    )
+
+    assert selected == downloads[1]
+    assert getcomics._select_pack_download(
+        downloads,
+        '1',
+        'Injustice: Gods Among Us Year Four',
+        requested_is_annual=True,
+    ) == downloads[0]
+
+
+@pytest.mark.unit
+def test_standard_issue_keeps_mixed_run_pack_but_rejects_exact_special():
+    mixed_pack = {
+        'issues': '#1 - 22',
+        'series': 'Avenging Spider-Man #1 - 22 + Annual',
+    }
+    exact_special = {
+        'issues': '#1 - 1',
+        'series': 'Avenging Spider-Man Special #1',
+    }
+
+    assert getcomics._matching_pack_downloads(
+        [mixed_pack], '1', 'Avenging Spider-Man', requested_is_annual=False
+    ) == [mixed_pack]
+    assert getcomics._matching_pack_downloads(
+        [exact_special], '1', 'Avenging Spider-Man',
+        requested_is_annual=False,
+    ) == []
+
+
+@pytest.mark.unit
 def test_pack_mirror_filter_keeps_only_subrange_containing_requested_issue():
     downloads = [
         {

@@ -1126,9 +1126,48 @@ def _issue_base_number(value):
         return None
 
 
-def _select_pack_download(downloads, issue_number, series_name=None):
+def _single_issue_format_mismatch(
+    download, series_name=None, requested_is_annual=None
+):
+    """Reject an explicitly different annual/special single-issue section.
+
+    Mixed packs such as ``#1 - 22 + Annual`` remain eligible because their
+    bounded regular-issue range is still useful.  The fail-closed rule applies
+    only when the selected provider section represents one issue and labels
+    that issue as a different publication format from the tracked series.
+    """
+    issue_range = _issue_range_from_release(
+        download.get('issues'), download.get('series')
+    )
+    if issue_range is None or len(issue_range) != 1:
+        return False
+
+    candidate = str(download.get('series') or '')
+    requested = str(series_name or '')
+    candidate_is_annual = bool(re.search(r'\bannuals?\b', candidate, re.I))
+    if candidate_is_annual:
+        if requested_is_annual is not None:
+            return not bool(requested_is_annual)
+        if requested:
+            return not bool(re.search(r'\bannuals?\b', requested, re.I))
+
+    candidate_is_special = bool(re.search(r'\bspecial\b', candidate, re.I))
+    if candidate_is_special and requested:
+        requested_is_special = bool(
+            re.search(r'\bspecial\b', requested, re.I)
+            or re.search(r'\b(?:fcbd|free comic book day)\b', requested, re.I)
+        )
+        return not requested_is_special
+    return False
+
+
+def _select_pack_download(
+    downloads, issue_number, series_name=None, requested_is_annual=None
+):
     """Select one bounded download containing the requested whole-number issue."""
-    matches = _matching_pack_downloads(downloads, issue_number, series_name)
+    matches = _matching_pack_downloads(
+        downloads, issue_number, series_name, requested_is_annual
+    )
     if not matches:
         return None
 
@@ -1203,7 +1242,9 @@ def _select_pack_download(downloads, issue_number, series_name=None):
     return matches[0] if len(matches) == 1 else None
 
 
-def _matching_pack_downloads(downloads, issue_number, series_name=None):
+def _matching_pack_downloads(
+    downloads, issue_number, series_name=None, requested_is_annual=None
+):
     """Return bounded pack downloads whose advertised range contains the issue."""
     try:
         target_issue = int(str(issue_number))
@@ -1217,6 +1258,10 @@ def _matching_pack_downloads(downloads, issue_number, series_name=None):
             download.get('issues'), download.get('series')
         )
         if issue_range is None or target_issue not in issue_range:
+            continue
+        if _single_issue_format_mismatch(
+            download, series_name, requested_is_annual
+        ):
             continue
         matches.append(download)
 
@@ -1337,7 +1382,8 @@ def _matching_download_years(downloads, expected_years):
 
 
 def _select_split_legacy_pack_download(
-    soup, issue_number, series_name=None, include_jd2=False
+    soup, issue_number, series_name=None, include_jd2=False,
+    requested_is_annual=None,
 ):
     """Select the requested sub-pack when a legacy page exposes split ranges."""
     downloads = _parse_legacy_issue_pack_links(
@@ -1350,7 +1396,9 @@ def _select_split_legacy_pack_download(
     advertised_ranges.discard(())
     if len(advertised_ranges) < 2 and series_name is None:
         return None
-    return _select_pack_download(downloads, issue_number, series_name)
+    return _select_pack_download(
+        downloads, issue_number, series_name, requested_is_annual
+    )
 
 
 def _getcomics_anchor_site(anchor):
@@ -6312,15 +6360,18 @@ class GC(object):
                 include_mirrors=True,
                 include_jd2=getattr(self, 'jd2', None) is not None,
             )
-            matching_issue_links = _matching_pack_downloads(
-                legacy_links, requested_issue, requested_series
-            )
             issue = myDB.selectone(
-                'SELECT IssueName,IssueDate,ReleaseDate FROM issues '
+                'SELECT IssueName,IssueDate,ReleaseDate,0 AS IsAnnual FROM issues '
                 'WHERE IssueID=? UNION ALL SELECT IssueName,IssueDate,'
-                'ReleaseDate FROM annuals WHERE IssueID=? AND NOT Deleted LIMIT 1',
+                'ReleaseDate,1 AS IsAnnual FROM annuals WHERE IssueID=? '
+                'AND NOT Deleted LIMIT 1',
                 [str(self.issueid), str(self.issueid)],
             ).fetchone()
+            requested_is_annual = bool(issue and issue['IsAnnual'])
+            matching_issue_links = _matching_pack_downloads(
+                legacy_links, requested_issue, requested_series,
+                requested_is_annual,
+            )
 
             def resolve_filename(wrapper_url):
                 # Release discovery deliberately fails fast while a provider
@@ -6396,6 +6447,7 @@ class GC(object):
                     requested_issue,
                     requested_series,
                     include_jd2=getattr(self, 'jd2', None) is not None,
+                    requested_is_annual=requested_is_annual,
                 )
             if not exact_named_member and selected_legacy_link is not None:
                 selected_range = _issue_range_from_release(
@@ -6453,7 +6505,8 @@ class GC(object):
                 section.get('links') for section in valid_links.values()
             ):
                 legacy_links = _matching_pack_downloads(
-                    legacy_links, requested_issue, requested_series
+                    legacy_links, requested_issue, requested_series,
+                    requested_is_annual,
                 )
                 if legacy_links:
                     valid_links.setdefault('normal', {'series': series})

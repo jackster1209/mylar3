@@ -58,6 +58,9 @@ Stage ownership:
 Normal failure behavior depends on the boundary:
 
 - A provider miss leaves the issue Wanted and closes the durable search job.
+- A single-issue provider section explicitly labelled as an annual or special
+  cannot cross into a regular tracked issue merely because its number matches;
+  mixed bounded packs retain their independently validated regular members.
 - A transient search or transfer is deferred without surrendering ownership.
 - Exhausted DDL mirrors persist the failed route, reverse affected pack state,
   and return eligible work to search.
@@ -98,6 +101,9 @@ Upgrade invariants:
 - Record the installed archive again after the final file operation.
 - Every issue fanned out from a pack owns its own attempt, backup, validation,
   and terminal result.
+- Three recent failures of the same persisted candidate-route identity extend
+  that route's retry boundary to seven times the configured interval (at least
+  seven days), while a newly proven live native route remains recoverable.
 
 [`mylar/quality.py`](../mylar/quality.py) owns upgrade selection, retained-pack
 identity, exact-member fan-out, backup lifecycle, and candidate comparison.

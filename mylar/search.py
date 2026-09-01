@@ -1234,7 +1234,13 @@ def NZB_SEARCH(
                     ComicVersion,
                     oneoff,
                 )
-            logger.info('bb: %s' % (bb,))
+            result_count = (
+                len(bb.get('entries') or []) if isinstance(bb, dict) else 0
+            )
+            logger.fdebug(
+                'Provider search returned %s candidate entr%s.'
+                % (result_count, 'y' if result_count == 1 else 'ies')
+            )
             if any([bb is None, bb == 'no results']):
                 verified_matches = 'no results'
             else:

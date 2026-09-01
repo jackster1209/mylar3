@@ -51,6 +51,8 @@ MEASURED_REJECTION_MARKERS = (
     'materially fewer pages',
     'implausibly more pages',
 )
+REPEATED_ROUTE_FAILURE_THRESHOLD = 3
+REPEATED_ROUTE_BACKOFF_MULTIPLIER = 7
 DEFAULT_SETTINGS = {
     'monitor_enabled': 1,
     'auto_upgrade': 0,
@@ -721,9 +723,15 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
     # not useful to fetch again every day. Recheck it monthly so a replaced
     # release can still be discovered without consuming the daily upgrade cap.
     measured_rejection_cutoff = now - datetime.timedelta(days=30)
+    repeated_route_cutoff = now - datetime.timedelta(
+        hours=max(
+            7 * 24,
+            int(cooldown_hours) * REPEATED_ROUTE_BACKOFF_MULTIPLIER,
+        )
+    )
     rows = database.select(
         "SELECT candidate_url,candidate_variant,candidate_options_json,"
-        "candidate_release_key,state,reason,finished_at "
+        "candidate_identity_key,candidate_release_key,state,reason,finished_at "
         "FROM quality_upgrade_attempts WHERE IssueID=? AND state IN "
         "('rejected','download_failed','not_available','completed','rolled_back',"
         "'available','live_unhandled','temporary','paths_available',"
@@ -741,6 +749,7 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
         )
     }
     suppressed = set()
+    repeated_route_failures = Counter()
     pre_variant_counts = {}
     for attempt in rows:
         # Pre-variant history gets one migration retry so an old SD fallback
@@ -748,6 +757,21 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
         if not attempt['candidate_url']:
             continue
         candidate_url = str(attempt['candidate_url']).rstrip('/')
+        finished = _parse_timestamp(attempt['finished_at'])
+        reason = str(attempt['reason'] or '').lower()
+        identity_key = str(attempt['candidate_identity_key'] or '')
+        if (
+            identity_key
+            and finished is not None
+            and finished >= repeated_route_cutoff
+            and any(marker in reason for marker in (
+                'all download mirrors',
+                'all available links',
+                'download attempt failed',
+                'failed to download',
+            ))
+        ):
+            repeated_route_failures[(candidate_url, identity_key)] += 1
         if (
             not attempt['candidate_variant']
             and not attempt['candidate_options_json']
@@ -768,9 +792,14 @@ def _recent_candidate_attempts(database, issueid, cooldown_hours):
             )
         ):
             cutoff = measured_rejection_cutoff
-        finished = _parse_timestamp(attempt['finished_at'])
         if finished is None or finished >= cutoff:
             suppressed.add(candidate_url)
+    suppressed.update(
+        candidate_url
+        for (candidate_url, _identity_key), count
+        in repeated_route_failures.items()
+        if count >= REPEATED_ROUTE_FAILURE_THRESHOLD
+    )
     return suppressed
 
 
