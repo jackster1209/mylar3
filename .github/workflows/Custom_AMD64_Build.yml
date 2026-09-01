@@ -20,7 +20,7 @@ env:
 jobs:
   push_to_registry:
     name: Build AMD64 image and push to GHCR
-    runs-on: ubuntu-24.04-amd
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       actions: read
